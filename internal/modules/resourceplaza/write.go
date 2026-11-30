@@ -109,7 +109,7 @@ func (s *Service) Write(ctx context.Context, token, rid, key, op, id string, in 
 				case "create":
 					ref, e = s.createMaterial(ctx, db, a, op, in)
 				case "update", "publish", "offline":
-					ref, e = s.changeMaterial(ctx, db, a, op, in, r)
+					ref, e = s.changeMaterial(ctx, db, a, op, in, r, c)
 				case "feedback":
 					ref, e = s.writeFeedback(ctx, db, a, in, r)
 				}
@@ -141,13 +141,29 @@ func (s *Service) Write(ctx context.Context, token, rid, key, op, id string, in 
 			}
 			if op == "feedback" {
 				var f entity.ResourceFeedback
-				if e = db.Where("id=? AND resource_id=? AND account_id=? AND content_version=?", ref, id, a.ID, r.ContentVersion).Take(&f).Error; e != nil {
-					if errors.Is(e, gorm.ErrRecordNotFound) {
-						return command.ErrVersionConflict
-					}
+				q := db.Where("resource_id=? AND account_id=? AND content_version=?", id, a.ID, r.ContentVersion)
+				// 首次选择为空时用资料 ID 作为回执引用。重放仍读取此人在本版的最新选择。
+				if ref != r.ID {
+					q = q.Where("id=?", ref)
+				}
+				result := q.Find(&f)
+				if e = result.Error; e != nil {
 					return e
 				}
-				out = feedbackProjection(f)
+				if result.RowsAffected == 0 && ref != r.ID {
+					return command.ErrVersionConflict
+				}
+				stats, e := summaries(db, []entity.ResourceMaterial{r})
+				if e != nil {
+					return e
+				}
+				out = map[string]any{
+					"resource_id":         r.ID,
+					"content_version":     r.ContentVersion,
+					"my_feedback":         feedbackProjection(f),
+					"my_feedback_version": f.Version,
+					"feedback_summary":    stats[r.ID],
+				}
 				return nil
 			}
 			r, e = material(db, ref, a)
@@ -158,7 +174,7 @@ func (s *Service) Write(ctx context.Context, token, rid, key, op, id string, in 
 			if e != nil {
 				return e
 			}
-			out, e = s.project(db, a, r, true, stats, nil)
+			out, e = s.project(db, a, r, true, stats, nil, nil)
 			return e
 		})
 		if !errors.Is(err, command.ErrRetry) {
@@ -187,10 +203,20 @@ func (s *Service) writeCategory(ctx context.Context, db *gorm.DB, a actor, op, i
 		return "", ErrCategoryName
 	}
 	if op == "category_update" && !in.Enabled {
+		if c.IsCourse {
+			return "", ErrCategoryInUse
+		}
 		if e = db.Model(&entity.ResourceMaterial{}).Where("category_id=?", id).Count(&n).Error; e != nil {
 			return "", e
 		}
 		if n > 0 {
+			return "", ErrCategoryInUse
+		}
+		var mapped bool
+		if e = db.Raw("SELECT EXISTS (SELECT 1 FROM public.learning_entry_categories WHERE category_id=?)", id).Scan(&mapped).Error; e != nil {
+			return "", e
+		}
+		if mapped {
 			return "", ErrCategoryInUse
 		}
 	}
@@ -240,6 +266,9 @@ func (s *Service) createMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 	if e != nil {
 		return "", e
 	}
+	if e = validateLearningBinding(db, c, in.CourseID, in.OfferingID, in.ResourceKind); e != nil {
+		return "", e
+	}
 	r := entity.ResourceMaterial{
 		ID:             uuid.NewString(),
 		CategoryID:     c.ID,
@@ -251,6 +280,7 @@ func (s *Service) createMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 		CreatedAt:      a.Now,
 		UpdatedAt:      a.Now,
 	}
+	setLearningBinding(&r, in)
 	r.FileID, e = bindFile(db, a, in.FileID, nil)
 	if e != nil {
 		return "", e
@@ -269,7 +299,7 @@ func (s *Service) createMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 }
 
 // changeMaterial 处理资料改稿、上架与下架；改稿推进内容版本，保留历史反馈并清理旧版回执。
-func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op string, in Input, r entity.ResourceMaterial) (string, error) {
+func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op string, in Input, r entity.ResourceMaterial, c entity.ResourceCategory) (string, error) {
 	db = db.WithContext(ctx)
 	var e error
 	if r.Version != in.ExpectedVersion {
@@ -287,11 +317,19 @@ func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 		if e != nil {
 			return "", e
 		}
+		sameBinding := r.CategoryID == in.CategoryID && sameLearningBinding(r, in)
+		// 草稿和下架资料可以修订正文并保留历史归属，重新上架时再检查启用状态。
+		if !sameBinding {
+			if e = validateLearningBinding(db, nc, in.CourseID, in.OfferingID, in.ResourceKind); e != nil {
+				return "", e
+			}
+		}
 		d, e := s.download(ctx, r)
 		if e != nil {
 			return "", e
 		}
-		if r.Title == in.Title && r.Description == in.Description && r.CategoryID == in.CategoryID && sameDownload(d, in) && ((r.FileID == nil && in.FileID == "") || (r.FileID != nil && *r.FileID == in.FileID)) {
+		if r.Title == in.Title && r.Description == in.Description && sameBinding && sameDownload(d, in) &&
+			optionalValue(r.FileID) == in.FileID {
 			return r.ID, nil
 		}
 		if r.Version == MaxInteger || r.ContentVersion == MaxInteger {
@@ -310,6 +348,7 @@ func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 		r.Title = in.Title
 		r.Description = in.Description
 		r.CategoryID = in.CategoryID
+		setLearningBinding(&r, in)
 		r.ContentVersion++
 		r.DownloadCipher, e = s.encrypt(ctx, "resource_download", r.ID, r.ContentVersion, download{in.DownloadURL, in.ExtractionCode})
 		if e != nil {
@@ -319,6 +358,9 @@ func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 			return "", e
 		}
 	} else if op == "publish" {
+		if e = validateLearningBinding(db, c, optionalValue(r.CourseID), optionalValue(r.OfferingID), optionalValue(r.Kind)); e != nil {
+			return "", e
+		}
 		r.Status = "published"
 		r.PublishedAt = &a.Now
 	} else {
@@ -338,7 +380,7 @@ func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 	return r.ID, nil
 }
 
-// writeFeedback 在已锁定资料的当前内容版本下写入本人反馈，重复类型不推进版本。
+// writeFeedback 在已锁定资料的当前内容版本下写入本人反馈。取消后保留本人版本，旧请求不能恢复已撤销的选择。
 func (s *Service) writeFeedback(ctx context.Context, db *gorm.DB, a actor, in Input, r entity.ResourceMaterial) (string, error) {
 	db = db.WithContext(ctx)
 	var e error
@@ -349,17 +391,24 @@ func (s *Service) writeFeedback(ctx context.Context, db *gorm.DB, a actor, in In
 		Error; e != nil {
 		return "", e
 	}
+	var kind *string
+	if in.Kind != "" {
+		kind = &in.Kind
+	}
 	var f entity.ResourceFeedback
 	if len(fs) == 0 {
 		if in.ExpectedFeedbackVersion != 0 {
 			return "", command.ErrVersionConflict
+		}
+		if kind == nil {
+			return r.ID, nil
 		}
 		f = entity.ResourceFeedback{
 			ID:             uuid.NewString(),
 			ResourceID:     r.ID,
 			AccountID:      a.ID,
 			ContentVersion: r.ContentVersion,
-			Kind:           in.Kind,
+			Kind:           kind,
 			Version:        1,
 			UpdatedAt:      a.Now,
 		}
@@ -369,12 +418,16 @@ func (s *Service) writeFeedback(ctx context.Context, db *gorm.DB, a actor, in In
 		if f.Version != in.ExpectedFeedbackVersion {
 			return "", command.ErrVersionConflict
 		}
-		if f.Kind != in.Kind {
+		currentKind := ""
+		if f.Kind != nil {
+			currentKind = *f.Kind
+		}
+		if currentKind != in.Kind {
 			if f.Version == MaxInteger {
 				return "", command.ErrUnavailable
 			}
 			f.Version++
-			f.Kind = in.Kind
+			f.Kind = kind
 			f.UpdatedAt = a.Now
 			e = db.Save(&f).Error
 		}

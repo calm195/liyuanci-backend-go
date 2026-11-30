@@ -25,7 +25,7 @@ func category(db *gorm.DB, id string) (c entity.ResourceCategory, err error) {
 func material(db *gorm.DB, id string, a actor) (r entity.ResourceMaterial, err error) {
 	q := db.Where("id=? AND NOT privacy_blocked", id)
 	if !a.Admin {
-		q = q.Where("status='published' AND NOT content_blocked")
+		q = visibleMaterial(q)
 	}
 	err = q.Take(&r).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -66,6 +66,11 @@ func summaries(db *gorm.DB, rows []entity.ResourceMaterial) (map[string]map[stri
 
 // lock 在主体授权后按统一顺序取得分类和资料锁；分类发生并发变化时要求重试整个事务。
 func (s *Service) lock(db *gorm.DB, op, id string, in Input, a actor) (r entity.ResourceMaterial, c entity.ResourceCategory, err error) {
+	if a.Admin && slices.Contains([]string{"create", "update", "publish", "offline", "category_update"}, op) {
+		if err = lockLearningCatalog(db); err != nil {
+			return
+		}
+	}
 	// 分类集合技术锁仅用于分类创建/改名，先于类别行锁，保护唯一名称错误的稳定映射。
 	if op == "category_create" || op == "category_update" {
 		if err = db.Exec("SELECT pg_advisory_xact_lock(624109180)").Error; err != nil {
@@ -142,9 +147,9 @@ func (s *Service) audit(db *gorm.DB, a actor, op, id string, version int64, reas
 
 // clearFeedback 与内容更新共用事务移除旧反馈回执；历史反馈按内容版本保留，当前统计不会混入旧版。
 func clearFeedback(db *gorm.DB, id string) error {
-	if e := db.Exec("DELETE FROM public.command_receipts WHERE actor_kind='student' AND result_ref IN (SELECT id FROM public.resource_feedback WHERE resource_id=?)", id).
-		Error; e != nil {
-		return e
+	path, err := scope("feedback", id)
+	if err != nil {
+		return err
 	}
-	return nil
+	return db.Exec(`DELETE FROM public.command_receipts WHERE actor_kind='student' AND command_kind=?`, path).Error
 }

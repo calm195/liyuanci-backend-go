@@ -108,8 +108,17 @@ func guardRollback(tx *gorm.DB) error {
 		}
 		predicate := "true"
 		switch table {
-		case "public.display_dictionaries", "public.display_dictionary_items":
-			predicate = "version <> 1"
+		case "public.resource_categories":
+			predicate = "version <> 1 OR id NOT BETWEEN '38a00000-0000-4000-8000-000000000001' AND '38a00000-0000-4000-8000-000000000009'"
+		case "public.learning_entries":
+			predicate = "version <> 1 OR id NOT BETWEEN '38b00000-0000-4000-8000-000000000001' AND '38b00000-0000-4000-8000-000000000010'"
+		case "public.learning_entry_categories":
+			// 运营调整映射与入口版本同事务；初始关联只引用内置 ID。
+			predicate = "entry_id NOT BETWEEN '38b00000-0000-4000-8000-000000000001' AND '38b00000-0000-4000-8000-000000000010' OR category_id NOT BETWEEN '38a00000-0000-4000-8000-000000000001' AND '38a00000-0000-4000-8000-000000000009'"
+		case "public.display_dictionaries":
+			predicate = "version NOT IN (1,2)"
+		case "public.display_dictionary_items":
+			predicate = "version <> 1 AND NOT (version=2 AND type='resource_feedback' AND code='valid' AND label='有效')"
 		case "public.interaction_block_policy":
 			predicate = "opaque_enabled OR switched_at IS NOT NULL"
 		case "public.module_guides":

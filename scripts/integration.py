@@ -19,6 +19,7 @@ SUITES = {
     'runtime': (
         './internal/app',
         ('TestPostgresLocalBusiness', 'TestPostgresWhisperRuntime', 'TestPostgresBusinessDatabaseRuntime',
+         'TestPostgresLearningSchemaReadiness',
          'TestPostgresDevelopmentCommands', 'TestPostgresDevelopmentRecoveryGate')
     ),
     'durable': ('./internal/execution/durable', ('TestPostgresDurable', 'TestPostgresConsumer', 'TestPostgresRecovery')),
@@ -29,7 +30,7 @@ SUITES = {
     'wish_images_cleanup': ('./internal/modules/privacy', ('TestPostgresWishImageCleanup',)),
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
-    'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP',)),
+    'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP')),
     'matchmaking_auto_concurrency': ('./internal/modules/matchmaking', ('TestPostgresAutoPairingConcurrentApply',)),
     'matchmaking_privacy': ('./internal/modules/privacy', ('TestMatchmakingAutoPreviewErasedOnDeletion',)),
     'matchmaking': ('./internal/modules/matchmaking', ('TestPostgresHTTP', 'TestPostgresHTTPTaskLibrary', 'TestPostgresHTTPTraits', 'TestPostgresHTTPTraitCategories', 'TestPostgresHTTPResultPublication', 'TestPostgresHTTPAutoPairing')),

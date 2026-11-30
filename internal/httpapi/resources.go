@@ -27,6 +27,7 @@ func RegisterResources(r *gin.Engine, student, admin ResourcesAPI) error {
 		return command.ErrInvalid
 	}
 	registerResourceFiles(r, admin)
+	registerLearning(r, student, admin)
 	// 学生与后台共享固定操作协议，但始终选择各自注入的领域服务重新授权。
 	routes := []struct {
 		method, path, op string
@@ -167,6 +168,8 @@ func resourceQuery(raw, op string, admin bool) (q resourceplaza.Query, err error
 		allowed = []string{"q", "category_id", "cursor", "limit"}
 		if admin {
 			allowed = append(allowed, "status", "page")
+		} else {
+			allowed = append(allowed, "entry_id", "course_id", "offering_id", "scope", "kind")
 		}
 	} else if op == "categories" {
 		allowed = []string{"cursor", "limit"}
@@ -193,6 +196,22 @@ func resourceQuery(raw, op string, admin bool) (q resourceplaza.Query, err error
 			q.Q = resourceplaza.Fold(q.Q)
 		case "category_id":
 			q.CategoryID, e = resourceplaza.ID(v[0])
+		case "entry_id":
+			q.EntryID, e = resourceplaza.ID(v[0])
+		case "course_id":
+			q.CourseID, e = resourceplaza.ID(v[0])
+		case "offering_id":
+			q.OfferingID, e = resourceplaza.ID(v[0])
+		case "scope":
+			q.Scope = v[0]
+			if q.Scope != "common" {
+				e = command.ErrInvalid
+			}
+		case "kind":
+			q.Kind = v[0]
+			if !resourceplaza.ValidResourceKind(q.Kind) {
+				e = command.ErrInvalid
+			}
 		case "status":
 			if !slices.Contains([]string{"draft", "published", "offline"}, v[0]) {
 				e = command.ErrInvalid
@@ -233,7 +252,7 @@ func resourceQuery(raw, op string, admin bool) (q resourceplaza.Query, err error
 			return q, e
 		}
 	}
-	if (op == "download" && q.ExpectedVersion == 0) || (q.Page > 0 && q.Cursor != "") {
+	if (op == "download" && q.ExpectedVersion == 0) || (q.Page > 0 && q.Cursor != "") || (q.Scope == "common" && q.OfferingID != "") {
 		return q, command.ErrInvalid
 	}
 	return

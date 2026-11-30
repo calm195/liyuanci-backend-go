@@ -59,6 +59,11 @@ func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		e := closePool()
 		finishDevelopment(logger, "privacy_worker_pool_close", time.Now(), &e)
 	}()
+	if scope == "account" {
+		if e := learningSchema(startup, db); e != nil {
+			return e
+		}
+	}
 	codec, e := securedata.New(&local.IdentityKeys{WrapKey: cfg.WrapKey, LookupKey: cfg.LookupKey, Logger: logger}, logger)
 	if e != nil {
 		return e

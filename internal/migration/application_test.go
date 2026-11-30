@@ -147,7 +147,7 @@ func TestPostgresApplicationMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int64
-	if err := db.Table("public.resource_categories").Count(&count).Error; err != nil || count != 0 {
+	if err := db.Table("public.resource_categories").Where("id=?", category).Count(&count).Error; err != nil || count != 0 {
 		t.Fatal("未建立RLS隐藏场景", err)
 	}
 	if err := RunApplication(ctx, db, log, "down"); err == nil || !strings.Contains(err.Error(), "resource_categories") {
@@ -162,10 +162,10 @@ func TestPostgresApplicationMigrations(t *testing.T) {
 	if err := ApplyApplicationPermissions(ctx, db, log); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Table("public.resource_categories").Count(&count).Error; err != nil || count != 1 {
+	if err := db.Table("public.resource_categories").Where("id=?", category).Count(&count).Error; err != nil || count != 1 {
 		t.Fatal("回退丢失资料", err)
 	}
-	if err := db.Exec("DELETE FROM public.resource_categories").Error; err != nil {
+	if err := db.Exec("DELETE FROM public.resource_categories WHERE id=?", category).Error; err != nil {
 		t.Fatal(err)
 	}
 	// 回退等待资料写事务后，必须读取其已提交记录并拒绝删除。
@@ -203,10 +203,10 @@ func TestPostgresApplicationMigrations(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("回退不能删除并发提交的资料")
 	}
-	if err := db.Table("public.resource_categories").Count(&count).Error; err != nil || count != 1 {
+	if err := db.Table("public.resource_categories").Where("id=?", category).Count(&count).Error; err != nil || count != 1 {
 		t.Fatal("并发资料丢失", err)
 	}
-	if err := db.Exec("DELETE FROM public.resource_categories").Error; err != nil {
+	if err := db.Exec("DELETE FROM public.resource_categories WHERE id=?", category).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, direction := range []string{"down", "down", "up"} {

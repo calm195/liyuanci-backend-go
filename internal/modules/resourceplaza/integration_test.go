@@ -47,6 +47,11 @@ func (testKeys) Unwrap(_ context.Context, _ string, b []byte) ([]byte, error) {
 
 // TestPostgresHTTP 使用独立临时数据库及真实受限PG身份、HTTP；KMS和账号是明确合成夹具。
 func TestPostgresHTTP(t *testing.T) {
+	runResourceHTTP(t, false)
+}
+
+// runResourceHTTP 为资料与学习链路提供独立数据库、两种受限数据库角色及真实 HTTP 会话。
+func runResourceHTTP(t *testing.T, learning bool) {
 	dsn := testconfig.Value("resource_test_dsn")
 	if dsn == "" {
 		t.Skip("需显式隔离PostgreSQL管理员DSN")
@@ -155,18 +160,14 @@ func TestPostgresHTTP(t *testing.T) {
 	_, nt := makeStudent("unverified")
 	captures := []map[string]any{}
 	defer func() {
-		if path := testconfig.Value("resource_http_capture"); path != "" && !t.Failed() {
+		if path := testconfig.Value("resource_http_capture"); path != "" && !learning && !t.Failed() {
 			b, e := json.MarshalIndent(captures, "", "  ")
 			must(e)
 			must(os.WriteFile(path, b, 0600))
 		}
 	}()
-	type response struct {
-		Code  int            `json:"code"`
-		Error string         `json:"error_code"`
-		Data  map[string]any `json:"data"`
-	}
-	call := func(method, path, token, key string, body any, want int) response {
+
+	call := func(method, path, token, key string, body any, want int) resourceResponse {
 		t.Helper()
 		var raw []byte
 		if body != nil {
@@ -185,7 +186,7 @@ func TestPostgresHTTP(t *testing.T) {
 		defer res.Body.Close()
 		b, e := io.ReadAll(res.Body)
 		must(e)
-		var out response
+		var out resourceResponse
 		must(json.Unmarshal(b, &out))
 		captures = append(captures, map[string]any{"method": method, "path": path, "status": res.StatusCode, "body": json.RawMessage(b)})
 		if res.StatusCode != want {
@@ -198,6 +199,11 @@ func TestPostgresHTTP(t *testing.T) {
 			t.Fatal("错误泄露data")
 		}
 		return out
+	}
+	if learning {
+		_, second := makeStudent("verified")
+		exerciseLearningHTTP(t, call, root, at, ut, second, nt, ct)
+		return
 	}
 	_ = call("GET", "/resources", nt, "", nil, 403)
 	_ = call("GET", "/admin/resources", ut, "", nil, 403)
@@ -383,18 +389,56 @@ func TestPostgresHTTP(t *testing.T) {
 	call("GET", "/admin/resources", at, "", nil, 401)
 	must(root.Model(&entity.AdminAccount{}).Where("id=?", aid).Update("auth_epoch", 1).Error)
 	fb := map[string]any{"kind": "valid", "expected_content_version": 1, "expected_feedback_version": 0}
-	call("PUT", "/resources/"+id+"/feedback", ut, "f1", fb, 200)
+	feedbackPath := "/resources/" + id + "/feedback"
+	_, peer := makeStudent("verified")
+	call("PUT", feedbackPath, ut, "missing-kind", map[string]any{"expected_content_version": 1, "expected_feedback_version": 0}, 400)
+	emptyFeedback := map[string]any{"kind": nil, "expected_content_version": 1, "expected_feedback_version": 0}
+	for range 2 {
+		out := call("PUT", feedbackPath, ut, "first-empty", emptyFeedback, 200).Data
+		if out["my_feedback"] != nil || out["my_feedback_version"] != float64(0) ||
+			out["feedback_summary"].(map[string]any)["total"] != float64(0) {
+			t.Fatal("首次空反馈应保持版本为零", out)
+		}
+	}
+	var emptyCount int64
+	must(root.Model(&entity.ResourceFeedback{}).Where("resource_id=? AND account_id=?", id, uid).Count(&emptyCount).Error)
+	if emptyCount != 0 {
+		t.Fatal("首次空反馈不得插入空投票记录")
+	}
+	if r := call("PUT", feedbackPath, ut, "first-empty", fb, 409); r.Error != "IDEMPOTENCY_CONFLICT" {
+		t.Fatal("首次空反馈仍必须锁住同一幂等键", r)
+	}
+	call("PUT", feedbackPath, ut, "f1", fb, 200)
+	if out := call("PUT", feedbackPath, ut, "first-empty", emptyFeedback, 200).Data; out["my_feedback_version"] != float64(1) ||
+		out["my_feedback"].(map[string]any)["kind"] != "valid" {
+		t.Fatal("空反馈回执重放应读到本内容版本的当前有效选择", out)
+	}
 	fb2 := map[string]any{"kind": "outdated", "expected_content_version": 1, "expected_feedback_version": 1}
-	call("PUT", "/resources/"+id+"/feedback", ut, "f2", fb2, 200)
-	f := call("PUT", "/resources/"+id+"/feedback", ut, "f1", fb, 200).Data
-	if f["kind"] != "outdated" || f["version"] != float64(2) {
+	call("PUT", feedbackPath, ut, "f2", fb2, 200)
+	f := call("PUT", feedbackPath, ut, "f1", fb, 200).Data
+	if f["my_feedback"].(map[string]any)["kind"] != "outdated" || f["my_feedback_version"] != float64(2) {
 		t.Fatal("反馈重放恢复旧选项")
 	}
-	call("PUT", "/resources/"+id+"/feedback", ut, "f3", fb, 409)
+	call("PUT", feedbackPath, ut, "f3", fb, 409)
 	res = call("GET", "/admin/resources/"+id, at, "", nil, 200).Data
 	if res["version"] != float64(2) || res["feedback_summary"].(map[string]any)["outdated"] != float64(1) {
 		t.Fatal("反馈污染资源版本或汇总")
 	}
+	call("PUT", feedbackPath, peer, "peer-feedback", fb, 200)
+	cancelFeedback := map[string]any{"kind": nil, "expected_content_version": 1, "expected_feedback_version": 2}
+	assertCanceled := func(out map[string]any) {
+		t.Helper()
+		summary := out["feedback_summary"].(map[string]any)
+		if out["my_feedback"] != nil || out["my_feedback_version"] != float64(3) ||
+			summary["valid"] != float64(1) || summary["outdated"] != float64(0) || summary["total"] != float64(1) {
+			t.Fatalf("取消、重放或详情读取污染反馈版本与计数：%+v", out)
+		}
+	}
+	assertCanceled(call("PUT", feedbackPath, ut, "cancel-feedback", cancelFeedback, 200).Data)
+	assertCanceled(call("PUT", feedbackPath, ut, "cancel-feedback", cancelFeedback, 200).Data)
+	assertCanceled(call("PUT", feedbackPath, ut, "f2", fb2, 200).Data)
+	assertCanceled(call("GET", "/resources/"+id, ut, "", nil, 200).Data)
+	call("PUT", feedbackPath, ut, "stale-feedback", fb2, 409)
 	call(
 		"PUT",
 		"/admin/resource-categories/"+cid,
@@ -434,6 +478,14 @@ func TestPostgresHTTP(t *testing.T) {
 		t.Fatal("旧反馈回执未删除")
 	}
 	call("POST", "/admin/resources/"+id+"/publish", at, "pub2", map[string]any{"expected_version": 4}, 200)
+	if r := call("PUT", feedbackPath, ut, "first-empty", emptyFeedback, 409); r.Error != "VERSION_CONFLICT" {
+		t.Fatal("旧内容版本的空反馈回执应拒绝重放", r)
+	}
+	emptyFeedback["expected_content_version"] = 2
+	if out := call("PUT", feedbackPath, ut, "first-empty", emptyFeedback, 200).Data; out["my_feedback_version"] != float64(0) ||
+		out["my_feedback"] != nil || out["content_version"] != float64(2) {
+		t.Fatal("内容换版后的首次空反馈必须从版本 0 开始", out)
+	}
 	call("GET", "/resources/"+id+"/download-info?expected_version=2", ut, "", nil, 409)
 	must(admin.SetBarrier(ctx, st, "barrier", "barrier1", id, false, true))
 	call("GET", "/resources/"+id, ut, "", nil, 404)
@@ -584,6 +636,55 @@ func TestPostgresHTTP(t *testing.T) {
 	if n != 1 {
 		t.Fatal("并发幂等重复创建")
 	}
+	// 同一份课程资料在课程、开课与广场中共用 ID，查询与下载复核相同可见性。
+	var courseCategory entity.ResourceCategory
+	must(root.Where("is_course").Take(&courseCategory).Error)
+	college := entity.LearningCollege{ID: uuid.NewString(), Name: "计算机学院", Enabled: true, Version: 1}
+	teacher := entity.LearningTeacher{ID: uuid.NewString(), Name: "林澄", CollegeID: college.ID, Enabled: true, Version: 1}
+	course := entity.LearningCourse{ID: uuid.NewString(), Name: "数据结构", Type: "professional_required", Enabled: true, Version: 1}
+	otherCourse := entity.LearningCourse{ID: uuid.NewString(), Name: "离散数学", Type: "professional_required", Enabled: true, Version: 1}
+	offering := entity.LearningOffering{ID: uuid.NewString(), CourseID: course.ID, TeacherID: teacher.ID, Enabled: true, Version: 1}
+	for _, row := range []any{&college, &teacher, &course, &otherCourse, &offering} {
+		must(root.Create(row).Error)
+	}
+	materialInput := map[string]any{
+		"title": "课程联调期末卷林老师专属", "category_id": courseCategory.ID,
+		"course_id": otherCourse.ID, "offering_id": offering.ID, "kind": "final_exam", "download_url": "https://example.test/final",
+	}
+	call("POST", "/admin/resources", at, "mismatched-offering", materialInput, 400)
+	materialInput["course_id"] = course.ID
+	bound := call("POST", "/admin/resources", at, "course-final", materialInput, 201).Data
+	boundID := bound["id"].(string)
+	if bound["teacher_name"] != teacher.Name || bound["college_name"] != college.Name || bound["course_name"] != course.Name {
+		t.Fatalf("管理端缺课程关联信息：%+v", bound)
+	}
+	call("POST", "/admin/resources/"+boundID+"/publish", at, "course-final-publish", map[string]any{"expected_version": 1}, 200)
+	materialInput["title"], materialInput["offering_id"], materialInput["kind"] = "课程联调通用期中卷", nil, "midterm_exam"
+	common := call("POST", "/admin/resources", at, "course-midterm", materialInput, 201).Data
+	commonID := common["id"].(string)
+	call("POST", "/admin/resources/"+commonID+"/publish", at, "course-midterm-publish", map[string]any{"expected_version": 1}, 200)
+	filtered := map[string]string{
+		"course_id=" + course.ID + "&offering_id=" + offering.ID: boundID,
+		"course_id=" + course.ID + "&kind=final_exam":            boundID,
+		"q=" + url.QueryEscape("课程联调期末卷"):                        boundID,
+		"course_id=" + course.ID + "&scope=common":               commonID,
+		"course_id=" + course.ID + "&kind=midterm_exam":          commonID,
+	}
+	for filter, want := range filtered {
+		rows := call("GET", "/resources?"+filter, ut, "", nil, 200).Data["items"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["id"] != want {
+			t.Fatalf("课程资料查询 %s 未返回同一资料：%+v", filter, rows)
+		}
+	}
+	call("GET", "/resources?course_id="+otherCourse.ID+"&offering_id="+offering.ID, ut, "", nil, 400)
+	call("POST", "/admin/resources/"+boundID+"/offline", at, "course-final-offline", map[string]any{"expected_version": 2, "reason": "测试回访"}, 200)
+	for filter, want := range filtered {
+		if want == boundID && len(call("GET", "/resources?"+filter, ut, "", nil, 200).Data["items"].([]any)) != 0 {
+			t.Fatalf("下架后仍能在 %s 找到试卷", filter)
+		}
+	}
+	call("GET", "/resources/"+boundID, ut, "", nil, 404)
+	call("GET", "/resources/"+boundID+"/download-info?expected_version=2", ut, "", nil, 404)
 	var categoryQueries atomic.Int64
 	must(api.Callback().Query().After("gorm:query").Register("resource_test_category_count", func(tx *gorm.DB) {
 		if strings.HasSuffix(tx.Statement.Table, "resource_categories") {

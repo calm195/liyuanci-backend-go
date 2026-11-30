@@ -65,6 +65,10 @@ func normalizeError(e error) error {
 	if e == nil {
 		return nil
 	}
+	var references *DirectoryDisableConflict
+	if errors.As(e, &references) {
+		return references
+	}
 	for _, v := range []error{
 		command.ErrRetry,
 		command.ErrInvalid,

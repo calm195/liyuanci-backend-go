@@ -118,6 +118,9 @@ type Input struct {
 	Enabled                 bool    `json:"enabled"`
 	Reason                  string  `json:"reason"`
 	Kind                    string  `json:"kind"`
+	CourseID                string  `json:"course_id,omitempty"`
+	OfferingID              string  `json:"offering_id,omitempty"`
+	ResourceKind            string  `json:"resource_kind,omitempty"`
 	ExpectedVersion         int64   `json:"expected_version"`
 	ExpectedContentVersion  int64   `json:"expected_content_version"`
 	ExpectedFeedbackVersion int64   `json:"expected_feedback_version"`
@@ -125,14 +128,16 @@ type Input struct {
 
 // Query 是已规范化并绑定游标的筛选条件。
 type Query struct {
-	Q, CategoryID, Status, Enabled, Cursor string
-	Limit, Page                            int
-	ExpectedVersion                        int64
+	Q, CategoryID, Status, Enabled, Cursor     string
+	CourseID, OfferingID, EntryID, Scope, Kind string
+	entryVersion                               int64
+	Limit, Page                                int
+	ExpectedVersion                            int64
 }
 
 var requestFields = map[string][]string{
-	"create":          {"title", "category_id", "download_url", "description", "extraction_code", "file_id"},
-	"update":          {"title", "category_id", "download_url", "description", "extraction_code", "file_id", "expected_version"},
+	"create":          {"title", "category_id", "download_url", "description", "extraction_code", "file_id", "course_id", "offering_id", "kind"},
+	"update":          {"title", "category_id", "download_url", "description", "extraction_code", "file_id", "course_id", "offering_id", "kind", "expected_version"},
 	"publish":         {"expected_version"},
 	"offline":         {"expected_version", "reason"},
 	"category_create": {"name", "sort_order"},
@@ -187,6 +192,9 @@ func ParseInput(op string, raw []byte) (out Input, err error) {
 	for _, k := range allowed {
 		_, ok := values[k]
 		optional := ((op == "create" || op == "update") && (k == "file_id" || (k == "download_url" || k == "extraction_code") && len(values["file_id"]) > 0)) || (op == "create" && (k == "description" || k == "extraction_code")) || (op == "category_create" && k == "sort_order")
+		if op == "create" || op == "update" {
+			optional = optional || k == "course_id" || k == "offering_id" || k == "kind"
+		}
 		if !ok && !optional {
 			return out, command.ErrInvalid
 		}
@@ -216,16 +224,23 @@ func ParseInput(op string, raw []byte) (out Input, err error) {
 			out.Enabled = string(b) == "true"
 			continue
 		}
+		if op == "feedback" && k == "kind" && string(b) == "null" {
+			continue
+		}
+		if (op == "create" || op == "update") && string(b) == "null" && (k == "course_id" || k == "offering_id" || k == "kind") {
+			continue
+		}
 		var v string
 		if string(b) == "null" && (k == "description" || k == "extraction_code") {
 			v = ""
 		} else if json.Unmarshal(b, &v) != nil || string(b) == "null" {
 			return out, command.ErrInvalid
 		}
-		if k == "category_id" || k == "file_id" {
+		if k == "category_id" || k == "file_id" || k == "course_id" || k == "offering_id" {
 			v, err = ID(v)
 		} else if k == "kind" {
-			if !slices.Contains([]string{"valid", "link_invalid", "outdated", "incomplete"}, v) {
+			if op == "feedback" && !slices.Contains([]string{"valid", "link_invalid", "outdated", "incomplete"}, v) ||
+				op != "feedback" && !ValidResourceKind(v) {
 				err = command.ErrInvalid
 			}
 		} else {
@@ -254,7 +269,15 @@ func ParseInput(op string, raw []byte) (out Input, err error) {
 		case "reason":
 			out.Reason = v
 		case "kind":
-			out.Kind = v
+			if op == "feedback" {
+				out.Kind = v
+			} else {
+				out.ResourceKind = v
+			}
+		case "course_id":
+			out.CourseID = v
+		case "offering_id":
+			out.OfferingID = v
 		}
 	}
 	if (op == "create" || op == "update") && out.FileID != "" && (out.DownloadURL != "" || out.ExtractionCode != nil) {
@@ -328,6 +351,19 @@ func normalizeInput(op string, in Input) (Input, error) {
 	}
 	selected := map[string]json.RawMessage{}
 	for _, k := range fields {
+		if op == "feedback" && k == "kind" && in.Kind == "" {
+			selected[k] = json.RawMessage("null")
+			continue
+		}
+		if (op == "create" || op == "update") && k == "kind" {
+			if v, ok := all["resource_kind"]; ok {
+				selected[k] = v
+			}
+			continue
+		}
+		if (k == "course_id" || k == "offering_id") && len(all[k]) == 0 {
+			continue
+		}
 		if k == "file_id" && in.FileID == "" {
 			continue
 		}

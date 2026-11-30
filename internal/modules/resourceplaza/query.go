@@ -84,7 +84,7 @@ func (s *Service) Read(ctx context.Context, token, rid, op, id string, q Query, 
 				return e
 			}
 		}
-		out, e = s.project(db, a, r, true, stats, nil)
+		out, e = s.project(db, a, r, true, stats, nil, nil)
 		return e
 	})
 	return
@@ -144,13 +144,16 @@ func (s *Service) readCategories(ctx context.Context, db *gorm.DB, a actor, op s
 // readMaterials 按可见性及搜索条件读取资料页，批量装配分类与反馈摘要。
 func (s *Service) readMaterials(ctx context.Context, db *gorm.DB, a actor, op string, q Query, admin bool) (out any, err error) {
 	db = db.WithContext(ctx)
+	if e := resolveResourceEntry(db, &q); e != nil {
+		return nil, e
+	}
 	after, e := s.after(a, op, q)
 	if e != nil {
 		return out, e
 	}
 	if q.CategoryID != "" {
 		c, e := category(db, q.CategoryID)
-		if errors.Is(e, command.ErrNotFound) || e == nil && !c.Enabled {
+		if errors.Is(e, command.ErrNotFound) || e == nil && !admin && !c.Enabled {
 			return out, command.ErrInvalid
 		}
 		if e != nil {
@@ -159,7 +162,12 @@ func (s *Service) readMaterials(ctx context.Context, db *gorm.DB, a actor, op st
 	}
 	v := db.Model(&entity.ResourceMaterial{}).Omit("download_cipher").Where("NOT privacy_blocked")
 	if !admin {
-		v = v.Where("status='published' AND NOT content_blocked")
+		if q.CourseID != "" && q.OfferingID != "" {
+			if e = validateLearningOffering(db, q.CourseID, q.OfferingID); e != nil {
+				return nil, e
+			}
+		}
+		v = learningResourceFilters(visibleMaterial(v), q)
 	}
 	if q.CategoryID != "" {
 		v = v.Where("category_id=?", q.CategoryID)
@@ -218,9 +226,13 @@ func (s *Service) readMaterials(ctx context.Context, db *gorm.DB, a actor, op st
 	for _, c := range categoryRows {
 		categories[c.ID] = c
 	}
+	names, e := readLearningNames(db, rows)
+	if e != nil {
+		return nil, e
+	}
 	items := []any{}
 	for _, r := range rows {
-		p, e := s.project(db, a, r, false, stats, categories)
+		p, e := s.project(db, a, r, false, stats, categories, names)
 		if e != nil {
 			return out, e
 		}

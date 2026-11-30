@@ -7,6 +7,9 @@ import (
 
 // ResourceMaterial 映射外部下载资料元信息。
 type ResourceMaterial struct {
+	CourseID       *string         `gorm:"column:course_id;comment:课程资料所属课程" json:"-"`
+	OfferingID     *string         `gorm:"column:offering_id;comment:教师专属资料所属开课" json:"-"`
+	Kind           *string         `gorm:"column:kind;comment:课程资料用途" json:"-"`
 	FileID         *string         `gorm:"column:file_id;type:uuid;comment:当前资料文件引用，空时使用外部下载链接" json:"-"`
 	ID             string          `gorm:"column:id;type:uuid;not null;comment:稳定资料标识;primaryKey;autoIncrement:false" json:"-"`
 	CategoryID     string          `gorm:"column:category_id;type:uuid;not null;comment:启用分类引用" json:"-"`

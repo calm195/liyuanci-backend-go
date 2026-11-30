@@ -141,6 +141,34 @@ func (r *runtimeResources) check(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+// learningSchema 让资料查询与账号清理在目录、归属字段或统计函数缺失时拒绝就绪。
+func learningSchema(ctx context.Context, db *gorm.DB) error {
+	var ready bool
+	err := db.WithContext(ctx).Raw(`SELECT
+		to_regclass('public.learning_colleges') IS NOT NULL
+		AND to_regclass('public.learning_teachers') IS NOT NULL
+		AND to_regclass('public.learning_courses') IS NOT NULL
+		AND to_regclass('public.learning_offerings') IS NOT NULL
+		AND to_regclass('public.learning_entries') IS NOT NULL
+		AND to_regclass('public.learning_entry_categories') IS NOT NULL
+		AND to_regclass('public.learning_style_votes') IS NOT NULL
+		AND (SELECT count(*) FROM pg_catalog.pg_attribute
+			WHERE attrelid=to_regclass('public.resource_materials')
+			AND attname IN ('course_id','offering_id','kind') AND NOT attisdropped)=3
+		AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+			WHERE attrelid=to_regclass('public.resource_categories')
+			AND attname='is_course' AND NOT attisdropped)
+		AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+			WHERE attrelid=to_regclass('public.resource_feedback')
+			AND attname='kind' AND NOT attisdropped AND NOT attnotnull)
+		AND to_regprocedure('public.learning_style_summary(uuid)') IS NOT NULL
+		AND to_regprocedure('public.resource_feedback_summary(uuid[])') IS NOT NULL`).Scan(&ready).Error
+	if err != nil || !ready {
+		return command.ErrUnavailable
+	}
+	return nil
+}
+
 func (r *runtimeResources) rules(ctx context.Context, db *gorm.DB) error {
 	var count int64
 	// head代次用于并发控制，快照版本用于资源状态；发布后两者无需相等。

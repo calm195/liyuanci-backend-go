@@ -10,7 +10,7 @@ import (
 )
 
 func catProjection(c entity.ResourceCategory, admin bool) map[string]any {
-	p := map[string]any{"id": c.ID, "name": c.Name}
+	p := map[string]any{"id": c.ID, "name": c.Name, "is_course": c.IsCourse}
 	if admin {
 		p["sort_order"] = c.SortOrder
 		p["enabled"] = c.Enabled
@@ -21,11 +21,14 @@ func catProjection(c entity.ResourceCategory, admin bool) map[string]any {
 	return p
 }
 
-func feedbackProjection(f entity.ResourceFeedback) map[string]any {
+func feedbackProjection(f entity.ResourceFeedback) any {
+	if f.Kind == nil {
+		return nil
+	}
 	return map[string]any{
 		"resource_id":     f.ResourceID,
 		"content_version": f.ContentVersion,
-		"kind":            f.Kind,
+		"kind":            *f.Kind,
 		"version":         f.Version,
 		"updated_at":      f.UpdatedAt.UTC(),
 	}
@@ -48,6 +51,7 @@ func (s *Service) project(
 	detail bool,
 	stats map[string]map[string]any,
 	categories map[string]entity.ResourceCategory,
+	learningNames map[string]resourceLearningNames,
 ) (map[string]any, error) {
 	c, ok := categories[r.CategoryID]
 	var e error
@@ -57,6 +61,13 @@ func (s *Service) project(
 	if e != nil || !c.Enabled {
 		return nil, command.ErrUnavailable
 	}
+	if learningNames == nil && r.CourseID != nil {
+		learningNames, e = readLearningNames(db, []entity.ResourceMaterial{r})
+		if e != nil {
+			return nil, e
+		}
+	}
+	names := learningNames[r.ID]
 	p := map[string]any{
 		"id":           r.ID,
 		"title":        r.Title,
@@ -65,6 +76,12 @@ func (s *Service) project(
 		"created_at":   r.CreatedAt.UTC(),
 		"updated_at":   r.UpdatedAt.UTC(),
 		"published_at": utc(r.PublishedAt),
+		"course_id":    r.CourseID,
+		"offering_id":  r.OfferingID,
+		"kind":         r.Kind,
+		"course_name":  names.CourseName,
+		"teacher_name": names.TeacherName,
+		"college_name": names.CollegeName,
 	}
 	if detail {
 		d, e := s.download(db.Statement.Context, r)
@@ -118,12 +135,14 @@ func (s *Service) project(
 		p["allowed_actions"] = actions
 	} else if detail {
 		p["my_feedback"] = nil
+		p["my_feedback_version"] = int64(0)
 		var fs []entity.ResourceFeedback
 		if e = db.Where("resource_id=? AND account_id=? AND content_version=?", r.ID, a.ID, r.ContentVersion).Find(&fs).Error; e != nil {
 			return nil, e
 		}
 		if len(fs) == 1 {
 			p["my_feedback"] = feedbackProjection(fs[0])
+			p["my_feedback_version"] = fs[0].Version
 		}
 		actions := []string{"copy_download", "submit_feedback"}
 		if a.Muted {

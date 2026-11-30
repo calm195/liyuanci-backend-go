@@ -107,6 +107,11 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 	if e != nil {
 		return e
 	}
+	if scope == "account" {
+		if e := learningSchema(startup, db); e != nil {
+			return e
+		}
+	}
 	pcfg := r.privacyConfig()
 	if scope == "account" && cfg.Tencent.Enabled {
 		objects, failure := openObjectGateway(cfg, studentauth.AvatarMaxBytes, log)

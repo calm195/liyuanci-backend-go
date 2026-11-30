@@ -4,6 +4,7 @@ import "time"
 
 // ResourceCategory 映射资料单级分类。
 type ResourceCategory struct {
+	IsCourse  bool      `gorm:"column:is_course;comment:课程资料专用分类" json:"-"`
 	ID        string    `gorm:"column:id;type:uuid;not null;comment:稳定分类标识;primaryKey;autoIncrement:false" json:"-"`
 	Name      string    `gorm:"column:name;type:text;not null;comment:规范分类名称" json:"-"`
 	NameKey   string    `gorm:"column:name_key;type:text;unique;not null;comment:ASCII折叠名称唯一键" json:"-"`

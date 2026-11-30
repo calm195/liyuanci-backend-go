@@ -683,3 +683,33 @@ ALTER TABLE public.random_profile_actions OWNER TO liyuanci_migrator;
 GRANT SELECT ON public.random_profile_images,public.random_profile_avatars,public.random_profile_words TO liyuanci_api;
 GRANT SELECT,INSERT ON public.random_profile_images,public.random_profile_actions TO liyuanci_admin_api;
 GRANT SELECT,INSERT,UPDATE ON public.random_profile_avatars,public.random_profile_words TO liyuanci_admin_api;
+
+-- 学习目录权限仅供隔离角色矩阵；正式运行继续使用受限单应用身份与领域鉴权。
+ALTER TABLE public.learning_colleges OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_teachers OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_courses OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_offerings OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_entries OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_entry_categories OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_style_votes OWNER TO liyuanci_migrator;
+GRANT SELECT ON public.learning_colleges,public.learning_teachers,public.learning_courses,
+    public.learning_offerings,public.learning_entries,public.learning_entry_categories
+    TO liyuanci_api,liyuanci_admin_api;
+GRANT INSERT,UPDATE ON public.learning_colleges,public.learning_teachers,public.learning_courses,
+    public.learning_offerings,public.learning_entries TO liyuanci_admin_api;
+GRANT INSERT,DELETE ON public.learning_entry_categories TO liyuanci_admin_api;
+DROP POLICY IF EXISTS application_account ON public.learning_style_votes;
+DROP POLICY IF EXISTS learning_votes_student ON public.learning_style_votes;
+CREATE POLICY learning_votes_student ON public.learning_style_votes TO liyuanci_api
+    USING(account_id::text=current_setting('app.resource_actor',true))
+    WITH CHECK(account_id::text=current_setting('app.resource_actor',true));
+DROP POLICY IF EXISTS learning_votes_maintenance ON public.learning_style_votes;
+CREATE POLICY learning_votes_maintenance ON public.learning_style_votes TO liyuanci_privacy_maintenance USING(true);
+DROP POLICY IF EXISTS learning_votes_aggregate ON public.learning_style_votes;
+CREATE POLICY learning_votes_aggregate ON public.learning_style_votes FOR SELECT TO liyuanci_migrator USING(true);
+GRANT SELECT,INSERT,UPDATE ON public.learning_style_votes TO liyuanci_api;
+GRANT SELECT,DELETE ON public.learning_style_votes TO liyuanci_privacy_maintenance;
+GRANT SELECT ON public.learning_style_votes TO liyuanci_migrator;
+ALTER FUNCTION public.learning_style_summary(uuid) OWNER TO liyuanci_migrator;
+REVOKE ALL ON FUNCTION public.learning_style_summary(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.learning_style_summary(uuid) TO liyuanci_api;

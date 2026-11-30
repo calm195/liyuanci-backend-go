@@ -81,7 +81,7 @@ func TestPostgresDictionaries(t *testing.T) {
 	admin, reviewer, student := session(true, "super_admin"), session(true, "review_operator"), session(false, "")
 	initial, err := service.Read(ctx, "test")
 	must(err)
-	if initial.Version != 1 || len(initial.Items) < 40 {
+	if initial.Version != 2 || len(initial.Items) < 40 {
 		t.Fatal("初始化展示字典缺失")
 	}
 	_, err = service.ReadAdmin(ctx, reviewer, "test")
@@ -91,7 +91,7 @@ func TestPostgresDictionaries(t *testing.T) {
 		t.Fatalf("学生读取管理字典: %v", err)
 	}
 	enabled := true
-	input := dictionary.SaveInput{ExpectedVersion: 1, Label: "有帮助", SortOrder: 9, Enabled: &enabled}
+	input := dictionary.SaveInput{ExpectedVersion: initial.Version, Label: "有帮助", SortOrder: 9, Enabled: &enabled}
 	_, err = service.Save(ctx, reviewer, uuid.NewString(), "test", "resource_feedback", "valid", input)
 	if !errors.Is(err, command.ErrForbidden) {
 		t.Fatalf("普通管理员写入: %v", err)
@@ -99,12 +99,12 @@ func TestPostgresDictionaries(t *testing.T) {
 	key := uuid.NewString()
 	saved, err := service.Save(ctx, admin, key, "test", "resource_feedback", "valid", input)
 	must(err)
-	if saved.Version != 2 {
+	if saved.Version != initial.Version+1 {
 		t.Fatal("发布版本未递增")
 	}
 	replay, err := service.Save(ctx, admin, key, "test", "resource_feedback", "valid", input)
 	must(err)
-	if replay.Version != 2 {
+	if replay.Version != initial.Version+1 {
 		t.Fatal("重放再次发布")
 	}
 	_, err = service.Save(ctx, admin, uuid.NewString(), "test", "resource_feedback", "valid", input)
@@ -116,7 +116,7 @@ func TestPostgresDictionaries(t *testing.T) {
 	if count != 1 {
 		t.Fatal("审计不唯一")
 	}
-	input.ExpectedVersion = 2
+	input.ExpectedVersion = initial.Version + 1
 	_, err = service.Save(ctx, admin, uuid.NewString(), "test", "resource_feedback", "unknown", input)
 	if !errors.Is(err, command.ErrNotFound) {
 		t.Fatalf("创建固定代码: %v", err)
@@ -141,22 +141,22 @@ func TestPostgresDictionaries(t *testing.T) {
 	if !found {
 		t.Fatal("停用项消失")
 	}
-	replay, err = service.Save(ctx, admin, key, "test", "resource_feedback", "valid", dictionary.SaveInput{ExpectedVersion: 1, Label: "有帮助", SortOrder: 9, Enabled: &enabled})
+	replay, err = service.Save(ctx, admin, key, "test", "resource_feedback", "valid", dictionary.SaveInput{ExpectedVersion: initial.Version, Label: "有帮助", SortOrder: 9, Enabled: &enabled})
 	must(err)
-	if replay.Version != 3 {
+	if replay.Version != initial.Version+2 {
 		t.Fatal("重放应读取最新字典快照")
 	}
-	reportInput := dictionary.SaveReportTypeInput{ExpectedVersion: 3, Label: "合成举报类型", Published: &enabled}
+	reportInput := dictionary.SaveReportTypeInput{ExpectedVersion: initial.Version + 2, Label: "合成举报类型", Published: &enabled}
 	reports, err := service.SaveReportType(ctx, admin, uuid.NewString(), "test", "synthetic", reportInput)
 	must(err)
-	if reports.Version != 4 || len(reports.Items) != 1 || !reports.Items[0].Published {
+	if reports.Version != initial.Version+3 || len(reports.Items) != 1 || !reports.Items[0].Published {
 		t.Fatal("举报类型创建未发布")
 	}
-	reportInput.ExpectedVersion = 4
+	reportInput.ExpectedVersion = initial.Version + 3
 	reportInput.Published = &disabled
 	reports, err = service.SaveReportType(ctx, admin, uuid.NewString(), "test", "synthetic", reportInput)
 	must(err)
-	if reports.Version != 5 || reports.Items[0].Published {
+	if reports.Version != initial.Version+4 || reports.Items[0].Published {
 		t.Fatal("举报类型停用失败")
 	}
 	var published int64
@@ -169,7 +169,7 @@ func TestPostgresDictionaries(t *testing.T) {
 	if len(reports.Items) != 1 || reports.Items[0].Label != "合成举报类型" {
 		t.Fatal("停用历史标签丢失")
 	}
-	reportInput.ExpectedVersion = 5
+	reportInput.ExpectedVersion = initial.Version + 4
 	_, err = service.SaveReportType(ctx, reviewer, uuid.NewString(), "test", "synthetic", reportInput)
 	if !errors.Is(err, command.ErrForbidden) {
 		t.Fatalf("普通管理员可维护举报类型: %v", err)
@@ -181,14 +181,14 @@ func TestPostgresDictionaries(t *testing.T) {
 	}
 	boundary, err := service.SaveReportType(ctx, admin, uuid.NewString(), "test", strings.Repeat("a", 32), reportInput)
 	must(err)
-	if boundary.Version != 6 {
+	if boundary.Version != initial.Version+5 {
 		t.Fatal("32字符举报类型未按契约创建")
 	}
 	// 同一发布版本的并发编辑只允许一个提交，另一个必须刷新。
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			_, e := service.Save(ctx, admin, uuid.NewString(), "test", "resource_feedback", "valid", dictionary.SaveInput{ExpectedVersion: 6, Label: "有帮助", SortOrder: 0, Enabled: &enabled})
+			_, e := service.Save(ctx, admin, uuid.NewString(), "test", "resource_feedback", "valid", dictionary.SaveInput{ExpectedVersion: initial.Version + 5, Label: "有帮助", SortOrder: 0, Enabled: &enabled})
 			results <- e
 		}()
 	}

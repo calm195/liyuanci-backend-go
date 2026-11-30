@@ -177,6 +177,7 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.MatchmakingAudit{}, "actor_id=? OR subject_ref IN ?", []any{id, g.refs}},
 		{&entity.MatchmakingOpen{}, "account_id=? OR task_id IN ?", []any{id, g.matchmakingTasks}},
 		{&entity.ResourceFeedback{}, "account_id=?", []any{id}},
+		{&entity.LearningStyleVote{}, "account_id=?", []any{id}},
 		{
 			&entity.CommandReceipt{},
 			"(actor_kind='student' AND actor_id=?) OR result_ref IN ?",

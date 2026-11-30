@@ -139,6 +139,13 @@ func businessModels() []any {
 
 		&entity.CommandReceipt{},
 
+		&entity.LearningCollege{},
+		&entity.LearningTeacher{},
+		&entity.LearningCourse{},
+		&entity.LearningOffering{},
+		&entity.LearningEntry{},
+		&entity.LearningEntryCategory{},
+		&entity.LearningStyleVote{},
 		&entity.ResourceCategory{},
 		&entity.ResourceMaterial{},
 		&entity.ResourceFile{},

@@ -39,7 +39,7 @@ func (s *Service) aead() (cipher.AEAD, error) {
 // binding 将游标限定于当前主体、身份类型、操作和筛选条件，游标本身不参与绑定。
 func binding(a actor, op string, q Query) string {
 	q.Cursor = ""
-	b, _ := json.Marshal([]any{a.ID, a.Admin, op, q})
+	b, _ := json.Marshal([]any{a.ID, a.Admin, op, q, q.entryVersion})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
