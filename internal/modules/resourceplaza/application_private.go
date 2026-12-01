@@ -67,7 +67,7 @@ func (s *Service) applicationFacts(db *gorm.DB, r entity.LearningApplication) (a
 func (s *Service) searchApplications(db, base *gorm.DB, a actor, q ApplicationQuery) (any, error) {
 	const batchSize = 100
 	needle := strings.ToLower(q.Q)
-	base = base.Where("kind<>'offering' OR strpos(lower(coalesce(facts->>'teacher_name','') || ' ' || coalesce(facts->>'course_name','')),lower(?))>0", q.Q)
+	base = base.Where("kind NOT IN ('offering','course_credit') OR strpos(lower(coalesce(facts->>'teacher_name','') || ' ' || coalesce(facts->>'course_name','')),lower(?))>0", q.Q)
 	var after *entity.LearningApplication
 	var total int64
 	selected := make([]entity.LearningApplication, 0, q.Limit)
@@ -82,7 +82,7 @@ func (s *Service) searchApplications(db, base *gorm.DB, a actor, q ApplicationQu
 			return nil, e
 		}
 		for _, r := range rows {
-			if r.Kind != "offering" {
+			if r.Kind != "offering" && r.Kind != "course_credit" {
 				var src applicationSource
 				if e := s.unsealApplication(db, "learning_application_source", r.ID, r.SourceCipher, &src); e != nil {
 					return nil, e

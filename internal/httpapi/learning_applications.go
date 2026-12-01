@@ -39,7 +39,9 @@ func registerLearningApplications(r *gin.Engine, student, admin ResourcesAPI) {
 
 func applicationHandler(s applicationAPI, op string, admin bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
+		if !selectLearningVersion(c) {
+			return
+		}
 		tok, ok := bearer(c)
 		if !ok {
 			return
@@ -58,7 +60,7 @@ func applicationHandler(s applicationAPI, op string, admin bool) gin.HandlerFunc
 		var err error
 		status := 200
 		if c.Request.Method == "GET" {
-			q, e := learningApplicationQuery(c.Request.URL.RawQuery, op, admin)
+			q, e := learningApplicationQuery(c.Request.URL.RawQuery, op, admin, resourceplaza.LearningCreditsEnabled(ctx))
 			raw, re := io.ReadAll(io.LimitReader(c.Request.Body, 1))
 			if e != nil || re != nil || len(raw) > 0 {
 				resourceError(c, command.ErrInvalid)
@@ -76,14 +78,14 @@ func applicationHandler(s applicationAPI, op string, admin bool) gin.HandlerFunc
 			}
 			if op == "submit" {
 				var in resourceplaza.ApplicationInput
-				in, err = resourceplaza.ParseApplication(body)
+				in, err = resourceplaza.ParseApplication(body, resourceplaza.LearningCreditsEnabled(ctx))
 				if err == nil {
 					out, err = s.SubmitApplication(ctx, tok, rid, key, in)
 					status = 201
 				}
 			} else {
 				var in resourceplaza.ApplicationDecision
-				in, err = resourceplaza.ParseApplicationDecision(body)
+				in, err = resourceplaza.ParseApplicationDecision(body, resourceplaza.LearningCreditsEnabled(ctx))
 				if err == nil {
 					out, err = s.DecideApplication(ctx, tok, rid, key, id, in)
 				}
@@ -106,7 +108,7 @@ func applicationHandler(s applicationAPI, op string, admin bool) gin.HandlerFunc
 	}
 }
 
-func learningApplicationQuery(raw, op string, admin bool) (q resourceplaza.ApplicationQuery, err error) {
+func learningApplicationQuery(raw, op string, admin bool, creditsEnabled bool) (q resourceplaza.ApplicationQuery, err error) {
 	if len(raw) > 8192 {
 		return q, command.ErrInvalid
 	}
@@ -125,13 +127,15 @@ func learningApplicationQuery(raw, op string, admin bool) (q resourceplaza.Appli
 		}
 		v := vs[0]
 		switch {
+		case op == "context" && k == "offering_id" && creditsEnabled:
+			q.OfferingID, e = resourceplaza.ID(v)
 		case op == "context" && k == "teacher_id":
 			q.TeacherID, e = resourceplaza.ID(v)
 		case op == "context" && k == "course_id":
 			q.CourseID, e = resourceplaza.ID(v)
 		case op == "list" && k == "status" && slices.Contains([]string{"all", "pending", "approved", "rejected"}, v):
 			q.Status = v
-		case op == "list" && k == "type" && slices.Contains([]string{"teacher", "course", "offering"}, v):
+		case op == "list" && k == "type" && (slices.Contains([]string{"teacher", "course", "offering"}, v) || creditsEnabled && v == "course_credit"):
 			q.Type = v
 		case op == "list" && admin && k == "q":
 			q.Q, e = resourceplaza.Text("q", v)
@@ -154,7 +158,7 @@ func learningApplicationQuery(raw, op string, admin bool) (q resourceplaza.Appli
 			return q, e
 		}
 	}
-	if op == "context" && (q.TeacherID == "" || q.CourseID == "") {
+	if op == "context" && (q.OfferingID == "" && (q.TeacherID == "" || q.CourseID == "") || q.OfferingID != "" && (q.TeacherID != "" || q.CourseID != "")) {
 		return q, command.ErrInvalid
 	}
 	return q, nil

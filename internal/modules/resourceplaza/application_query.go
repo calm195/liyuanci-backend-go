@@ -47,6 +47,9 @@ func findApplication(db *gorm.DB, a actor, id string) (r entity.LearningApplicat
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = command.ErrNotFound
 	}
+	if err == nil && r.Kind == "course_credit" && !LearningCreditsEnabled(db.Statement.Context) {
+		err = blocked("learning_upgrade_required")
+	}
 	return
 }
 
@@ -103,6 +106,11 @@ func (s *Service) applicationProjection(db *gorm.DB, a actor, r entity.LearningA
 	if e != nil {
 		return nil, e
 	}
+	if !LearningCreditsEnabled(db.Statement.Context) {
+		delete(f, "credits")
+		delete(f, "credit_category")
+		delete(f, "offering_id")
+	}
 	var reason *string
 	if detail && len(r.ReasonCipher) > 0 {
 		var msg string
@@ -129,7 +137,11 @@ func (s *Service) applicationProjection(db *gorm.DB, a actor, r entity.LearningA
 	case "offering":
 		available, err = hasRows(db, "SELECT 1"+offeringJoins+" WHERE o.id=? AND "+activeOffering, *r.TargetID)
 	default:
-		base, e := learningSource(db, public, r.Kind+"s")
+		kind := r.Kind + "s"
+		if r.Kind == "course_credit" {
+			kind = "courses"
+		}
+		base, e := learningSource(db, public, kind)
 		if e != nil {
 			return nil, e
 		}
@@ -141,6 +153,13 @@ func (s *Service) applicationProjection(db *gorm.DB, a actor, r entity.LearningA
 		return nil, err
 	}
 	result := appRow{"outcome": r.Outcome, "target_id": r.TargetID, "available": available, "filled_fields": r.FilledFields}
+	if r.Kind == "course_credit" {
+		var decision creditDecision
+		if err := json.Unmarshal(r.CreditDecision, &decision); err != nil {
+			return nil, err
+		}
+		result["applied_fields"] = decision.Applied
+	}
 	if r.Kind == "offering" {
 		result["course_id"], result["teacher_id"] = r.CourseID, r.TeacherID
 	}
@@ -154,6 +173,9 @@ func (s *Service) applicationList(db *gorm.DB, a actor, q ApplicationQuery) (any
 	}
 
 	base := applicationScope(db, a)
+	if !LearningCreditsEnabled(db.Statement.Context) {
+		base = base.Where("kind<>?", "course_credit")
+	}
 	if q.Type != "" {
 		base = base.Where("kind=?", q.Type)
 	}
@@ -165,6 +187,9 @@ func (s *Service) applicationList(db *gorm.DB, a actor, q ApplicationQuery) (any
 	}
 	cursorQ := Query{Cursor: q.Cursor, Limit: q.Limit}
 	scope := "learning.applications/" + q.Type + "/" + q.Status
+	if LearningCreditsEnabled(db.Statement.Context) {
+		scope += "/credits"
+	}
 	after, err := s.after(a, scope, cursorQ)
 	if err != nil {
 		return nil, err
@@ -206,6 +231,13 @@ func (s *Service) ReadApplications(ctx context.Context, token, rid, op, id strin
 	err = s.transaction(ctx, token, admin, false, func(db *gorm.DB, a actor) error {
 		switch op {
 		case "context":
+			if q.OfferingID != "" {
+				o, e := catalogRow(db, a, "offerings", q.OfferingID)
+				if e != nil {
+					return e
+				}
+				q.TeacherID, q.CourseID = o["teacher_id"].(string), o["course_id"].(string)
+			}
 			out, err = s.offeringContext(db, a, q.TeacherID, q.CourseID)
 		case "list":
 			out, err = s.applicationList(db, a, q)
@@ -233,9 +265,16 @@ func (s *Service) fullApplication(db *gorm.DB, a actor, r entity.LearningApplica
 	if err != nil {
 		return nil, err
 	}
+	if r.Kind == "course_credit" {
+		row["course"] = view.Course
+		row["comparisons"] = view.CreditComparisons
+	}
 	row["text_review_state"] = r.TextReviewState
 	row["candidates"], row["offering"], row["combination_status"] = view.Candidates, view.Offering, view.Combination
-	row["comparisons"], row["allowed_actions"], row["blocking_reasons"], row["review_token"] = view.Comparisons, view.Actions, view.Reasons, view.Token
+	if r.Kind != "course_credit" {
+		row["comparisons"] = view.Comparisons
+	}
+	row["allowed_actions"], row["blocking_reasons"], row["review_token"] = view.Actions, view.Reasons, view.Token
 	return row, nil
 }
 
@@ -246,12 +285,14 @@ type fieldComparison struct {
 	State     string `json:"state"`
 }
 type applicationView struct {
-	Candidates       []appRow
-	Offering         appRow
-	Combination      string
-	Comparisons      []fieldComparison
-	Actions, Reasons []string
-	Token            string
+	Course            appRow
+	CreditComparisons []creditComparison
+	Candidates        []appRow
+	Offering          appRow
+	Combination       string
+	Comparisons       []fieldComparison
+	Actions, Reasons  []string
+	Token             string
 }
 
 func equalWire(a, b any) bool {
@@ -283,6 +324,11 @@ func (s *Service) reviewView(db *gorm.DB, r entity.LearningApplication) (v appli
 	}
 	admin := actor{Admin: true}
 	switch r.Kind {
+	case "course_credit":
+		if err = reviewCourseCredit(db, r, f, &v); err != nil {
+			return v, err
+		}
+		references = append(references, v.Course)
 	case "teacher", "course":
 		ready = true
 		if r.CollegeID != nil {
@@ -339,6 +385,10 @@ func (s *Service) reviewView(db *gorm.DB, r entity.LearningApplication) (v appli
 		if e != nil {
 			return v, e
 		}
+		if r.OfferingID != nil && (o == nil || o.ID != *r.OfferingID) {
+			ready = false
+			v.Reasons = append(v.Reasons, "原任课关系已变化")
+		}
 		if o != nil {
 			v.Offering, e = catalogRow(db, admin, "offerings", o.ID)
 			if e != nil {
@@ -386,6 +436,10 @@ func (s *Service) reviewView(db *gorm.DB, r entity.LearningApplication) (v appli
 	if r.TextReviewState == "required" {
 		v.Actions = []string{"approve_text"}
 		v.Reasons = append(v.Reasons, "微信要求人工复核本次申请原文")
+	}
+	if !LearningCreditsEnabled(db.Statement.Context) && r.Kind == "course" && (f["credits"] != nil || f["credit_category"] != nil) {
+		v.Actions = nil
+		v.Reasons = append(v.Reasons, "请更新管理端以核对课程学分")
 	}
 	if !eligible {
 		v.Actions = []string{}

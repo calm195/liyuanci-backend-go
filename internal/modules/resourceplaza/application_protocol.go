@@ -24,10 +24,17 @@ type ApplicationFacts struct {
 	TeacherName    string           `json:"teacher_name,omitempty"`
 	CourseName     string           `json:"course_name,omitempty"`
 	CourseType     string           `json:"course_type,omitempty"`
+	Credits        *int             `json:"credits,omitempty"`
+	CreditCategory *string          `json:"credit_category,omitempty"`
+	OfferingID     string           `json:"offering_id,omitempty"`
+	CourseVersion  int64            `json:"course_version,omitempty"`
+	Base           appRow           `json:"base,omitempty"`
+	Changes        CreditChanges    `json:"changes,omitempty"`
 }
 
 // ApplicationInput 为三种申请共享的提交协议，版本指针区分缺失和值为零。
 type ApplicationInput struct {
+	ExpectedCourseVersion   *int64           `json:"expected_course_version,omitempty"`
 	Type                    string           `json:"type"`
 	Facts                   ApplicationFacts `json:"facts"`
 	Note                    string           `json:"note,omitempty"`
@@ -49,8 +56,8 @@ type ApplicationDecision struct {
 
 // ApplicationQuery 绑定本人和后台列表、任课上下文的白名单筛选。
 type ApplicationQuery struct {
-	Type, Status, Q, Cursor, TeacherID, CourseID string
-	Page, Limit                                  int
+	Type, Status, Q, Cursor, TeacherID, CourseID, OfferingID string
+	Page, Limit                                              int
 }
 
 // ApplicationConflict 携带可由当前主体查看的具体阻断信息。
@@ -87,7 +94,7 @@ func applicationObject(raw json.RawMessage, required, optional, nullable []strin
 }
 
 // ParseApplication 严格验证事实字段、枚举、计分完整性和当前投票语义。
-func ParseApplication(raw []byte) (in ApplicationInput, err error) {
+func ParseApplication(raw []byte, creditsEnabled bool) (in ApplicationInput, err error) {
 	if err = json.Unmarshal(raw, &in); err != nil {
 		return in, command.ErrInvalid
 	}
@@ -96,6 +103,9 @@ func ParseApplication(raw []byte) (in ApplicationInput, err error) {
 	if in.Type == "offering" {
 		optional = append(optional, "expected_vote_version", "expected_offering_version", "vote_choice")
 		nullable = append(nullable, "vote_choice")
+	}
+	if in.Type == "course_credit" && creditsEnabled {
+		optional = append(optional, "expected_course_version")
 	}
 	obj, e := applicationObject(raw, []string{"type", "facts"}, optional, nullable)
 	if e != nil {
@@ -108,9 +118,20 @@ func ParseApplication(raw []byte) (in ApplicationInput, err error) {
 		required = []string{"name", "college_id"}
 	case "course":
 		required = []string{"name", "type"}
+		if creditsEnabled {
+			extra = []string{"credits", "credit_category"}
+		}
+	case "course_credit":
+		if !creditsEnabled || in.ExpectedCourseVersion == nil || *in.ExpectedCourseVersion < 1 || !validAppVersion(*in.ExpectedCourseVersion) {
+			return in, command.ErrInvalid
+		}
+		required = []string{"course_id", "changes"}
 	case "offering":
 		required = []string{"teacher_id", "course_id"}
 		extra = []string{"classroom_weeks", "lab_weeks", "grading"}
+		if creditsEnabled && in.ExpectedOfferingVersion != nil && *in.ExpectedOfferingVersion > 0 {
+			required = append(required, "offering_id")
+		}
 	default:
 		return in, command.ErrInvalid
 	}
@@ -124,7 +145,19 @@ func ParseApplication(raw []byte) (in ApplicationInput, err error) {
 		}
 	}
 	spec := LearningInput{Name: f.Name, CollegeID: f.CollegeID, Type: f.Type, TeacherID: f.TeacherID, CourseID: f.CourseID, ClassroomWeeks: f.ClassroomWeeks, LabWeeks: f.LabWeeks, Grading: f.Grading}
-	if err = spec.validate(in.Type+"s", "create"); err != nil {
+	spec.Credits, spec.CreditCategory = f.Credits, f.CreditCategory
+	if in.Type == "course_credit" {
+		spec.CourseID, err = ID(f.CourseID)
+		if err == nil {
+			err = f.Changes.validate()
+		}
+	} else {
+		err = spec.validate(in.Type+"s", "create")
+	}
+	if err == nil && f.OfferingID != "" {
+		f.OfferingID, err = ID(f.OfferingID)
+	}
+	if err != nil {
 		return in, err
 	}
 	f.Name, f.CollegeID, f.CourseID, f.TeacherID = spec.Name, spec.CollegeID, spec.CourseID, spec.TeacherID
@@ -154,7 +187,7 @@ func ParseApplication(raw []byte) (in ApplicationInput, err error) {
 func validAppVersion(v int64) bool { return v >= 0 && v <= MaxInteger }
 
 // ParseApplicationDecision 约束每种审核动作的请求字段，拒绝客户端覆盖申请事实。
-func ParseApplicationDecision(raw []byte) (d ApplicationDecision, err error) {
+func ParseApplicationDecision(raw []byte, creditsEnabled bool) (d ApplicationDecision, err error) {
 	if json.Unmarshal(raw, &d) != nil || d.ExpectedVersion < 1 || !validAppVersion(d.ExpectedVersion) {
 		return d, command.ErrInvalid
 	}
@@ -170,6 +203,11 @@ func ParseApplicationDecision(raw []byte) (d ApplicationDecision, err error) {
 	case "create":
 		required = append(required, "review_token")
 		optional = []string{"confirm_distinct"}
+	case "apply_credit":
+		if !creditsEnabled {
+			return d, command.ErrInvalid
+		}
+		required = append(required, "review_token")
 	case "fill", "approve_text":
 		required = append(required, "review_token")
 	default:

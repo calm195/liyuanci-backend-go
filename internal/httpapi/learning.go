@@ -49,9 +49,29 @@ func registerLearning(r *gin.Engine, student, admin ResourcesAPI) {
 	}
 }
 
+const learningVersionHeader = "X-Learning-Version"
+
+func selectLearningVersion(c *gin.Context) bool {
+	c.Header("Cache-Control", "no-store")
+	c.Writer.Header().Add("Vary", learningVersionHeader)
+	headers := c.Request.Header.Values(learningVersionHeader)
+	if len(headers) == 0 {
+		return true
+	}
+	if len(headers) != 1 || headers[0] != "2.2" {
+		resourceError(c, command.ErrInvalid)
+		return false
+	}
+	c.Request = c.Request.WithContext(resourceplaza.WithLearningCredits(c.Request.Context()))
+	c.Header(learningVersionHeader, "2.2")
+	return true
+}
+
 func learningHandler(s learningAPI, kind, action string, admin bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
+		if !selectLearningVersion(c) {
+			return
+		}
 		token, ok := bearer(c)
 		if !ok {
 			return
@@ -67,7 +87,7 @@ func learningHandler(s learningAPI, kind, action string, admin bool) gin.Handler
 		var out any
 		status := 200
 		if c.Request.Method == "GET" {
-			q, e := learningQuery(c.Request.URL.RawQuery, kind, action, admin)
+			q, e := learningQuery(c.Request.URL.RawQuery, kind, action, admin, resourceplaza.LearningCreditsEnabled(c.Request.Context()))
 			raw, re := io.ReadAll(io.LimitReader(c.Request.Body, 1))
 			if e != nil || re != nil || len(raw) > 0 {
 				resourceError(c, command.ErrInvalid)
@@ -89,6 +109,17 @@ func learningHandler(s learningAPI, kind, action string, admin bool) gin.Handler
 			}
 		}
 		if err != nil {
+			var versionConflict *resourceplaza.ApplicationConflict
+			if errors.As(err, &versionConflict) && versionConflict.Reason == "learning_upgrade_required" {
+				c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+					"code":       http.StatusConflict,
+					"message":    "请更新学习平台后再编辑",
+					"error_code": "STATE_CONFLICT",
+					"request_id": c.GetString("request_id"),
+					"details":    versionConflict,
+				})
+				return
+			}
 			var conflict *resourceplaza.DirectoryDisableConflict
 			if admin && action == "update" && errors.As(err, &conflict) {
 				c.AbortWithStatusJSON(http.StatusConflict, gin.H{
@@ -107,7 +138,7 @@ func learningHandler(s learningAPI, kind, action string, admin bool) gin.Handler
 	}
 }
 
-func learningQuery(raw, kind, action string, admin bool) (q resourceplaza.LearningQuery, err error) {
+func learningQuery(raw, kind, action string, admin bool, creditsEnabled bool) (q resourceplaza.LearningQuery, err error) {
 	q.Limit = 20
 	if admin {
 		q.Page = 1
@@ -129,6 +160,18 @@ func learningQuery(raw, kind, action string, admin bool) (q resourceplaza.Learni
 			q.Name, e = resourceplaza.Text("title", val)
 		case k == "q":
 			q.Q, e = resourceplaza.Text("q", val)
+		case creditsEnabled && kind == "courses" && k == "credits":
+			var n int64
+			n, e = resourceplaza.Integer(val, false)
+			if n > 2147483647 {
+				return q, command.ErrInvalid
+			}
+			q.Credits = int(n)
+		case creditsEnabled && kind == "courses" && k == "credit_category":
+			if !resourceplaza.ValidCreditCategory(val) {
+				return q, command.ErrInvalid
+			}
+			q.CreditCategory = val
 		case k == "type" && kind == "courses":
 			if !slices.Contains([]string{"general_elective", "professional_required", "professional_elective"}, val) {
 				return q, command.ErrInvalid
@@ -171,19 +214,27 @@ func learningQuery(raw, kind, action string, admin bool) (q resourceplaza.Learni
 			return q, e
 		}
 	}
-	if values.Has("q") && values.Has("name") {
+	if values.Has("q") && values.Has("name") || q.CreditCategory != "" && q.Type != "" && q.Type != "general_elective" {
 		return q, command.ErrInvalid
 	}
 	return q, nil
 }
 
 func learningBody(c *gin.Context, kind, action string) (in resourceplaza.LearningInput, key string, ok bool) {
-	raw, key, ok := learningJSONBody(c)
-	if !ok {
+	raw, key, valid := learningJSONBody(c)
+	if !valid {
 		return
 	}
 	keys := resourceplaza.LearningFields(kind, action)
-	fields, match := learningObject(raw, keys, "style", "classroom_weeks", "lab_weeks", "grading", "draft_guide")
+	if resourceplaza.LearningCreditsEnabled(c.Request.Context()) && (action == "create" || action == "update") {
+		switch kind {
+		case "courses":
+			keys = append(keys, "credits", "credit_category")
+		case "offerings":
+			keys = slices.DeleteFunc(keys, func(k string) bool { return k == "style" })
+		}
+	}
+	fields, match := learningObject(raw, keys, "credits", "credit_category", "style", "classroom_weeks", "lab_weeks", "grading", "draft_guide")
 	if !match {
 		resourceError(c, command.ErrInvalid)
 		return

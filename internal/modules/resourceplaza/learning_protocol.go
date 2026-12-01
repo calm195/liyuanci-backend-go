@@ -14,6 +14,8 @@ import (
 type LearningQuery struct {
 	Name, Q, Type, CollegeID, TeacherID, CourseID, Enabled, Cursor string
 	Page, Limit                                                    int
+	Credits                                                        int    `json:",omitempty"`
+	CreditCategory                                                 string `json:",omitempty"`
 }
 
 // LearningGrading 保存已知的四项整数百分比。
@@ -51,6 +53,8 @@ type LearningInput struct {
 	DraftGuide          *LearningGuide   `json:"draft_guide"`
 	ExpectedVersion     int64            `json:"expected_version"`
 	ExpectedVoteVersion int64            `json:"expected_vote_version"`
+	Credits             *int             `json:"credits,omitempty"`
+	CreditCategory      *string          `json:"credit_category,omitempty"`
 }
 
 var courseTypes = []string{"general_elective", "professional_required", "professional_elective"}
@@ -108,7 +112,7 @@ func (in *LearningInput) validate(kind, action string) error {
 	case "teachers":
 		in.CollegeID, e = ID(in.CollegeID)
 	case "courses":
-		if !slices.Contains(courseTypes, in.Type) {
+		if !slices.Contains(courseTypes, in.Type) || !validCourseCredits(in.Type, in.Credits, in.CreditCategory) {
 			return command.ErrInvalid
 		}
 	case "offerings":

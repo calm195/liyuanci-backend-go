@@ -182,7 +182,7 @@ func runResourceHTTP(t *testing.T, learning bool) {
 		}
 	}()
 
-	call := func(method, path, token, key string, body any, want int) resourceResponse {
+	request := func(version, method, path, token, key string, body any, want int) resourceResponse {
 		t.Helper()
 		var raw []byte
 		if body != nil {
@@ -192,6 +192,9 @@ func runResourceHTTP(t *testing.T, learning bool) {
 		req, e := http.NewRequest(method, server.URL+"/api/v1"+path, bytes.NewReader(raw))
 		must(e)
 		req.Header.Set("Authorization", "Bearer "+token)
+		if version != "" {
+			req.Header.Set("X-Learning-Version", version)
+		}
 		if method != "GET" {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Idempotency-Key", key)
@@ -210,16 +213,30 @@ func runResourceHTTP(t *testing.T, learning bool) {
 		if res.Header.Get("Cache-Control") != "no-store" {
 			t.Fatal("缺no-store")
 		}
+		if version == "2.2" && res.Header.Get("X-Learning-Version") != version {
+			t.Fatal("学分协议缺少回显")
+		}
 		if want >= 400 && out.Data != nil {
 			t.Fatal("错误泄露data")
 		}
 		return out
 	}
+	call := func(method, path, token, key string, body any, want int) resourceResponse {
+		t.Helper()
+		return request("", method, path, token, key, body, want)
+	}
 	if learning {
+		credits := func(method, path, token, key string, body any, want int) resourceResponse {
+			t.Helper()
+			return request("2.2", method, path, token, key, body, want)
+		}
 		_, second := makeStudent("verified")
 		exerciseLearningHTTP(t, call, root, at, ut, second, nt, ct)
 		newID, newStudent := makeStudent("verified")
 		exerciseApplicationBoundaries(t, call, root, server.URL, at, st, newStudent, newID)
+		_, applicant := makeStudent("verified")
+		_, reader := makeStudent("verified")
+		exerciseCourseCredits(t, credits, call, root, at, applicant, reader)
 		return
 	}
 	_ = call("GET", "/resources", nt, "", nil, 403)

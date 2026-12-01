@@ -83,6 +83,16 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 		must(db.Create(&entity.LearningStyleVote{AccountID: id, OfferingID: off, Style: &style, Version: 1}).Error)
 		must(db.Create(&entity.ResourceAudit{ID: uuid.NewString(), ActorID: staff, TargetID: r.ID, Operation: "learning.application.fill", Version: 2, CreatedAt: now}).Error)
 	}
+	// 已有课程的学分申请也随本人清理，共享课程及其他申请人的资料须保留。
+	creditFacts, err := json.Marshal(map[string]any{
+		"course_id": course, "course_name": "课程", "course_type": "general_elective", "course_version": 1,
+		"base": map[string]any{"credits": nil, "credit_category": nil}, "changes": map[string]any{"credits": 3},
+	})
+	must(err)
+	creditKey := sha256.Sum256([]byte("credit"))
+	credit := entity.LearningApplication{ID: uuid.NewString(), ApplicantID: applicant, Kind: "course_credit", Status: "pending", Version: 1,
+		Facts: creditFacts, CourseID: &course, TextReviewState: "none", VoteState: "none", SubmittedAt: now, SubmitKey: creditKey[:], SubmitHash: creditKey[:]}
+	must(db.Create(&credit).Error)
 	must(db.Exec("UPDATE public.accounts SET lifecycle='deleting' WHERE id=?", applicant).Error)
 	count := func(table, condition string, args ...any) int64 {
 		t.Helper()
@@ -97,7 +107,7 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 		}
 		return stop
 	})
-	if !errors.Is(e, stop) || count("public.learning_applications", "applicant_id=?", applicant) != 1 {
+	if !errors.Is(e, stop) || count("public.learning_applications", "applicant_id=?", applicant) != 2 {
 		t.Fatalf("回滚后记录不完整：%v", e)
 	}
 	for range 2 {
@@ -108,7 +118,7 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 			t.Fatal("清理未按账号隔离", tab)
 		}
 	}
-	if count("public.learning_offerings", "id=?", off) != 1 || count("public.resource_audits", "target_id=?", ids[peer]) != 1 || count("public.resource_audits", "target_id=?", ids[applicant]) != 0 {
+	if count("public.learning_courses", "id=?", course) != 1 || count("public.learning_offerings", "id=?", off) != 1 || count("public.resource_audits", "target_id=?", ids[peer]) != 1 || count("public.resource_audits", "target_id=?", ids[applicant]) != 0 {
 		t.Fatal("清理误伤共享目录或遗留审核记录")
 	}
 }

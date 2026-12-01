@@ -40,7 +40,7 @@ func exerciseLearningHTTP(t *testing.T, call resourceCall, db *gorm.DB, staff, s
 	course := create("courses", map[string]any{"name": "数据结构", "type": "professional_required"})
 	course2 := create("courses", map[string]any{"name": "工程导论", "type": "general_elective"})
 	offer := func(courseID, tid string) map[string]any {
-		return map[string]any{"course_id": courseID, "teacher_id": tid, "enabled": true, "style": "balanced",
+		return map[string]any{"course_id": courseID, "teacher_id": tid, "enabled": true, "style": nil,
 			"classroom_weeks": 12, "lab_weeks": 0, "grading": map[string]any{"regular": 30, "exam": 50, "paper": 0, "lab": 20}}
 	}
 	off := create("offerings", offer(course, teacher))

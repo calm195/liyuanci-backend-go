@@ -67,7 +67,7 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 		return nil, command.ErrInvalid
 	}
 	raw, _ := json.Marshal(in)
-	if in, err = ParseApplication(raw); err != nil {
+	if in, err = ParseApplication(raw, LearningCreditsEnabled(ctx)); err != nil {
 		return nil, err
 	}
 	digest, keyHash := s.applicationHash(in), writeKey(key)
@@ -91,7 +91,7 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 			if e != nil {
 				return e
 			}
-			if parent.Status != "rejected" || parent.Kind != in.Type {
+			if !canResubmit(parent, in) {
 				return blocked("invalid_resubmission")
 			}
 		}
@@ -103,6 +103,11 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 		}
 		f := in.Facts
 		switch in.Type {
+		case "course_credit":
+			r.CourseID = &f.CourseID
+			if e := prepareCreditApplication(db, a, in, &f); e != nil {
+				return e
+			}
 		case "teacher":
 			col, e := catalogRow(db, a, "colleges", f.CollegeID)
 			if e != nil {
@@ -129,6 +134,23 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 	return out, err
 }
 
+// canResubmit 保证重新提交沿用本人已驳回申请的目标，已有任课不能降级成新组合。
+func canResubmit(parent entity.LearningApplication, in ApplicationInput) bool {
+	if parent.Status != "rejected" || parent.Kind != in.Type {
+		return false
+	}
+	if parent.Kind == "course_credit" {
+		return parent.CourseID != nil && *parent.CourseID == in.Facts.CourseID
+	}
+	if parent.OfferingID == nil {
+		return true
+	}
+	return parent.TeacherID != nil && *parent.TeacherID == in.Facts.TeacherID &&
+		parent.CourseID != nil && *parent.CourseID == in.Facts.CourseID &&
+		in.ExpectedOfferingVersion != nil && *in.ExpectedOfferingVersion > 0 &&
+		(in.Facts.OfferingID == "" || *parent.OfferingID == in.Facts.OfferingID)
+}
+
 func (s *Service) submitOffering(db *gorm.DB, a actor, in ApplicationInput, f *ApplicationFacts, r *entity.LearningApplication) error {
 	teacher, err := catalogRow(db, a, "teachers", f.TeacherID)
 	if err != nil {
@@ -151,6 +173,13 @@ func (s *Service) submitOffering(db *gorm.DB, a actor, in ApplicationInput, f *A
 	o, err := combination(db, f.TeacherID, f.CourseID)
 	if err != nil {
 		return err
+	}
+	if f.OfferingID != "" && (o == nil || o.ID != f.OfferingID) {
+		return blocked("offering_mismatch")
+	}
+	if o != nil {
+		r.OfferingID = &o.ID
+		f.OfferingID = o.ID
 	}
 	if o != nil && !o.Enabled {
 		return blocked("unavailable_combination")
@@ -244,7 +273,7 @@ func (s *Service) checkApplicationPublication(ctx context.Context, token, id str
 		if e = checkDecision(v, d); e != nil {
 			return e
 		}
-		if r.Kind == "offering" {
+		if r.Kind != "teacher" && r.Kind != "course" {
 			return nil
 		}
 		if s.cfg.CheckLearningText == nil {
@@ -299,7 +328,7 @@ func (s *Service) DecideApplication(ctx context.Context, token, rid, key, id str
 		return nil, err
 	}
 	raw, _ := json.Marshal(d)
-	if d, err = ParseApplicationDecision(raw); err != nil {
+	if d, err = ParseApplicationDecision(raw, LearningCreditsEnabled(ctx)); err != nil {
 		return nil, err
 	}
 	keyHash, digest := writeKey(key), s.applicationHash(d)
@@ -359,7 +388,7 @@ func (s *Service) DecideApplication(ctx context.Context, token, rid, key, id str
 				out, e = s.fullApplication(db, a, updated)
 				return e
 			}
-			if r.Kind != "offering" && s.cfg.CheckLearningRules != nil {
+			if (r.Kind == "teacher" || r.Kind == "course") && s.cfg.CheckLearningRules != nil {
 				f, _, e := s.applicationFacts(db, r)
 				if e != nil {
 					return e
@@ -381,7 +410,7 @@ func (s *Service) DecideApplication(ctx context.Context, token, rid, key, id str
 		r.DecidedAt = &a.Now
 		r.DecisionKey = keyHash
 		r.DecisionHash = digest
-		changed := db.Model(&r).Where("status='pending' AND version=?", version).Select("version", "status", "vote_state", "reviewer_id", "decided_at", "decision_key", "decision_hash", "reason_cipher", "outcome", "target_id", "filled_fields").Updates(&r)
+		changed := db.Model(&r).Where("status='pending' AND version=?", version).Select("version", "status", "vote_state", "reviewer_id", "decided_at", "decision_key", "decision_hash", "reason_cipher", "outcome", "target_id", "filled_fields", "credit_decision").Updates(&r)
 		if changed.Error != nil {
 			return changed.Error
 		}
@@ -459,10 +488,12 @@ func (s *Service) publishApplication(db *gorm.DB, a actor, r *entity.LearningApp
 	if e := json.Unmarshal(wire, &f); e != nil {
 		return e
 	}
-	spec := LearningInput{Name: f.Name, Type: f.Type, CollegeID: f.CollegeID, TeacherID: f.TeacherID, CourseID: f.CourseID, Grading: f.Grading, ClassroomWeeks: f.ClassroomWeeks, LabWeeks: f.LabWeeks, Enabled: true}
+	spec := LearningInput{Name: f.Name, Type: f.Type, CollegeID: f.CollegeID, TeacherID: f.TeacherID, CourseID: f.CourseID, Grading: f.Grading, ClassroomWeeks: f.ClassroomWeeks, LabWeeks: f.LabWeeks, Enabled: true, Credits: f.Credits, CreditCategory: f.CreditCategory}
 	var target, outcome string
 	filled := make([]string, 0, 3)
 	switch d.Action {
+	case "apply_credit":
+		return s.applyCourseCredit(db, a, r, v)
 	case "create":
 		var e error
 		target, e = s.saveLearning(db, a, r.Kind+"s", "create", "", spec)

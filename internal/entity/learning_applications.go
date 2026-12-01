@@ -17,18 +17,20 @@ type LearningApplication struct {
 	TeacherID   *string         `gorm:"column:teacher_id;comment:任课教师" json:"-"`
 	CourseID    *string         `gorm:"column:course_id;comment:任课课程" json:"-"`
 
-	SourceCipher json.RawMessage `gorm:"column:source_cipher;comment:学生提交文本原文密文" json:"-"`
-	ResubmitsID  *string         `gorm:"column:resubmits_id;comment:所重提的原申请" json:"-"`
-	VoteChoice   *string         `gorm:"column:vote_choice;comment:申请人此次选择" json:"-"`
-	VoteState    string          `gorm:"column:vote_state;comment:申请投票处理状态" json:"-"`
-	VoteSeq      int64           `gorm:"column:vote_seq;comment:此次本人操作序号" json:"-"`
-	SubmittedAt  time.Time       `gorm:"column:submitted_at;comment:提交时间" json:"-"`
-	SubmitKey    []byte          `gorm:"column:submit_key;comment:提交幂等键摘要" json:"-"`
-	SubmitHash   []byte          `gorm:"column:submit_hash;comment:规范提交摘要" json:"-"`
-	DecidedAt    *time.Time      `gorm:"column:decided_at;comment:决定时间" json:"-"`
-	ReviewerID   *string         `gorm:"column:reviewer_id;comment:审核人员" json:"-"`
-	DecisionKey  []byte          `gorm:"column:decision_key;comment:本次审核幂等键摘要" json:"-"`
-	DecisionHash []byte          `gorm:"column:decision_hash;comment:审核请求摘要" json:"-"`
+	OfferingID     *string         `gorm:"column:offering_id;comment:补充教学信息时锁定的原开课" json:"-"`
+	CreditDecision json.RawMessage `gorm:"column:credit_decision;comment:审核采纳学分前的正式值及实际修改字段" json:"-"`
+	SourceCipher   json.RawMessage `gorm:"column:source_cipher;comment:学生提交文本原文密文" json:"-"`
+	ResubmitsID    *string         `gorm:"column:resubmits_id;comment:所重提的原申请" json:"-"`
+	VoteChoice     *string         `gorm:"column:vote_choice;comment:申请人此次选择" json:"-"`
+	VoteState      string          `gorm:"column:vote_state;comment:申请投票处理状态" json:"-"`
+	VoteSeq        int64           `gorm:"column:vote_seq;comment:此次本人操作序号" json:"-"`
+	SubmittedAt    time.Time       `gorm:"column:submitted_at;comment:提交时间" json:"-"`
+	SubmitKey      []byte          `gorm:"column:submit_key;comment:提交幂等键摘要" json:"-"`
+	SubmitHash     []byte          `gorm:"column:submit_hash;comment:规范提交摘要" json:"-"`
+	DecidedAt      *time.Time      `gorm:"column:decided_at;comment:决定时间" json:"-"`
+	ReviewerID     *string         `gorm:"column:reviewer_id;comment:审核人员" json:"-"`
+	DecisionKey    []byte          `gorm:"column:decision_key;comment:本次审核幂等键摘要" json:"-"`
+	DecisionHash   []byte          `gorm:"column:decision_hash;comment:审核请求摘要" json:"-"`
 
 	ReasonCipher    json.RawMessage `gorm:"column:reason_cipher;comment:私有驳回原因密文" json:"-"`
 	Outcome         *string         `gorm:"column:outcome;comment:收录方式" json:"-"`

@@ -24,7 +24,11 @@ func learningSource(db *gorm.DB, a actor, kind string) (*gorm.DB, error) {
 	case "colleges":
 		sql = "SELECT id,name,enabled,version FROM public.learning_colleges"
 	case "courses":
-		sql = "SELECT id,name,type,enabled,version FROM public.learning_courses"
+		fields := "id,name,type,enabled,version"
+		if LearningCreditsEnabled(db.Statement.Context) {
+			fields += ",credits,credit_category"
+		}
+		sql = "SELECT " + fields + " FROM public.learning_courses"
 	case "teachers":
 		sql = `SELECT t.id,t.name,t.enabled,t.version,t.college_id,k.name AS college_name
             FROM public.learning_teachers t JOIN public.learning_colleges k ON k.id=t.college_id`
@@ -33,8 +37,11 @@ func learningSource(db *gorm.DB, a actor, kind string) (*gorm.DB, error) {
 		}
 	case "offerings":
 		sql = `SELECT o.id,o.course_id,c.name AS course_name,o.teacher_id,t.name AS teacher_name,
-            t.college_id,k.name AS college_name,o.enabled,o.version,o.style,o.classroom_weeks,o.lab_weeks,
+            t.college_id,k.name AS college_name,o.enabled,o.version,o.classroom_weeks,o.lab_weeks,
             CASE WHEN o.regular IS NOT NULL THEN jsonb_build_object('regular',o.regular,'exam',o.exam,'paper',o.paper,'lab',o.lab) END AS grading`
+		if !LearningCreditsEnabled(db.Statement.Context) {
+			sql += ",NULL::text AS style"
+		}
 		if !a.Admin {
 			sql += `,public.learning_style_summary(o.id) AS style_summary,mine.style AS my_style,
                 COALESCE(mine.version,0) AS my_style_version,?::boolean AS can_vote`
@@ -73,6 +80,12 @@ func filterDirectory(db *gorm.DB, a actor, kind string, q LearningQuery) *gorm.D
 	}
 	if q.Type != "" {
 		db = db.Where("d.type=?", q.Type)
+	}
+	if q.Credits != 0 {
+		db = db.Where("d.credits=?", q.Credits)
+	}
+	if q.CreditCategory != "" {
+		db = db.Where("d.credit_category=?", q.CreditCategory)
 	}
 	if q.CollegeID != "" {
 		db = db.Where("d.college_id=?", q.CollegeID)
@@ -134,6 +147,9 @@ func (s *Service) directoryPage(db *gorm.DB, a actor, kind string, q LearningQue
 	bind.Cursor = ""
 	wire, _ := json.Marshal(bind)
 	op := "learning/" + kind + "/" + string(wire)
+	if LearningCreditsEnabled(db.Statement.Context) {
+		op += "/credits"
+	}
 	cursorQuery := Query{Cursor: q.Cursor, Limit: q.Limit}
 	after, err := s.after(a, op, cursorQuery)
 	if err != nil {
@@ -198,7 +214,11 @@ func (s *Service) directoryDetail(db *gorm.DB, a actor, kind, id string) (map[st
 			return nil, err
 		}
 	case "teachers":
-		sql := `SELECT c.id,c.name,c.type,c.enabled,c.version,o.id AS offering_id` + offeringJoins + " WHERE o.teacher_id=?"
+		fields := "c.id,c.name,c.type,c.enabled,c.version,o.id AS offering_id"
+		if LearningCreditsEnabled(db.Statement.Context) {
+			fields += ",c.credits,c.credit_category"
+		}
+		sql := "SELECT " + fields + offeringJoins + " WHERE o.teacher_id=?"
 		if !a.Admin {
 			sql += " AND " + activeOffering
 		}

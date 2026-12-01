@@ -51,6 +51,10 @@ func (s *Service) WriteLearning(ctx context.Context, token, rid, key, kind, acti
 		return nil, err
 	}
 	raw, _ := json.Marshal(in)
+	// 旧请求继续使用原字节摘要。新版全量课程表单即使两项均为空，也有清除语义。
+	if LearningCreditsEnabled(ctx) && kind == "courses" {
+		raw = append([]byte("course-credits/"), raw...)
+	}
 	hash := sha256.Sum256(raw)
 	keyHash := sha256.Sum256([]byte(key))
 	scope := "learning." + kind + "." + action + "." + id
@@ -243,6 +247,17 @@ func (s *Service) saveLearning(db *gorm.DB, a actor, kind, action, id string, in
 		switch kind {
 		case "courses":
 			values["type"] = in.Type
+			if LearningCreditsEnabled(db.Statement.Context) {
+				values["credits"], values["credit_category"] = in.Credits, in.CreditCategory
+			} else if action == "update" && in.Type != "general_elective" {
+				conflict, e := hasRows(db, "SELECT 1 FROM public.learning_courses WHERE id=? AND credit_category IS NOT NULL", id)
+				if e != nil {
+					return "", e
+				}
+				if conflict {
+					return "", blocked("learning_upgrade_required")
+				}
+			}
 		case "teachers":
 			if err := requireLearningReference(db, learningTables["colleges"], in.CollegeID, in.Enabled); err != nil {
 				return "", err
@@ -292,7 +307,10 @@ func offeringValues(db *gorm.DB, id, action string, in LearningInput, values map
 		}
 	}
 	values["course_id"], values["teacher_id"] = in.CourseID, in.TeacherID
-	values["classroom_weeks"], values["lab_weeks"], values["style"] = in.ClassroomWeeks, in.LabWeeks, in.Style
+	if in.Style != nil {
+		return blocked("learning_upgrade_required")
+	}
+	values["classroom_weeks"], values["lab_weeks"] = in.ClassroomWeeks, in.LabWeeks
 	values["regular"], values["exam"], values["paper"], values["lab"] = nil, nil, nil, nil
 	if g := in.Grading; g != nil {
 		values["regular"], values["exam"], values["paper"], values["lab"] = g.Regular, g.Exam, g.Paper, g.Lab
