@@ -21,7 +21,7 @@ type leased struct {
 	payload entity.StudentCardPayload
 }
 
-// ProcessNext 只从数据库扫描一条到期工作；由显式后台调度执行，保留租约与重试。
+// ProcessNext 每轮优先队列在扫描和清理之间交替，空队列将本轮机会让给另一队列。
 func (s *Service) ProcessNext(ctx context.Context, requestID string) (out durable.Consumption, err error) {
 	start := time.Now()
 	defer func() {
@@ -31,6 +31,18 @@ func (s *Service) ProcessNext(ctx context.Context, requestID string) (out durabl
 		err = safe(err)
 		s.complete("scan_next", requestID, start, err)
 	}()
+	first, next := s.processNextScan, s.processCleanup
+	if s.pollRound.Add(1)%2 == 0 {
+		first, next = next, first
+	}
+	out, err = first(ctx, requestID)
+	if err != nil || !out.Deferred {
+		return out, err
+	}
+	return next(ctx, requestID)
+}
+
+func (s *Service) processNextScan(ctx context.Context, requestID string) (durable.Consumption, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, s.config.Command.Timeout)
 	defer cancel()
 	var rows []entity.WorkItem
@@ -43,10 +55,10 @@ func (s *Service) ProcessNext(ctx context.Context, requestID string) (out durabl
 	).Order("next_at,id").Limit(1).Find(&rows).Error
 	cancel()
 	if e != nil {
-		return out, e
+		return durable.Consumption{}, e
 	}
 	if len(rows) == 0 {
-		return s.processCleanup(ctx, requestID)
+		return durable.Consumption{Deferred: true}, nil
 	}
 	return s.Process(ctx, rows[0].ID, requestID)
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,15 +65,16 @@ type Asset struct {
 
 // Service 不拥有注入资源；API与worker可使用权限不同的数据库池分别构造服务。
 type Service struct {
-	db       *gorm.DB
-	engine   *command.Engine
-	logger   *zap.Logger
-	sessions Sessions
-	codec    *securedata.Codec
-	objects  Objects
-	scanner  Scanner
-	config   Config
-	slots    chan struct{}
+	db        *gorm.DB
+	engine    *command.Engine
+	logger    *zap.Logger
+	sessions  Sessions
+	codec     *securedata.Codec
+	objects   Objects
+	scanner   Scanner
+	config    Config
+	slots     chan struct{}
+	pollRound atomic.Uint64
 }
 
 // New 构造显式依赖，不运行迁移或启动后台任务。

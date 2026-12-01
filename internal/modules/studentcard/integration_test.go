@@ -792,6 +792,36 @@ FROM public.assets WHERE id=? RETURNING id`, initial.AssetID).Scan(&legacyID).Er
 			t.Fatalf("引用移走后未回收废弃旧图：%+v %v", result, err)
 		}
 	})
+	t.Run("扫描队列积压时仍回收到期照片", func(t *testing.T) {
+		execute("UPDATE public.work_items SET next_at=clock_timestamp()+interval '1 day' WHERE kind='student_card.scan' AND status IN ('pending','retry_wait')")
+		discarded := upload("discard-while-scans-queued")
+		if result, err := worker.Process(ctx, work(discarded.AssetID).ID, "card_before_remove"); err != nil || !result.Applied {
+			t.Fatal("准备已扫描照片失败", err)
+		}
+		execute("UPDATE public.assets SET student_card_cleanup_at=clock_timestamp()+interval '1 day' WHERE student_card_slot='removed'")
+		if err := api.RemoveDraft(ctx, first.Token, discarded.AssetID, "card_remove"); err != nil {
+			t.Fatal(err)
+		}
+		queued := upload("first-backlogged-scan")
+		other, err := api.Upload(ctx, second.Token, "second-backlogged-scan", "card_upload", "image/png", bytes.NewReader(imageB))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 两项扫描同时到期，两轮应各完成一次扫描和一次清理。
+		for range 2 {
+			if result, err := worker.ProcessNext(ctx, "card_backlog"); err != nil || !result.Applied {
+				t.Fatalf("到期任务未处理：%+v %v", result, err)
+			}
+		}
+		var retired entity.Asset
+		if err := root.Where("id=?", discarded.AssetID).Take(&retired).Error; err != nil || retired.Status != "deleted" {
+			t.Fatalf("仍有扫描待办时未回收废弃照片：%s %v", retired.Status, err)
+		}
+		one, two := work(queued.AssetID), work(other.AssetID)
+		if !(one.Status == "completed" && two.Status == "pending" || one.Status == "pending" && two.Status == "completed") {
+			t.Fatalf("两轮调度应保留一项待扫：%s %s", one.Status, two.Status)
+		}
+	})
 	for _, entry := range logs.All() {
 		data, _ := json.Marshal(entry.ContextMap())
 		for _, secret := range []string{
