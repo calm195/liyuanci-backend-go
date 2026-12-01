@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,18 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/gateway"
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/local"
+	"github.com/calm195/liyuanci-backend-go/internal/config"
+	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
+	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
 const (
@@ -99,6 +112,45 @@ func (f *businessWeChatFixture) sawText(openID string, scene int, content string
 		}
 	}
 	return false
+}
+
+// verifyLearningTextAsStudentRole 在普通 API 权限下核对已发布词库和已登录申请人的加密微信身份。
+func verifyLearningTextAsStudentRole(t *testing.T, dsn string, cfg config.Business, peer string, fixture *businessWeChatFixture) {
+	t.Helper()
+	ctx, log := context.Background(), zap.NewNop()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	must(err)
+	pool, err := admin.DB()
+	must(err)
+	defer pool.Close()
+	tx := admin.Begin()
+	must(tx.Error)
+	defer tx.Rollback()
+	// 本事务结束时恢复单账号装配。隔离角色夹具要求在其管理的会话和删除待办上显式切换策略。
+	must(tx.Exec("DROP POLICY application_account ON public.sessions").Error)
+	must(tx.Exec("DROP POLICY application_account ON public.deletion_jobs").Error)
+	must(testconfig.ApplyDatabaseRoles(ctx, tx, log))
+	must(tx.Exec("SET LOCAL ROLE liyuanci_api").Error)
+	endpoint, err := url.Parse(fixture.URL)
+	must(err)
+	httpClient := &http.Client{Timeout: cfg.Runtime.ProviderTimeout, Transport: fixtureWeChatTransport{endpoint, fixture.Client().Transport}}
+	client, err := gateway.NewWeChat(httpClient, cfg.WeChatAppID, cfg.WeChatSecret, log)
+	must(err)
+	codec, err := securedata.New(local.Keys{Key: cfg.Runtime.WrapKey, Logger: log}, log)
+	must(err)
+	check, _ := learningPublicCheck(wechatPublicText(codec, client))
+	const name, blocked = "隔离学生权限课程", "隔离违规词课程"
+	must(check(ctx, tx, peer, name))
+	if !errors.Is(check(ctx, tx, peer, blocked), command.ErrReviewPending) ||
+		!fixture.sawText(fixtureOpenID(businessFixturePeer), 3, name) || fixture.sawText(fixtureOpenID(businessFixturePeer), 3, blocked) {
+		t.Fatal("学生受限角色未按当前词库和申请人身份检查名称")
+	}
 }
 
 // TestBusinessWeChatFixtureServer 仅在隔离测试子进程里启动应用，并把微信请求交给回环夹具。

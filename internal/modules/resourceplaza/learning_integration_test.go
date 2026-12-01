@@ -17,6 +17,7 @@ type resourceResponse struct {
 	Code               int                                     `json:"code"`
 	Error              string                                  `json:"error_code"`
 	Data               map[string]any                          `json:"data"`
+	Details            map[string]any                          `json:"details"`
 	BlockingReferences *resourceplaza.DirectoryDisableConflict `json:"blocking_references"`
 }
 

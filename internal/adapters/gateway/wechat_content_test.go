@@ -24,6 +24,7 @@ func TestWeChatPublicText(t *testing.T) {
 		{"复核", `{"errcode":0,"result":{"suggest":"review"}}`, command.ErrContentReview},
 		{"违规", `{"errcode":0,"result":{"suggest":"risky","label":20001}}`, command.ErrContentViolation},
 		{"违规错误码", `{"errcode":87014}`, command.ErrContentViolation},
+		{"用户访问过期", `{"errcode":61010}`, command.ErrWeChatVisitExpired},
 		{"缺失建议", `{"errcode":0,"result":{}}`, command.ErrUnavailable},
 		{"空错误码", `{"errcode":null,"result":{"suggest":"pass"}}`, command.ErrUnavailable},
 		{"限流", `{"errcode":45009,"result":{"suggest":"pass"}}`, command.ErrUnavailable},

@@ -2,6 +2,7 @@ package resourceplaza_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
 // exerciseApplicationHTTP 用同一开课复验送审、公开、实际选票及重试之间的一致性。
@@ -130,11 +133,72 @@ func exerciseCatalogApplications(t *testing.T, call resourceCall, staff, student
 		t.Fatal("独立课程申请不应创建任课关系")
 	}
 
-	blocked := send(student, fields{"type": "course", "facts": fields{"name": "隔离文本拦截样例", "type": "professional_elective"}})
-	create(blocked, review(blocked), 409)
-	if got := review(blocked); got["status"] != "pending" || got["result"] != nil {
-		t.Fatal("检测阻断不应发布课程", got)
+	blocked := call("POST", "/learning/applications", student, uuid.NewString(), fields{"type": "course", "facts": fields{"name": "隔离文本拦截样例", "type": "professional_elective"}}, 409)
+	if blocked.Details["reason"] != "unsafe_text" {
+		t.Fatal("申请人应在提交时收到明确文本退回原因", blocked)
 	}
+}
+
+// exerciseApplicationNameChecks 模拟申请人离开后微信访问窗口关闭，验证当时结论、
+// 当前词库、历史原文与原键重试。测试的微信响应和账号均为合成数据。
+func exerciseApplicationNameChecks(t *testing.T, call resourceCall, db *gorm.DB, codec *securedata.Codec, expire func(bool), staff, student string) {
+	t.Helper()
+	type fields = map[string]any
+	const submit = "/learning/applications"
+	const queue = "/admin/learning/applications/"
+	course := func(name string) fields {
+		return fields{"type": "course", "facts": fields{"name": name, "type": "general_elective"}}
+	}
+	submitName := func(name string) string {
+		return call("POST", submit, student, uuid.NewString(), course(name), 201).Data["id"].(string)
+	}
+	decide := func(id, action string, want int) resourceResponse {
+		row := call("GET", queue+id, staff, "", nil, 200).Data
+		return call("POST", queue+id+"/decision", staff, uuid.NewString(), fields{
+			"expected_version": row["version"], "review_token": row["review_token"], "action": action,
+		}, want)
+	}
+	key := uuid.NewString()
+	body := course("隔离隔日审核课程")
+	id := call("POST", submit, student, key, body, 201).Data["id"].(string)
+	manual := submitName("隔离过窗前需人工复核")
+	rulesChanged := submitName("隔离审核时词库变更")
+	// 用同一申请 ID 加密旧格式的源文，模拟升级前没有任何微信结论的待审单。
+	oldName := "隔离旧版待审原文"
+	legacy := submitName(oldName)
+	plain, err := json.Marshal(fields{"name": oldName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := codec.Encrypt(t.Context(), securedata.Binding{Purpose: "learning_application_source", ObjectID: legacy, Version: 1}, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Exec("UPDATE public.learning_applications SET source_cipher=?::jsonb WHERE id=?", string(raw), legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	expire(true)
+	defer expire(false)
+	if got := call("POST", submit, student, key, body, 201).Data["id"]; got != id {
+		t.Fatal("访问过期后同键重试创建了新申请", got)
+	}
+	call("POST", submit, student, uuid.NewString(), course("隔离过窗新申请"), 503)
+	decide(id, "create", 200)
+	decide(manual, "create", 409)
+	decide(manual, "approve_text", 200)
+	decide(manual, "create", 200)
+	if result := decide(rulesChanged, "create", 409); result.Details["reason"] != "unsafe_text" {
+		t.Fatal("当时通过的原文仍须复核最新词库", result)
+	}
+	if result := decide(legacy, "create", 409); result.Details["reason"] != "applicant_visit_required" {
+		t.Fatal("未检测的旧原文需要申请人访问后再审核", result)
+	}
+	expire(false)
+	decide(legacy, "create", 200)
 }
 
 // exerciseApplicationBoundaries 覆盖真实事务边界、密文、人工复核门禁与岗位并发。
@@ -175,11 +239,10 @@ func exerciseApplicationBoundaries(t *testing.T, call resourceCall, db *gorm.DB,
 		t.Fatal("授权检索密文名称或列表信息最小化错误", hits)
 	}
 	before := review(manual)
-	decide(manual, uuid.NewString(), command(before, "approve_text"), 409)
 	decide(manual, uuid.NewString(), command(before, "create"), 409)
 	required := review(manual)
-	if required["text_review_state"] != "required" || required["status"] != "pending" || required["version"] == before["version"] {
-		t.Fatal("需要人工复核的版本未锁定", required)
+	if before["text_review_state"] != "required" || required["status"] != "pending" || required["version"] != before["version"] {
+		t.Fatal("提交时应已锁定需要人工复核的名称", required)
 	}
 	key := uuid.NewString()
 	confirm := command(required, "approve_text")
@@ -196,11 +259,13 @@ func exerciseApplicationBoundaries(t *testing.T, call resourceCall, db *gorm.DB,
 		name   string
 		status int
 	}{{"隔离本地风险课程", 409}, {"隔离检测依赖不可用", 503}} {
-		id := courseApp(item.name)
-		old := review(id)
-		decide(id, uuid.NewString(), command(old, "create"), item.status)
-		if got := review(id); got["text_review_state"] != "none" || got["status"] != "pending" {
-			t.Fatal("本地风险或依赖故障不能作为微信复核放行", got)
+		key := uuid.NewString()
+		call("POST", submit, student, key, fields{"type": "course", "facts": fields{"name": item.name, "type": "general_elective"}}, item.status)
+		digest := sha256.Sum256([]byte(key))
+		var n int64
+		must(db.Table("public.learning_applications").Where("submit_key=?", digest[:]).Count(&n).Error)
+		if n != 0 {
+			t.Fatal("名称被阻断或检测不可用时不应留下申请")
 		}
 	}
 	// 两个独立后台会话同时提交相反结论。在收齐两个 HTTP 响应后再作断言。

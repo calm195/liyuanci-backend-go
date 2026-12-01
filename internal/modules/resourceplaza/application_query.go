@@ -50,6 +50,15 @@ func findApplication(db *gorm.DB, a actor, id string) (r entity.LearningApplicat
 	if err == nil && r.Kind == "course_credit" && !LearningCreditsEnabled(db.Statement.Context) {
 		err = blocked("learning_upgrade_required")
 	}
+	// 历史未通过的申请只有在已有开课上才可能即时计票。教师和课程的组合唯一，
+	// 且开课不能换绑，因而可在读取旧单时恢复该确切目标，供重提和审批共同复核。
+	if err == nil && r.Kind == "offering" && r.Status != "approved" && r.OfferingID == nil && r.VoteState == "applied" {
+		var o *entity.LearningOffering
+		o, err = combination(db, *r.TeacherID, *r.CourseID)
+		if err == nil && o != nil {
+			r.OfferingID = &o.ID
+		}
+	}
 	return
 }
 
@@ -110,6 +119,8 @@ func (s *Service) applicationProjection(db *gorm.DB, a actor, r entity.LearningA
 		delete(f, "credits")
 		delete(f, "credit_category")
 		delete(f, "offering_id")
+	} else if r.OfferingID != nil {
+		f["offering_id"] = *r.OfferingID
 	}
 	var reason *string
 	if detail && len(r.ReasonCipher) > 0 {

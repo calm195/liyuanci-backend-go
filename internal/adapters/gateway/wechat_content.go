@@ -60,6 +60,8 @@ func parseWeChatTextResult(body []byte) (refresh bool, err error) {
 	switch wechatErrorCode(fields) {
 	case 40001, 40014, 42001:
 		return true, command.ErrUnavailable
+	case 61010:
+		return false, command.ErrWeChatVisitExpired
 	case 87014:
 		return false, command.ErrContentViolation
 	case 0:

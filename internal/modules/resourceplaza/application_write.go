@@ -83,6 +83,19 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 			out, err = s.submitReceipt(db, a, prev[0])
 			return err
 		}
+		// 申请人仍活跃时检测名称。主体锁保证同键重试不重检，慢外部请求不占用目录锁。
+		source := applicationSource{Name: in.Facts.Name, Note: in.Note}
+		textState := "none"
+		if in.Type == "course" || in.Type == "teacher" {
+			manual, e := s.checkApplicationName(db, a.ID, source.Name)
+			if e != nil {
+				return e
+			}
+			source.NameChecked = true
+			if manual {
+				textState = "required"
+			}
+		}
 		if e := lockCatalog(db); e != nil {
 			return e
 		}
@@ -99,7 +112,7 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 			ID: uuid.NewString(), ApplicantID: a.ID, Kind: in.Type,
 			Status: "pending", Version: 1, SubmittedAt: a.Now,
 			SubmitKey: keyHash, SubmitHash: digest, VoteState: "none",
-			TextReviewState: "none", ResubmitsID: in.ResubmitsID,
+			TextReviewState: textState, ResubmitsID: in.ResubmitsID,
 		}
 		f := in.Facts
 		switch in.Type {
@@ -121,7 +134,7 @@ func (s *Service) SubmitApplication(ctx context.Context, token, rid, key string,
 				return e
 			}
 		}
-		err = s.sealApplication(db, &r, f, in.Note)
+		err = s.sealApplication(db, &r, f, source)
 		if err != nil {
 			return err
 		}
@@ -142,12 +155,18 @@ func canResubmit(parent entity.LearningApplication, in ApplicationInput) bool {
 	if parent.Kind == "course_credit" {
 		return parent.CourseID != nil && *parent.CourseID == in.Facts.CourseID
 	}
-	if parent.OfferingID == nil {
+	if parent.Kind != "offering" {
 		return true
 	}
-	return parent.TeacherID != nil && *parent.TeacherID == in.Facts.TeacherID &&
-		parent.CourseID != nil && *parent.CourseID == in.Facts.CourseID &&
-		in.ExpectedOfferingVersion != nil && *in.ExpectedOfferingVersion > 0 &&
+	if parent.TeacherID == nil || *parent.TeacherID != in.Facts.TeacherID ||
+		parent.CourseID == nil || *parent.CourseID != in.Facts.CourseID {
+		return false
+	}
+	if parent.OfferingID == nil {
+		// 旧补充单的即时选票证明开课在送审时已存在。其他缺少锚点的旧单仍绑定原组合。
+		return parent.VoteState != "applied" || in.ExpectedOfferingVersion != nil && *in.ExpectedOfferingVersion > 0
+	}
+	return in.ExpectedOfferingVersion != nil && *in.ExpectedOfferingVersion > 0 &&
 		(in.Facts.OfferingID == "" || *parent.OfferingID == in.Facts.OfferingID)
 }
 
@@ -253,6 +272,21 @@ func decisionReplay(r entity.LearningApplication, a actor, key, digest []byte) (
 	return false, command.ErrVersionConflict
 }
 
+func (s *Service) checkApplicationName(db *gorm.DB, account, name string) (bool, error) {
+	if s.cfg.CheckLearningText == nil || name == "" {
+		return false, command.ErrUnavailable
+	}
+	err := s.cfg.CheckLearningText(db.Statement.Context, db, account, name)
+	switch {
+	case errors.Is(err, command.ErrContentReview):
+		return true, nil
+	case errors.Is(err, command.ErrContentViolation), errors.Is(err, command.ErrReviewPending):
+		return false, blocked("unsafe_text")
+	default:
+		return false, err
+	}
+}
+
 func (s *Service) checkApplicationPublication(ctx context.Context, token, id string, d ApplicationDecision, keyHash, digest []byte) (requireManual bool, err error) {
 	err = s.transaction(ctx, token, true, false, func(db *gorm.DB, a actor) error {
 		r, e := findApplication(db, a, id)
@@ -276,22 +310,20 @@ func (s *Service) checkApplicationPublication(ctx context.Context, token, id str
 		if r.Kind != "teacher" && r.Kind != "course" {
 			return nil
 		}
-		if s.cfg.CheckLearningText == nil {
-			return command.ErrUnavailable
+		if r.TextReviewState == "approved" {
+			return nil
 		}
-		f, _, e := s.applicationFacts(db, r)
-		if e != nil {
+		var src applicationSource
+		if e = s.unsealApplication(db, "learning_application_source", r.ID, r.SourceCipher, &src); e != nil {
 			return e
 		}
-		e = s.cfg.CheckLearningText(ctx, db, r.ApplicantID, f["name"].(string))
-		switch {
-		case errors.Is(e, command.ErrContentViolation):
-			return blocked("unsafe_text")
-		case errors.Is(e, command.ErrContentReview):
-			requireManual = r.TextReviewState != "approved"
+		if src.NameChecked {
 			return nil
-		case errors.Is(e, command.ErrReviewPending):
-			return blocked("unsafe_text")
+		}
+		// 旧待审原文没有送检凭据，只有微信实际返回通过或复核才能继续。
+		requireManual, e = s.checkApplicationName(db, r.ApplicantID, src.Name)
+		if errors.Is(e, command.ErrWeChatVisitExpired) {
+			return blocked("applicant_visit_required")
 		}
 		return e
 	})
@@ -388,7 +420,10 @@ func (s *Service) DecideApplication(ctx context.Context, token, rid, key, id str
 				out, e = s.fullApplication(db, a, updated)
 				return e
 			}
-			if (r.Kind == "teacher" || r.Kind == "course") && s.cfg.CheckLearningRules != nil {
+			if r.Kind == "teacher" || r.Kind == "course" {
+				if s.cfg.CheckLearningRules == nil {
+					return command.ErrUnavailable
+				}
 				f, _, e := s.applicationFacts(db, r)
 				if e != nil {
 					return e

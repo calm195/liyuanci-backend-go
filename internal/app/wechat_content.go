@@ -66,7 +66,13 @@ func (a *WhisperAPI) configurePublicText(appID, secret string) error {
 		httpClient.CloseIdleConnections()
 		return nil
 	})
-	a.services.service.SetPublicTextCheck(wechatPublicText(r.codec, wechat))
-	a.services.adminResources.SetLearningTextCheck(learningPublicCheck(wechatPublicText(r.codec, wechat)))
+	a.services.setPublicTextCheck(wechatPublicText(r.codec, wechat))
 	return nil
+}
+
+func (s *whisperServices) setPublicTextCheck(check command.PublicTextCheck) {
+	s.service.SetPublicTextCheck(check)
+	text, rules := learningPublicCheck(check)
+	s.studentResources.SetLearningTextCheck(text, rules)
+	s.adminResources.SetLearningTextCheck(text, rules)
 }

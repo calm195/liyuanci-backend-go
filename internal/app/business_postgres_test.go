@@ -342,6 +342,13 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 	actor, peer := authorSession.Me.ID, peerSession.Me.ID
 	token, peerToken := authorSession.Token, peerSession.Token
 	must(root.Model(&entity.Account{}).Where("id=?", peer).Update("verification", "verified").Error)
+	const courseName = "隔离综合设计课程"
+	request("POST", "/learning/applications", peerToken, map[string]any{
+		"type": "course", "facts": map[string]string{"name": courseName, "type": "general_elective"},
+	}, 201, nil)
+	if !wechat.sawText(fixtureOpenID(businessFixturePeer), 3, courseName) {
+		t.Fatal("学生提交课程时未用申请人的微信身份检查原名")
+	}
 	request("GET", "/admin/users", token, nil, 403, nil)
 	for _, kind := range []string{"card", "content", "whispers", "account", "evidence"} {
 		oneShot(workerBin, true, "-config", workerApp(kind), "-check")
@@ -646,5 +653,6 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 	if latest != initialMigrationVersion {
 		t.Fatal("运行入口改变迁移版本", latest)
 	}
+	verifyLearningTextAsStudentRole(t, businessDSN, c, peer, wechat)
 	t.Logf("完整生产API、五类worker诊断、认证上传/扫描/审核、普通心愿审核、悄悄鲤/暖评/抱抱/胶囊、恢复失败关闭通过；worker环境=%s，密钥/摘要为本机实现，图片/COS使用原生协议隔离TLS夹具，学校按策略直接通过", workerEnv)
 }

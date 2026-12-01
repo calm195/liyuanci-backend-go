@@ -5,6 +5,7 @@ package command
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -16,6 +17,9 @@ var ErrContentViolation = errors.New("提交内容含违规信息")
 
 // ErrContentReview 表示微信给出待复核结果，当前写入不能发布。
 var ErrContentReview = errors.New("提交内容待复核")
+
+// ErrWeChatVisitExpired 表示该用户在微信文本检测所需时间内未访问小程序。
+var ErrWeChatVisitExpired = fmt.Errorf("微信用户最近访问记录已过期：%w", ErrUnavailable)
 
 // ErrMediaReviewPending 表示微信已受理，当前保留原上传以查验结果。
 var ErrMediaReviewPending = errors.New("图片正在审核")

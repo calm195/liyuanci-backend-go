@@ -186,6 +186,28 @@ func exerciseOfferingAnchor(t *testing.T, call, legacy resourceCall, db *gorm.DB
 	other := body(1)
 	other["resubmits_id"] = app["id"]
 	call("POST", "/learning/applications", student, uuid.NewString(), other, 409)
+	// 历史即时选票证明原申请补充的是已有开课；旧版与新版接口均应绑定原组合。
+	if err := db.Exec("UPDATE public.learning_applications SET offering_id=NULL, facts=facts-'offering_id' WHERE id=?", app["id"]).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := call("GET", "/learning/me/applications/"+app["id"].(string), student, "", nil, 200).Data
+	if original["facts"].(fields)["offering_id"] != offerings[0] {
+		t.Fatal("可确定原任课的历史申请未恢复原开课")
+	}
+	call("POST", "/learning/applications", student, uuid.NewString(), other, 409)
+	legacyOther := body(1)
+	legacyOther["resubmits_id"] = app["id"]
+	delete(legacyOther["facts"].(fields), "offering_id")
+	if response := legacy("POST", "/learning/applications", student, uuid.NewString(), legacyOther, 409); response.Details["reason"] != "invalid_resubmission" {
+		t.Fatal("历史补充申请换绑后仍可重提", response)
+	}
+	// 没有随单即时票的旧补充单也有教师和课程快照，不能因缺少开课 ID 而接受其他组合。
+	if err := db.Exec("UPDATE public.learning_applications SET vote_state='none',vote_seq=0,vote_choice=NULL WHERE id=?", app["id"]).Error; err != nil {
+		t.Fatal(err)
+	}
+	if response := legacy("POST", "/learning/applications", student, uuid.NewString(), legacyOther, 409); response.Details["reason"] != "invalid_resubmission" {
+		t.Fatal("历史记录缺少即时票时未核对原教师和课程", response)
+	}
 	retry := body(0)
 	retry["resubmits_id"] = app["id"]
 	next := call("POST", "/learning/applications", student, uuid.NewString(), retry, 201).Data

@@ -12,13 +12,15 @@ import (
 )
 
 type applicationSource struct {
-	Name string `json:"name,omitempty"`
-	Note string `json:"note,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Note        string `json:"note,omitempty"`
+	NameChecked bool   `json:"name_checked,omitempty"`
 }
 
-func (s *Service) sealApplication(db *gorm.DB, r *entity.LearningApplication, f ApplicationFacts, note string) error {
-	if f.Name != "" || note != "" {
-		encrypted, e := s.encrypt(db.Statement.Context, "learning_application_source", r.ID, 1, applicationSource{Name: f.Name, Note: note})
+func (s *Service) sealApplication(db *gorm.DB, r *entity.LearningApplication, f ApplicationFacts, src applicationSource) error {
+	if src.Name != "" || src.Note != "" {
+		// 检测结论和不可变原文一起绑定到本申请，旧密文缺少标记时仍需显式检测。
+		encrypted, e := s.encrypt(db.Statement.Context, "learning_application_source", r.ID, 1, src)
 		if e != nil {
 			return e
 		}

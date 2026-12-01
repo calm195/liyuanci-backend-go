@@ -122,17 +122,27 @@ func runResourceHTTP(t *testing.T, learning bool) {
 		Key:     bytes.Repeat([]byte{71}, 32),
 		Objects: resourceObjectsFixture{},
 	}
+	var expiredVisit atomic.Bool
 	if learning {
 		cfg.CheckLearningText = func(_ context.Context, _ *gorm.DB, _ string, text string) error {
+			if expiredVisit.Load() {
+				return command.ErrWeChatVisitExpired
+			}
 			switch text {
 			case "隔离文本拦截样例":
 				return command.ErrContentViolation
-			case "隔离微信复核课程":
+			case "隔离微信复核课程", "隔离过窗前需人工复核":
 				return command.ErrContentReview
 			case "隔离本地风险课程":
 				return command.ErrReviewPending
 			case "隔离检测依赖不可用":
 				return command.ErrUnavailable
+			}
+			return nil
+		}
+		cfg.CheckLearningRules = func(_ context.Context, _ *gorm.DB, text string) error {
+			if expiredVisit.Load() && text == "隔离审核时词库变更" {
+				return command.ErrReviewPending
 			}
 			return nil
 		}
@@ -233,6 +243,7 @@ func runResourceHTTP(t *testing.T, learning bool) {
 		_, second := makeStudent("verified")
 		exerciseLearningHTTP(t, call, root, at, ut, second, nt, ct)
 		newID, newStudent := makeStudent("verified")
+		exerciseApplicationNameChecks(t, call, root, codec, expiredVisit.Store, at, newStudent)
 		exerciseApplicationBoundaries(t, call, root, server.URL, at, st, newStudent, newID)
 		_, applicant := makeStudent("verified")
 		_, reader := makeStudent("verified")

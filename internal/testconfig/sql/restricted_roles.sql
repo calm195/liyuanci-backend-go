@@ -228,7 +228,7 @@ ALTER TABLE public.wordlist_heads OWNER TO liyuanci_migrator;
 ALTER TABLE public.moderation_scans OWNER TO liyuanci_migrator;
 REVOKE ALL ON public.wordlist_heads,public.moderation_scans FROM PUBLIC,liyuanci_api,liyuanci_worker,liyuanci_identity_maintenance,liyuanci_admin_api,liyuanci_admin_maintenance,liyuanci_domain_worker,liyuanci_privacy_maintenance,liyuanci_evidence_reader,liyuanci_evidence_writer,liyuanci_evidence_purger, liyuanci_crisis_api, liyuanci_evidence_delete_api;
 GRANT SELECT,UPDATE ON public.wordlist_heads TO liyuanci_admin_api;
-GRANT SELECT ON public.wordlist_heads TO liyuanci_domain_worker;
+GRANT SELECT ON public.wordlist_heads TO liyuanci_domain_worker,liyuanci_api;
 GRANT SELECT ON public.moderation_scans TO liyuanci_admin_api;
 GRANT SELECT,INSERT ON public.moderation_scans TO liyuanci_domain_worker;
 GRANT SELECT,DELETE ON public.moderation_scans TO liyuanci_privacy_maintenance;
