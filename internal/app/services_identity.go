@@ -18,6 +18,7 @@ func (s *serviceSet) buildIdentity(d ServiceDependencies, cfg ServiceConfig) err
 	var e error
 	cfg.Auth.DeletionRequests = s.accountDeletion != nil
 	cfg.Auth.Safety = s.studentSafety != nil
+	cfg.Auth.LearningApplications = s.studentResources != nil
 	cfg.Auth.Wishes = s.wishes != nil
 	// 路由由本构造器整体注册，动作提示只在同一成功装配中开启，不采纳调用方的过期标志。
 	cfg.Auth.StudentCardAssets = true

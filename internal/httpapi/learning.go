@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -24,11 +22,13 @@ type learningAPI interface {
 
 // registerLearning 在两个既有资料服务装配中挂载学习目录，协议测试探针无需实现扩展能力。
 func registerLearning(r *gin.Engine, student, admin ResourcesAPI) {
+	registerLearningApplications(r, student, admin)
 	users, ok := student.(learningAPI)
 	staff, okStaff := admin.(learningAPI)
 	if !ok || !okStaff {
 		return
 	}
+	r.GET("/api/v1/learning/colleges", learningHandler(users, "colleges", "list", false))
 	for _, kind := range []string{"courses", "teachers", "entries"} {
 		path := "/api/v1/learning/" + kind
 		r.GET(path, learningHandler(users, kind, "list", false))
@@ -125,6 +125,8 @@ func learningQuery(raw, kind, action string, admin bool) (q resourceplaza.Learni
 		}
 		val := vs[0]
 		switch {
+		case k == "name" && (kind == "courses" || kind == "teachers"):
+			q.Name, e = resourceplaza.Text("title", val)
 		case k == "q":
 			q.Q, e = resourceplaza.Text("q", val)
 		case k == "type" && kind == "courses":
@@ -169,27 +171,20 @@ func learningQuery(raw, kind, action string, admin bool) (q resourceplaza.Learni
 			return q, e
 		}
 	}
+	if values.Has("q") && values.Has("name") {
+		return q, command.ErrInvalid
+	}
 	return q, nil
 }
 
 func learningBody(c *gin.Context, kind, action string) (in resourceplaza.LearningInput, key string, ok bool) {
-	if len(c.Request.Header.Values("Content-Type")) != 1 || c.ContentType() != "application/json" {
-		resourceHTTPError(c, 415, "UNSUPPORTED_MEDIA_TYPE")
-		return
-	}
-	key = c.GetHeader("Idempotency-Key")
-	if len(c.Request.Header.Values("Idempotency-Key")) != 1 || len(key) < 1 || len(key) > 128 || strings.ContainsFunc(key, func(r rune) bool { return r < 33 || r > 126 }) {
-		resourceError(c, command.ErrInvalid)
-		return
-	}
-	raw, e := io.ReadAll(io.LimitReader(c.Request.Body, 65537))
-	if len(raw) > 65536 {
-		resourceHTTPError(c, 413, "PAYLOAD_TOO_LARGE")
+	raw, key, ok := learningJSONBody(c)
+	if !ok {
 		return
 	}
 	keys := resourceplaza.LearningFields(kind, action)
 	fields, match := learningObject(raw, keys, "style", "classroom_weeks", "lab_weeks", "grading", "draft_guide")
-	if e != nil || !match || !strictWhisperUnicode(raw) || matchmakingJSONValue(json.NewDecoder(bytes.NewReader(raw))) != nil {
+	if !match {
 		resourceError(c, command.ErrInvalid)
 		return
 	}

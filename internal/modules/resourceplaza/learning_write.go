@@ -88,6 +88,9 @@ func (s *Service) WriteLearning(ctx context.Context, token, rid, key, kind, acti
 			var e error
 			if action == "vote" {
 				e = s.saveStyle(db, a, id, in)
+				if e == nil {
+					e = advanceOfferingIntent(db, a.ID, id)
+				}
 			} else {
 				ref, e = s.saveLearning(db, a, kind, action, id, in)
 			}

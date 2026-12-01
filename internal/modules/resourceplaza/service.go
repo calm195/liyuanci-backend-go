@@ -1,6 +1,7 @@
 package resourceplaza
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"time"
@@ -23,9 +24,11 @@ var (
 
 // Config 显式指定事务期限和独立游标密钥，不含默认生产凭据。
 type Config struct {
-	Command command.Config
-	Key     []byte
-	Objects FileObjects
+	Command            command.Config
+	Key                []byte
+	Objects            FileObjects
+	CheckLearningText  func(context.Context, *gorm.DB, string, string) error
+	CheckLearningRules func(context.Context, *gorm.DB, string) error
 }
 
 // Service 借用应用数据库和加密器，每次操作复核会话及岗位；不拥有依赖生命周期。
@@ -65,6 +68,10 @@ func normalizeError(e error) error {
 	if e == nil {
 		return nil
 	}
+	var failure *ApplicationConflict
+	if errors.As(e, &failure) {
+		return failure
+	}
 	var references *DirectoryDisableConflict
 	if errors.As(e, &references) {
 		return references
@@ -93,4 +100,10 @@ func normalizeError(e error) error {
 		return command.ErrRetry
 	}
 	return command.ErrUnavailable
+}
+
+// SetLearningTextCheck 在配置路由前为独立学习服务装配公开文本检测。
+func (s *Service) SetLearningTextCheck(check func(context.Context, *gorm.DB, string, string) error, rules func(context.Context, *gorm.DB, string) error) {
+	s.cfg.CheckLearningText = check
+	s.cfg.CheckLearningRules = rules
 }

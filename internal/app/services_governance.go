@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 
 	"gorm.io/gorm"
 
@@ -17,6 +18,9 @@ func (s *serviceSet) buildResources(d ServiceDependencies, cfg ServiceConfig) er
 	var e error
 	if cfg.Resources != nil {
 		resourceConfig := *cfg.Resources
+		if resourceConfig.CheckLearningText == nil {
+			resourceConfig.CheckLearningText, resourceConfig.CheckLearningRules = learningPublicCheck(d.PublicText)
+		}
 		if objects, ok := d.Objects.(resourceplaza.FileObjects); ok {
 			resourceConfig.Objects = objects
 		}
@@ -162,4 +166,18 @@ func (s *serviceSet) buildModeration(d ServiceDependencies, cfg ServiceConfig) e
 		}
 	}
 	return nil
+}
+
+// learningPublicCheck 核对申请人身份下的公开文字，并复核当前发布词库。
+func learningPublicCheck(check command.PublicTextCheck) (func(context.Context, *gorm.DB, string, string) error, func(context.Context, *gorm.DB, string) error) {
+	if check == nil {
+		return nil, nil
+	}
+	rules := new(moderation.ActivityTextChecker)
+	return func(ctx context.Context, db *gorm.DB, account, text string) error {
+		if e := rules.Check(ctx, db, text); e != nil {
+			return e
+		}
+		return check(ctx, db, account, 3, []string{text})
+	}, rules.Check
 }

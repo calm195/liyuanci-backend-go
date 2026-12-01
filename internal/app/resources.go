@@ -151,7 +151,9 @@ func learningSchema(ctx context.Context, db *gorm.DB) error {
 		AND to_regclass('public.learning_offerings') IS NOT NULL
 		AND to_regclass('public.learning_entries') IS NOT NULL
 		AND to_regclass('public.learning_entry_categories') IS NOT NULL
-		AND to_regclass('public.learning_style_votes') IS NOT NULL
+		AND to_regclass('public.learning_applications') IS NOT NULL
+        AND to_regclass('public.learning_style_intents') IS NOT NULL
+        AND to_regclass('public.learning_style_votes') IS NOT NULL
 		AND (SELECT count(*) FROM pg_catalog.pg_attribute
 			WHERE attrelid=to_regclass('public.resource_materials')
 			AND attname IN ('course_id','offering_id','kind') AND NOT attisdropped)=3

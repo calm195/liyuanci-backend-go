@@ -27,7 +27,11 @@ class IntegrationResultTests(unittest.TestCase):
         return stream.getvalue()
 
     def complete(self):
-        return [event('run', 'TestPostgresHTTP'), event('pass', 'TestPostgresHTTP'), event('pass')]
+        tests = integration.SUITES['resourceplaza'][1]
+        result = []
+        for name in tests:
+            result.extend([event('run', name), event('pass', name)])
+        return [*result, event('pass')]
 
     def test_moderation_integration_entries_are_registered(self):
         # 扫描实际集成入口，避免新增聊天/治理回归仅在普通单测中被跳过。
@@ -46,7 +50,8 @@ class IntegrationResultTests(unittest.TestCase):
         events.insert(1, event('output', 'TestPostgresHTTP', Output='测试说明\n'))
         output = self.run_result(events)
         self.assertIn('测试说明\n', output)
-        self.assertIn('必需用例 1 项', output)
+        count = len(integration.SUITES['resourceplaza'][1])
+        self.assertIn(f'必需用例 {count} 项', output)
 
     def test_no_matching_tests_is_not_success(self):
         with self.assertRaisesRegex(ValueError, '缺少执行通过'):

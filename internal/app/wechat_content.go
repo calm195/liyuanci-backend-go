@@ -67,5 +67,6 @@ func (a *WhisperAPI) configurePublicText(appID, secret string) error {
 		return nil
 	})
 	a.services.service.SetPublicTextCheck(wechatPublicText(r.codec, wechat))
+	a.services.adminResources.SetLearningTextCheck(learningPublicCheck(wechatPublicText(r.codec, wechat)))
 	return nil
 }

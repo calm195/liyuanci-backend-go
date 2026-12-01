@@ -122,6 +122,21 @@ func runResourceHTTP(t *testing.T, learning bool) {
 		Key:     bytes.Repeat([]byte{71}, 32),
 		Objects: resourceObjectsFixture{},
 	}
+	if learning {
+		cfg.CheckLearningText = func(_ context.Context, _ *gorm.DB, _ string, text string) error {
+			switch text {
+			case "隔离文本拦截样例":
+				return command.ErrContentViolation
+			case "隔离微信复核课程":
+				return command.ErrContentReview
+			case "隔离本地风险课程":
+				return command.ErrReviewPending
+			case "隔离检测依赖不可用":
+				return command.ErrUnavailable
+			}
+			return nil
+		}
+	}
 	student, e := resourceplaza.New(api, log, codec, cfg)
 	must(e)
 	admin, e := resourceplaza.New(adminDB, log, codec, cfg)
@@ -203,6 +218,8 @@ func runResourceHTTP(t *testing.T, learning bool) {
 	if learning {
 		_, second := makeStudent("verified")
 		exerciseLearningHTTP(t, call, root, at, ut, second, nt, ct)
+		newID, newStudent := makeStudent("verified")
+		exerciseApplicationBoundaries(t, call, root, server.URL, at, st, newStudent, newID)
 		return
 	}
 	_ = call("GET", "/resources", nt, "", nil, 403)

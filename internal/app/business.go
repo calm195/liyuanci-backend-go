@@ -121,6 +121,7 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 		return nil, e
 	}
 	whispers.service.SetPublicTextCheck(publicText)
+	whispers.adminResources.SetLearningTextCheck(learningPublicCheck(publicText))
 	cmd := command.Config(cfg.Runtime.Command)
 	pconf := a.r.privacyConfig()
 	econf := pconf

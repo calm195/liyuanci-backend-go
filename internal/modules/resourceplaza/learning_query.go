@@ -65,6 +65,9 @@ func learningSource(db *gorm.DB, a actor, kind string) (*gorm.DB, error) {
 }
 
 func filterDirectory(db *gorm.DB, a actor, kind string, q LearningQuery) *gorm.DB {
+	if q.Name != "" {
+		db = db.Where(exactLearningName("d.name"), Fold(q.Name))
+	}
 	if q.Enabled != "" {
 		db = db.Where("d.enabled=?", q.Enabled == "true")
 	}

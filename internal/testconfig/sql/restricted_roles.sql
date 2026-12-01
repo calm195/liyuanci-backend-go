@@ -713,3 +713,39 @@ GRANT SELECT ON public.learning_style_votes TO liyuanci_migrator;
 ALTER FUNCTION public.learning_style_summary(uuid) OWNER TO liyuanci_migrator;
 REVOKE ALL ON FUNCTION public.learning_style_summary(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.learning_style_summary(uuid) TO liyuanci_api;
+
+-- 学生仅能读取本人的申请和操作序号。后台计票绑定经审批锁定的申请人。
+ALTER TABLE public.learning_applications OWNER TO liyuanci_migrator;
+ALTER TABLE public.learning_style_intents OWNER TO liyuanci_migrator;
+DROP POLICY IF EXISTS application_account ON public.learning_applications;
+DROP POLICY IF EXISTS learning_application_student ON public.learning_applications;
+CREATE POLICY learning_application_student ON public.learning_applications TO liyuanci_api
+    USING (applicant_id::text=current_setting('app.resource_actor',true))
+    WITH CHECK (applicant_id::text=current_setting('app.resource_actor',true));
+DROP POLICY IF EXISTS learning_application_staff ON public.learning_applications;
+CREATE POLICY learning_application_staff ON public.learning_applications TO liyuanci_admin_api,liyuanci_privacy_maintenance USING(true);
+GRANT SELECT,INSERT ON public.learning_applications TO liyuanci_api;
+GRANT SELECT,UPDATE ON public.learning_applications TO liyuanci_admin_api;
+GRANT SELECT,DELETE ON public.learning_applications TO liyuanci_privacy_maintenance;
+DROP POLICY IF EXISTS application_account ON public.learning_style_intents;
+DROP POLICY IF EXISTS learning_intent_student ON public.learning_style_intents;
+CREATE POLICY learning_intent_student ON public.learning_style_intents TO liyuanci_api
+    USING (account_id::text=current_setting('app.resource_actor',true))
+    WITH CHECK (account_id::text=current_setting('app.resource_actor',true));
+DROP POLICY IF EXISTS learning_intent_staff ON public.learning_style_intents;
+CREATE POLICY learning_intent_staff ON public.learning_style_intents FOR SELECT TO liyuanci_admin_api
+    USING (account_id::text=current_setting('app.learning_applicant',true));
+DROP POLICY IF EXISTS learning_intent_cleanup ON public.learning_style_intents;
+CREATE POLICY learning_intent_cleanup ON public.learning_style_intents TO liyuanci_privacy_maintenance USING(true);
+GRANT SELECT,INSERT,UPDATE ON public.learning_style_intents TO liyuanci_api;
+GRANT SELECT ON public.learning_style_intents TO liyuanci_admin_api;
+GRANT SELECT,DELETE ON public.learning_style_intents TO liyuanci_privacy_maintenance;
+DROP POLICY IF EXISTS learning_votes_review ON public.learning_style_votes;
+CREATE POLICY learning_votes_review ON public.learning_style_votes TO liyuanci_admin_api
+    USING(account_id::text=current_setting('app.learning_applicant',true))
+    WITH CHECK(account_id::text=current_setting('app.learning_applicant',true));
+GRANT SELECT,INSERT,UPDATE ON public.learning_style_votes TO liyuanci_admin_api;
+DROP POLICY IF EXISTS learning_audit_cleanup ON public.resource_audits;
+CREATE POLICY learning_audit_cleanup ON public.resource_audits TO liyuanci_privacy_maintenance
+    USING(operation LIKE 'learning.application.%');
+GRANT SELECT,DELETE ON public.resource_audits TO liyuanci_privacy_maintenance;

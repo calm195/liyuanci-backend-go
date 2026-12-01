@@ -12,8 +12,8 @@ import (
 
 // LearningQuery 描述学习目录检索条件；页码只用于管理端。
 type LearningQuery struct {
-	Q, Type, CollegeID, TeacherID, CourseID, Enabled, Cursor string
-	Page, Limit                                              int
+	Name, Q, Type, CollegeID, TeacherID, CourseID, Enabled, Cursor string
+	Page, Limit                                                    int
 }
 
 // LearningGrading 保存已知的四项整数百分比。

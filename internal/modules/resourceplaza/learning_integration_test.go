@@ -93,6 +93,7 @@ func exerciseLearningHTTP(t *testing.T, call resourceCall, db *gorm.DB, staff, s
 	}
 	vote(student, "cancel", nil, 2, 200)
 	vote(student, "cancel", "strict", 2, 409)
+	exerciseApplicationHTTP(t, call, staff, student, second, crisis, unverified, other)
 	// 禁言仍可见原有票数；账号进入注销屏障后，其票立即退出汇总。
 	secondHash := sha256.Sum256([]byte(second))
 	var secondID string

@@ -102,6 +102,7 @@ OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE 
 	}{
 
 		{&entity.IdentityReview{}, "account_id=?"},
+		{&entity.LearningApplication{}, "applicant_id=?"},
 		{&entity.Penalty{}, "account_id=?"},
 		{&entity.Appeal{}, "account_id=?"},
 		{&entity.Report{}, "reporter_id=?"},
@@ -177,6 +178,9 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.MatchmakingAudit{}, "actor_id=? OR subject_ref IN ?", []any{id, g.refs}},
 		{&entity.MatchmakingOpen{}, "account_id=? OR task_id IN ?", []any{id, g.matchmakingTasks}},
 		{&entity.ResourceFeedback{}, "account_id=?", []any{id}},
+		{&entity.ResourceAudit{}, "operation LIKE 'learning.application.%' AND target_id IN ?", []any{g.refs}},
+		{&entity.LearningApplication{}, "applicant_id=?", []any{id}},
+		{&entity.LearningStyleIntent{}, "account_id=?", []any{id}},
 		{&entity.LearningStyleVote{}, "account_id=?", []any{id}},
 		{
 			&entity.CommandReceipt{},
