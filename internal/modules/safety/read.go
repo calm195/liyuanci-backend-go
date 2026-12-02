@@ -24,7 +24,7 @@ func (s *Service) List(ctx context.Context, token, rid, op string, q Query) (out
 			return out, e
 		}
 	}
-	if q.Limit < 1 || q.Limit > 50 {
+	if q.Limit < 1 || q.Limit > 50 || q.TargetKind != "" && (op != "report_types" || q.TargetKind != entity.LearningOfferingCommentKind) {
 		return out, command.ErrInvalid
 	}
 	admin := op == "reports" || op == "admin_appeals"
@@ -63,7 +63,11 @@ func (s *Service) List(ctx context.Context, token, rid, op string, q Query) (out
 				return command.ErrInvalid
 			}
 			var rows []entity.ReportType
-			if e = db.Where("published").Order("code").Find(&rows).Error; e != nil {
+			scope := entity.GeneralReportScope
+			if q.TargetKind != "" {
+				scope = q.TargetKind
+			}
+			if e = db.Where("published AND scope=?", scope).Order("sort_order,code").Find(&rows).Error; e != nil {
 				return e
 			}
 			for _, r := range rows {

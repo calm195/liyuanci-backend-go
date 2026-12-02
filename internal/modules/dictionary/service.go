@@ -193,7 +193,8 @@ func (s *Service) Save(ctx context.Context, token, key, rid, kind, code string, 
 			if e != nil {
 				return "", e
 			}
-			e = tx.DB().WithContext(ctx).Create(&entity.DisplayDictionaryAction{Version: item.Version, ActorID: tx.Actor().ID, Before: before, After: after, At: tx.Now()}).Error
+			actorID := tx.Actor().ID
+			e = tx.DB().WithContext(ctx).Create(&entity.DisplayDictionaryAction{Version: item.Version, ActorID: &actorID, Before: before, After: after, At: tx.Now()}).Error
 			return "00000000-0000-4000-8000-000000000001", e
 		},
 		Resolve: func(ctx context.Context, tx *command.Tx, _ string) error {

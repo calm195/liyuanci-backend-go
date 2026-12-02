@@ -53,7 +53,7 @@ func RegisterSafety(r *gin.Engine, student, admin SafetyAPI) error {
 			"POST",
 			"/reports",
 			[]string{"target_kind", "id", "type_code"},
-			[]string{"description"},
+			[]string{"description", "reason_scope"},
 			202,
 			false,
 		},
@@ -251,7 +251,12 @@ func RegisterSafety(r *gin.Engine, student, admin SafetyAPI) error {
 				query.Cursor, query.Limit, query.Page, query.ResolvedOnly, e =
 					adminPageQuery(c.Request.URL.RawQuery, 50, route.op == "reports")
 			} else {
-				old, failure := chatQuery(c, false)
+				var allowed []string
+				if route.op == "report_types" {
+					allowed = []string{"target_kind"}
+					query.TargetKind = c.Query("target_kind")
+				}
+				old, failure := chatQuery(c, false, allowed...)
 				e = failure
 				query.Cursor, query.Limit = old.Cursor, old.Limit
 			}

@@ -13,6 +13,8 @@ import (
 
 // ReportType 是运营维护的举报类型，停用后仍在后台保留名称。
 type ReportType struct {
+	Scope     string `json:"scope"`
+	SortOrder int    `json:"sort_order"`
 	Code      string `json:"code"`
 	Label     string `json:"label"`
 	Published bool   `json:"published"`
@@ -37,15 +39,60 @@ func reportTypes(ctx context.Context, db *gorm.DB) (out ReportTypesSnapshot, err
 		return out, err
 	}
 	var items []entity.ReportType
-	if err = db.WithContext(ctx).Order("code").Find(&items).Error; err != nil {
+	if err = db.WithContext(ctx).Order("scope,sort_order,code").Find(&items).Error; err != nil {
 		return out, err
 	}
 	out.Version = h.Version
 	out.Items = make([]ReportType, 0, len(items))
 	for _, item := range items {
-		out.Items = append(out.Items, ReportType{item.Code, item.Label, item.Published})
+		out.Items = append(out.Items, reportTypeItem(item))
 	}
 	return out, nil
+}
+
+func reportTypeItem(item entity.ReportType) ReportType {
+	return ReportType{Code: item.Code, Label: item.Label, Published: item.Published, Scope: item.Scope, SortOrder: item.SortOrder}
+}
+
+// CheckReportType 在举报事务中与字典发布互斥。学生数据库角色仅需读取字典，
+// 通过共享事务咨询锁等待并发停用完成，再按目标、客户端协议与兼容策略复核。
+func CheckReportType(ctx context.Context, tx *gorm.DB, code, target, reasonScope string) error {
+	db := tx.WithContext(ctx)
+	if err := db.Exec("SELECT pg_advisory_xact_lock_shared(624109183)").Error; err != nil {
+		return err
+	}
+	var item entity.ReportType
+	err := db.Where("code=? AND published", code).Take(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return command.ErrInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if item.Scope == target {
+		return nil
+	}
+	if item.Scope != entity.GeneralReportScope || reasonScope != "" {
+		return command.ErrInvalid
+	}
+	if target == entity.LearningOfferingCommentKind {
+		var policy entity.DisplayDictionary
+		if err := db.Where("id=1").Take(&policy).Error; err != nil {
+			return err
+		}
+		if policy.StrictCourseReports {
+			return command.ErrClientUpgradeRequired
+		}
+	}
+	return nil
+}
+
+// reportWriteHead 先串行化类型维护，再取得与其他运营字典共用的发布版本。
+func reportWriteHead(ctx context.Context, tx *gorm.DB) (entity.DisplayDictionary, error) {
+	if err := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(624109183)").Error; err != nil {
+		return entity.DisplayDictionary{}, err
+	}
+	return head(ctx, tx, "UPDATE")
 }
 
 // ReadReportTypes 只向有效后台会话返回包含停用项的运营字典。
@@ -76,7 +123,7 @@ func (s *Service) SaveReportType(ctx context.Context, token, key, rid, code stri
 			return command.Discovery{}, nil
 		},
 		Authorize: func(ctx context.Context, tx *command.Tx) error {
-			_, e := head(ctx, tx.DB(), "UPDATE")
+			_, e := reportWriteHead(ctx, tx.DB())
 			return e
 		},
 		Apply: func(ctx context.Context, tx *command.Tx) (string, error) {
@@ -92,22 +139,23 @@ func (s *Service) SaveReportType(ctx context.Context, token, key, rid, code stri
 			if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
 				return "", e
 			}
-			before, e := json.Marshal(ReportType{item.Code, item.Label, item.Published})
+			before, e := json.Marshal(reportTypeItem(item))
 			if e != nil {
 				return "", e
 			}
-			item = entity.ReportType{Code: code, Label: input.Label, Published: *input.Published}
+			item.Code, item.Label, item.Published = code, input.Label, *input.Published
 			if e = tx.DB().WithContext(ctx).Save(&item).Error; e != nil {
 				return "", e
 			}
 			if e = tx.DB().WithContext(ctx).Model(&entity.DisplayDictionary{}).Where("id=1").Update("version", h.Version+1).Error; e != nil {
 				return "", e
 			}
-			after, e := json.Marshal(ReportType{item.Code, item.Label, item.Published})
+			after, e := json.Marshal(reportTypeItem(item))
 			if e != nil {
 				return "", e
 			}
-			e = tx.DB().WithContext(ctx).Create(&entity.DisplayDictionaryAction{Version: h.Version + 1, ActorID: tx.Actor().ID, Before: before, After: after, At: tx.Now()}).Error
+			actorID := tx.Actor().ID
+			e = tx.DB().WithContext(ctx).Create(&entity.DisplayDictionaryAction{Version: h.Version + 1, ActorID: &actorID, Before: before, After: after, At: tx.Now()}).Error
 			return "00000000-0000-4000-8000-000000000001", e
 		},
 		Resolve: func(ctx context.Context, tx *command.Tx, _ string) error {

@@ -112,15 +112,40 @@ func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staf
 		t.Fatal("不同任课记录串评论", other)
 	}
 	must(db.Create(&entity.ReportType{Code: "synthetic_learning", Label: "测试举报", Published: true}).Error)
+	must(db.Create(&entity.ReportType{Scope: entity.LearningOfferingCommentKind, Code: "course_test", Label: "课程测试", Published: true}).Error)
+	readTypes := call("GET", "/report-types?target_kind=learning_offering_comment", peer, "", nil, 200).Data["items"].([]any)
+	if len(readTypes) != 1 || readTypes[0].(map[string]any)["code"] != "course_test" {
+		t.Fatal("课程读取混入其他场景", readTypes)
+	}
+	for _, item := range call("GET", "/report-types", peer, "", nil, 200).Data["items"].([]any) {
+		if item.(map[string]any)["code"] == "course_test" {
+			t.Fatal("通用读取出现课程原因")
+		}
+	}
+	call("GET", "/report-types?target_kind=unknown", peer, "", nil, 400)
 	report := fields{"id": publishedID, "target_kind": entity.LearningOfferingCommentKind,
 		"type_code": "synthetic_learning", "description": "隔离举报说明"}
 	call("POST", "/reports", student, uuid.NewString(), report, 403)
+	must(db.Exec("UPDATE public.display_dictionaries SET strict_course_reports=true WHERE id=1").Error)
+	call("POST", "/reports", peer, uuid.NewString(), report, 409)
+	must(db.Exec("UPDATE public.display_dictionaries SET strict_course_reports=false WHERE id=1").Error)
+	report["reason_scope"] = entity.LearningOfferingCommentKind
+	call("POST", "/reports", peer, uuid.NewString(), report, 400)
+	report["type_code"] = "course_test"
+	must(db.Exec("UPDATE public.report_types SET published=false WHERE code='course_test'").Error)
+	call("POST", "/reports", peer, uuid.NewString(), report, 400)
+	must(db.Exec("UPDATE public.report_types SET published=true WHERE code='course_test'").Error)
 	caseID := call("POST", "/reports", peer, "same-report", report, 202).Data["id"].(string)
+	must(db.Exec("UPDATE public.report_types SET published=false WHERE code='course_test'").Error)
+	if replay := call("POST", "/reports", peer, "same-report", report, 202).Data; replay["id"] != caseID {
+		t.Fatal("类型停用后无法核实已受理举报")
+	}
+	must(db.Exec("UPDATE public.report_types SET published=true WHERE code='course_test'").Error)
 	if dupe := call("POST", "/reports", peer, "other-report-key", report, 202).Data; dupe["id"] != caseID {
 		t.Fatal("重复举报生成新记录", dupe)
 	}
 	detail := call("GET", reportQueue+"/"+caseID, staff, "", nil, 200).Data
-	if detail["status"] != "open" || detail["description"] != "隔离举报说明" ||
+	if detail["status"] != "open" || detail["description"] != "隔离举报说明" || detail["type_label"] != "课程测试" ||
 		detail["comment"].(map[string]any)["teacher_name"] != "严老师" {
 		t.Fatal("举报详情未保留案件上下文", detail)
 	}

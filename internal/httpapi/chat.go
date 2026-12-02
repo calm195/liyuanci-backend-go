@@ -145,9 +145,9 @@ func RegisterChat(r *gin.Engine, s ChatAPI) error {
 	return nil
 }
 
-func chatQuery(c *gin.Context, messages bool) (q chat.Query, err error) {
+func chatQuery(c *gin.Context, messages bool, extra ...string) (q chat.Query, err error) {
 	q.Limit = 20
-	allowed := []string{"cursor", "limit"}
+	allowed := append([]string{"cursor", "limit"}, extra...)
 	if messages {
 		q.Limit = 50
 		allowed = append(allowed, "after_seq")

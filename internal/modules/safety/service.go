@@ -72,6 +72,7 @@ type Input struct {
 	TargetKind      string `json:"target_kind,omitempty"`
 	ID              string `json:"id,omitempty"`
 	TypeCode        string `json:"type_code,omitempty"`
+	ReasonScope     string `json:"reason_scope,omitempty"`
 	Description     string `json:"description,omitempty"`
 	PenaltyID       string `json:"penalty_id,omitempty"`
 	Body            string `json:"body,omitempty"`
@@ -88,6 +89,7 @@ type Input struct {
 
 // Query 是普通列表的主体和用途绑定游标。
 type Query struct {
+	TargetKind   string
 	Cursor       string
 	Limit, Page  int
 	ResolvedOnly bool

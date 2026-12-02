@@ -14,6 +14,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/dictionary"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 )
 
@@ -62,6 +63,7 @@ func (s *Service) validate(op, id string, in Input) error {
 		}
 	case "report":
 		if !validID(in.ID) || !slices.Contains([]string{"wish", "wish_comment", "story", "application", "message", entity.LearningOfferingCommentKind}, in.TargetKind) ||
+			in.ReasonScope != "" && (in.TargetKind != entity.LearningOfferingCommentKind || in.ReasonScope != in.TargetKind) ||
 			!s.text(in.TypeCode, true) ||
 			!s.text(in.Description, false) {
 			return command.ErrInvalid
@@ -645,12 +647,8 @@ func (s *Service) applyUnblock(ctx context.Context, tx *command.Tx, op, id strin
 func (s *Service) applyReport(ctx context.Context, tx *command.Tx, op, id string, in Input) (string, error) {
 	db := tx.DB().WithContext(ctx)
 	actor := tx.Actor().ID
-	var n int64
-	if e := db.Model(&entity.ReportType{}).Where("code=? AND published", in.TypeCode).Count(&n).Error; e != nil {
+	if e := dictionary.CheckReportType(ctx, db, in.TypeCode, in.TargetKind, in.ReasonScope); e != nil {
 		return "", e
-	}
-	if n != 1 {
-		return "", command.ErrInvalid
 	}
 	c, e := targetRegistry(db, in.TargetKind, in.ID)
 	if e != nil {

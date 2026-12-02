@@ -32,14 +32,20 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 只在本测试独占的空库执行单步回退，准备真实的旧版本结构。
-	down, err := os.ReadFile("../migration/sql/0041_learning_comments.down.sql")
+	// 在本测试独占的空库中按逆序回退到课程评论交付前，保持连续账本。
+	downs, err := filepath.Glob("../migration/sql/*.down.sql")
 	must(err)
 	must(db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(string(down)).Error; err != nil {
-			return err
+		for i := len(downs) - 1; i >= 0 && filepath.Base(downs[i]) >= "0041_"; i-- {
+			down, err := os.ReadFile(downs[i])
+			if err != nil {
+				return err
+			}
+			if err := tx.Exec(string(down)).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Exec(`DELETE FROM public.schema_migrations WHERE version=41`).Error
+		return tx.Exec(`DELETE FROM public.schema_migrations WHERE version>=41`).Error
 	}))
 	cfg, path := developmentCommandDocument(t)
 	cfg.Database = databaseSettings(shared)

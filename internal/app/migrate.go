@@ -13,6 +13,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/config"
 	"github.com/calm195/liyuanci-backend-go/internal/migration"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/dictionary"
 )
 
 // RunMigration 仅由显式迁移命令调用，拥有本次数据库连接并在返回前关闭。
@@ -26,9 +27,11 @@ func RunMigration(ctx context.Context, path, action string) error {
 	start := time.Now()
 	result := "failure"
 	defer func() {
-		log.Info("迁移命令完成", zap.String("result", result), zap.Duration("duration", time.Since(start)))
+		log.Info("迁移命令完成", zap.String("operation", action), zap.String("result", result), zap.Duration("duration", time.Since(start)))
 	}()
-	if action != "up" && action != "down" && action != "permissions" && action != "opaque-blocks" {
+	switch action {
+	case "up", "down", "permissions", "opaque-blocks", "init-course-report-types", "require-course-report-types", "allow-legacy-course-reports":
+	default:
 		log.Error("迁移操作无效")
 		return errors.New("迁移未完成，请核对配置、操作及依赖")
 	}
@@ -62,15 +65,24 @@ func RunMigration(ctx context.Context, path, action string) error {
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if action == "opaque-blocks" {
+	switch action {
+	case "init-course-report-types":
+		err = dictionary.InitializeCourseReportTypes(ctx, db)
+	case "require-course-report-types", "allow-legacy-course-reports":
+		err = dictionary.SetStrictCourseReports(ctx, db, action == "require-course-report-types")
+	case "opaque-blocks":
 		err = blockpolicy.Enable(ctx, db, log)
-	} else if action == "permissions" {
+	case "permissions":
 		err = migration.ApplyApplicationPermissions(ctx, db, log)
-	} else {
+	default:
 		err = migration.RunApplication(ctx, db, log, action)
 	}
 	if err != nil {
-		log.Error("迁移执行失败，请核对版本、权限和数据约束")
+		if errors.Is(err, dictionary.ErrCourseReportConflict) || errors.Is(err, dictionary.ErrCourseReportUnavailable) {
+			log.Error("课程举报配置未发布", zap.Error(err))
+		} else {
+			log.Error("迁移执行失败，请核对版本、权限和数据约束")
+		}
 		return errors.New("迁移未完成，请核对配置、操作及依赖")
 	}
 	result = "success"

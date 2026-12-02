@@ -22,7 +22,7 @@ func (c runtimeCatalog) Load(ctx context.Context) (whisper.CatalogSnapshot, erro
 	}
 	// 举报类型以数据库发布状态为权威；资源文件中的旧字段仅为配置兼容保留。
 	var rows []entity.ReportType
-	if e = c.db.WithContext(ctx).Where("published").Order("code").Find(&rows).Error; e != nil {
+	if e = c.db.WithContext(ctx).Where("published AND scope=?", entity.GeneralReportScope).Order("sort_order,code").Find(&rows).Error; e != nil {
 		return r.Catalog, e
 	}
 	r.Catalog.Reports = make([]whisper.Item, 0, len(rows))

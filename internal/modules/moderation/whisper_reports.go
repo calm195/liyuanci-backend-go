@@ -9,6 +9,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/dictionary"
 )
 
 // WhisperReportInput 只能举报当前可见的公开文字，不接受账号或昵称来源。
@@ -130,13 +131,10 @@ func (s *Service) CreateWhisperReport(ctx context.Context, token, key, rid strin
 		if _, e = whisperPublicBody(db, r); e != nil {
 			return "", e
 		}
-		var n int64
-		if e = db.Model(&entity.ReportType{}).Where("code=? AND published", in.TypeCode).Count(&n).Error; e != nil {
+		if e = dictionary.CheckReportType(ctx, db, in.TypeCode, in.Source.Kind, ""); e != nil {
 			return "", e
 		}
-		if n != 1 {
-			return "", command.ErrInvalid
-		}
+		var n int64
 		if e = db.Raw(
 			`SELECT (SELECT count(*) FROM public.penalties WHERE account_id=? AND action_kind IN ('mute','ban') AND revoked_at IS NULL AND starts_at<=clock_timestamp() AND (ends_at IS NULL OR ends_at>clock_timestamp()))+(SELECT count(*) FROM public.blocks WHERE (owner_id=? AND target_id=?) OR (owner_id=? AND target_id=?))`,
 			tx.Actor().ID,

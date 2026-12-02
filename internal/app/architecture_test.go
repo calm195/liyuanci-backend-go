@@ -109,6 +109,8 @@ var allowedInternalImports = map[string][]string{
 	"modules/identity":           {"entity", "platform/securedata"},
 	// 审核复核来源内容，调用处罚效果与树洞通知协作函数。
 	"modules/moderation": {
+		// 举报写入与运营发布共用场景字典和事务锁。
+		"modules/dictionary",
 		"entity",
 		"execution/command",
 		"execution/durable",
@@ -124,6 +126,8 @@ var allowedInternalImports = map[string][]string{
 	"modules/resourceplaza": {"contentquery", "entity", "execution/command", "platform/securedata"},
 	// 安全治理在同一事务中撤销申请、限制会话和消息。
 	"modules/safety": {
+		// 举报写入与运营发布共用场景字典和事务锁。
+		"modules/dictionary",
 		"entity",
 		"execution/command",
 		"modules/blockpolicy",

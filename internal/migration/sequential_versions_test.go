@@ -56,11 +56,13 @@ func TestPostgresSequentialVersions(t *testing.T) {
 		t.Fatal("0032误判为当前版本")
 	}
 	must(RunApplication(ctx, db, log, "up"))
-	state(41)
+	state(int64(len(entries)))
 	must(requireCurrentVersion(db))
 	must(ApplyApplicationPermissions(ctx, db, log))
-	must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[40]) }))
-	state(40)
+	for i := len(entries) - 1; i >= 40; i-- {
+		must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[i]) }))
+		state(entries[i].version - 1)
+	}
 	must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[39]) }))
 	state(39)
 	must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[38]) }))
@@ -149,9 +151,11 @@ func TestPostgresSequentialVersions(t *testing.T) {
 		state(32)
 	}
 	must(RunApplication(ctx, db, log, "up"))
-	state(41)
-	must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[40]) }))
-	state(40)
+	state(int64(len(entries)))
+	for i := len(entries) - 1; i >= 40; i-- {
+		must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[i]) }))
+		state(entries[i].version - 1)
+	}
 	must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[39]) }))
 	state(39)
 	must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[38]) }))
@@ -181,7 +185,7 @@ func TestPostgresSequentialVersions(t *testing.T) {
 	must(db.Model(&entity.SchemaMigration{}).Where("version=? AND checksum=?", 35, last.checksum).Update("version", 33).Error)
 	state(33)
 	must(RunApplication(ctx, db, log, "up"))
-	state(41)
+	state(int64(len(entries)))
 	must(requireCurrentVersion(db))
 	must(db.Where("version=?", 33).Take(&after).Error)
 	if before.Checksum != after.Checksum || !before.AppliedAt.Equal(after.AppliedAt) {

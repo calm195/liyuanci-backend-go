@@ -206,6 +206,64 @@ func TestPostgresDictionaries(t *testing.T) {
 	if successes != 1 || conflicts != 1 {
 		t.Fatalf("并发发布结果：成功%d，冲突%d", successes, conflicts)
 	}
+	t.Run("课程原因整批发布并保留运营修改", func(t *testing.T) {
+		if err := dictionary.SetStrictCourseReports(ctx, db, true); !errors.Is(err, dictionary.ErrCourseReportUnavailable) {
+			t.Fatal("无可用类型时不能切换", err)
+		}
+		must(db.Create(&entity.ReportType{Code: "conflict", Label: "意图引战"}).Error)
+		if err := dictionary.InitializeCourseReportTypes(ctx, db); !errors.Is(err, dictionary.ErrCourseReportConflict) {
+			t.Fatal("同名通用类型应拒绝整批发布", err)
+		}
+		var count int64
+		must(db.Model(&entity.ReportType{}).Where("scope=?", entity.LearningOfferingCommentKind).Count(&count).Error)
+		if count != 0 {
+			t.Fatal("冲突后残留了部分原因")
+		}
+		must(db.Where("code=?", "conflict").Delete(&entity.ReportType{}).Error)
+		baseline, e := service.ReadReportTypes(ctx, admin, "test")
+		must(e)
+		done := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() { done <- dictionary.InitializeCourseReportTypes(ctx, db) }()
+		}
+		must(<-done)
+		must(<-done)
+		current, e := service.ReadReportTypes(ctx, admin, "test")
+		must(e)
+		if current.Version != baseline.Version+1 {
+			t.Fatal("并发初始化重复发布")
+		}
+		labels := []string{"非议学校", "非议老师", "内容不实", "意图引战"}
+		index := 0
+		for _, row := range current.Items {
+			if row.Scope == entity.LearningOfferingCommentKind {
+				if index >= len(labels) || row.Label != labels[index] || !row.Published || row.SortOrder != index+1 {
+					t.Fatal("课程原因顺序或发布状态错误", row)
+				}
+				index++
+			}
+		}
+		if index != len(labels) {
+			t.Fatal("课程原因未完整初始化")
+		}
+		disabled := false
+		edited, e := service.SaveReportType(ctx, admin, uuid.NewString(), "test", "course_school_criticism",
+			dictionary.SaveReportTypeInput{ExpectedVersion: current.Version, Label: "调整后原因", Published: &disabled})
+		must(e)
+		must(dictionary.InitializeCourseReportTypes(ctx, db))
+		after, e := service.ReadReportTypes(ctx, admin, "test")
+		must(e)
+		if after.Version != edited.Version || after.Items[len(after.Items)-4].Label != "调整后原因" || after.Items[len(after.Items)-4].Published {
+			t.Fatal("重跑覆盖了人工修改")
+		}
+		must(dictionary.SetStrictCourseReports(ctx, db, true))
+		must(dictionary.SetStrictCourseReports(ctx, db, true))
+		must(dictionary.SetStrictCourseReports(ctx, db, false))
+		must(db.Model(&entity.DisplayDictionaryAction{}).Where("source='course_report_policy' AND actor_id IS NULL").Count(&count).Error)
+		if count != 2 {
+			t.Fatal("切换审计未按实际状态变化写入")
+		}
+	})
 	// 会话撤销必须影响后续管理读取，公开展示无需账号信息。
 	hash := sha256.Sum256([]byte(admin))
 	must(db.Model(&entity.Session{}).Where("token_hash=?", hash[:]).Update("revoked_at", time.Now()).Error)
