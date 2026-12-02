@@ -33,13 +33,13 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 		}
 	}
 	// 只在本测试独占的空库执行单步回退，准备真实的旧版本结构。
-	down, err := os.ReadFile("../migration/sql/0040_learning_credits.down.sql")
+	down, err := os.ReadFile("../migration/sql/0041_learning_comments.down.sql")
 	must(err)
 	must(db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(string(down)).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`DELETE FROM public.schema_migrations WHERE version=40`).Error
+		return tx.Exec(`DELETE FROM public.schema_migrations WHERE version=41`).Error
 	}))
 	cfg, path := developmentCommandDocument(t)
 	cfg.Database = databaseSettings(shared)

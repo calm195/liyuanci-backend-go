@@ -147,6 +147,7 @@ func businessModels() []any {
 		&entity.LearningEntryCategory{},
 		&entity.LearningStyleVote{},
 		&entity.LearningApplication{},
+		&entity.LearningOfferingComment{},
 		&entity.LearningStyleIntent{},
 		&entity.ResourceCategory{},
 		&entity.ResourceMaterial{},

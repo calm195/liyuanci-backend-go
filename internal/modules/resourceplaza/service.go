@@ -29,6 +29,7 @@ type Config struct {
 	Objects            FileObjects
 	CheckLearningText  func(context.Context, *gorm.DB, string, string) error
 	CheckLearningRules func(context.Context, *gorm.DB, string) error
+	CheckCommentText   func(context.Context, *gorm.DB, string, string) error
 }
 
 // Service 借用应用数据库和加密器，每次操作复核会话及岗位；不拥有依赖生命周期。
@@ -78,6 +79,7 @@ func normalizeError(e error) error {
 	}
 	for _, v := range []error{
 		command.ErrRetry,
+		command.ErrContentViolation,
 		command.ErrInvalid,
 		command.ErrUnauthenticated,
 		command.ErrForbidden,
@@ -103,7 +105,8 @@ func normalizeError(e error) error {
 }
 
 // SetLearningTextCheck 在配置路由前为独立学习服务装配公开文本检测。
-func (s *Service) SetLearningTextCheck(check func(context.Context, *gorm.DB, string, string) error, rules func(context.Context, *gorm.DB, string) error) {
+func (s *Service) SetLearningTextCheck(check func(context.Context, *gorm.DB, string, string) error, rules func(context.Context, *gorm.DB, string) error, comments func(context.Context, *gorm.DB, string, string) error) {
 	s.cfg.CheckLearningText = check
 	s.cfg.CheckLearningRules = rules
+	s.cfg.CheckCommentText = comments
 }

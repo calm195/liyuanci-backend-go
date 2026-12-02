@@ -2,6 +2,7 @@ package safety
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -60,7 +61,7 @@ func (s *Service) validate(op, id string, in Input) error {
 			return command.ErrInvalid
 		}
 	case "report":
-		if !validID(in.ID) || !slices.Contains([]string{"wish", "wish_comment", "story", "application", "message"}, in.TargetKind) ||
+		if !validID(in.ID) || !slices.Contains([]string{"wish", "wish_comment", "story", "application", "message", entity.LearningOfferingCommentKind}, in.TargetKind) ||
 			!s.text(in.TypeCode, true) ||
 			!s.text(in.Description, false) {
 			return command.ErrInvalid
@@ -524,6 +525,9 @@ func (s *Service) resolve(ctx context.Context, tx *command.Tx, op, id, ref strin
 		}
 		return nil, nil
 	case "report", "report_decision":
+		if op == "report" && in.TargetKind == entity.LearningOfferingCommentKind {
+			return offeringReportReceipt(db, actor, ref)
+		}
 		r, e := report(db, ref)
 		if e != nil {
 			return nil, e
@@ -652,8 +656,18 @@ func (s *Service) applyReport(ctx context.Context, tx *command.Tx, op, id string
 	if e != nil {
 		return "", e
 	}
-	if c.Kind == "wish" && c.AuthorID == actor {
+	if (c.Kind == "wish" || c.Kind == entity.LearningOfferingCommentKind) && c.AuthorID == actor {
 		return "", command.ErrForbidden
+	}
+	if c.Kind == entity.LearningOfferingCommentKind {
+		var prior entity.Report
+		e := db.Where("target_kind=? AND target_id=? AND reporter_id=?", c.Kind, c.EntityID, actor).Take(&prior).Error
+		if e == nil {
+			return prior.ID, nil
+		}
+		if !errors.Is(e, gorm.ErrRecordNotFound) {
+			return "", e
+		}
 	}
 	r := entity.Report{
 		ID:         uuid.NewString(),

@@ -31,6 +31,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/migration"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/safety"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
@@ -47,11 +48,11 @@ func (testKeys) Unwrap(_ context.Context, _ string, b []byte) ([]byte, error) {
 
 // TestPostgresHTTP 使用独立临时数据库及真实受限PG身份、HTTP；KMS和账号是明确合成夹具。
 func TestPostgresHTTP(t *testing.T) {
-	runResourceHTTP(t, false)
+	runResourceHTTP(t, false, false)
 }
 
 // runResourceHTTP 为资料与学习链路提供独立数据库、两种受限数据库角色及真实 HTTP 会话。
-func runResourceHTTP(t *testing.T, learning bool) {
+func runResourceHTTP(t *testing.T, learning, comments bool) {
 	dsn := testconfig.Value("resource_test_dsn")
 	if dsn == "" {
 		t.Skip("需显式隔离PostgreSQL管理员DSN")
@@ -131,7 +132,7 @@ func runResourceHTTP(t *testing.T, learning bool) {
 			switch text {
 			case "隔离文本拦截样例":
 				return command.ErrContentViolation
-			case "隔离微信复核课程", "隔离过窗前需人工复核":
+			case "隔离微信复核课程", "隔离过窗前需人工复核", "提交人工复核的授课体验":
 				return command.ErrContentReview
 			case "隔离本地风险课程":
 				return command.ErrReviewPending
@@ -140,6 +141,7 @@ func runResourceHTTP(t *testing.T, learning bool) {
 			}
 			return nil
 		}
+		cfg.CheckCommentText = cfg.CheckLearningText
 		cfg.CheckLearningRules = func(_ context.Context, _ *gorm.DB, text string) error {
 			if expiredVisit.Load() && text == "隔离审核时词库变更" {
 				return command.ErrReviewPending
@@ -147,12 +149,23 @@ func runResourceHTTP(t *testing.T, learning bool) {
 			return nil
 		}
 	}
+	// 评论用合作项目当前运行时的共用数据库模式，同时保留旧隔离角色回归。
+	if comments {
+		api, adminDB = root, root
+	}
 	student, e := resourceplaza.New(api, log, codec, cfg)
 	must(e)
 	admin, e := resourceplaza.New(adminDB, log, codec, cfg)
 	must(e)
 	r := httpapi.New(log, func(context.Context) error { return nil })
 	must(httpapi.RegisterResources(r, student, admin))
+	if comments {
+		s, err := safety.New(root, log, codec, safety.Config{
+			Command: cfg.Command, Key: bytes.Repeat([]byte{93}, 32), MaxTextBytes: 2000,
+		})
+		must(err)
+		must(httpapi.RegisterSafety(r, s, s))
+	}
 	server := httptest.NewServer(r)
 	t.Cleanup(server.Close)
 	session := func(id string, isAdmin bool) string {
@@ -234,6 +247,11 @@ func runResourceHTTP(t *testing.T, learning bool) {
 	call := func(method, path, token, key string, body any, want int) resourceResponse {
 		t.Helper()
 		return request("", method, path, token, key, body, want)
+	}
+	if comments {
+		secondID, other := makeStudent("verified")
+		exerciseOfferingComments(t, call, root, at, ut, other, nt, ct, secondID, student)
+		return
 	}
 	if learning {
 		credits := func(method, path, token, key string, body any, want int) resourceResponse {

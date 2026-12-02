@@ -26,6 +26,11 @@ type actor struct {
 // transaction 先锁主体重验当前会话，再执行领域锁，避免对象存在性泄露。
 // 写事务允许发现后重读并重试；读事务保持同一快照。调用方不得缓存actor跨请求复用。
 func (s *Service) transaction(ctx context.Context, token string, admin, write bool, run func(*gorm.DB, actor) error) error {
+	return s.transactionAccess(ctx, token, admin, write, false, false, run)
+}
+
+// transactionAccess 只为授课体验开放禁言本人撤回和既有安全治理岗位。
+func (s *Service) transactionAccess(ctx context.Context, token string, admin, write, allowMuted, allowCrisis bool, run func(*gorm.DB, actor) error) error {
 	if token == "" {
 		return command.ErrUnauthenticated
 	}
@@ -103,7 +108,8 @@ func (s *Service) transaction(ctx context.Context, token string, admin, write bo
 				if e = db.Model(&entity.AdminRoleBinding{}).Where("admin_id=?", a.ID).Pluck("role", &roles).Error; e != nil {
 					return e
 				}
-				if !slices.Contains(roles, "review_operator") && !slices.Contains(roles, "super_admin") {
+				if !slices.Contains(roles, "review_operator") && !slices.Contains(roles, "super_admin") &&
+					!(allowCrisis && slices.Contains(roles, "crisis_operator")) {
 					return command.ErrForbidden
 				}
 			} else {
@@ -124,7 +130,7 @@ func (s *Service) transaction(ctx context.Context, token string, admin, write bo
 					return command.ErrVerificationRequired
 				}
 				a.Muted = slices.Contains(kinds, "mute")
-				if write && a.Muted {
+				if write && a.Muted && !allowMuted {
 					return command.ErrForbidden
 				}
 			}

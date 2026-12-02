@@ -92,6 +92,8 @@ func registry(db *gorm.DB, id string) (c entity.ContentRegistry, err error) {
 func targetRegistry(db *gorm.DB, kind, id string) (c entity.ContentRegistry, err error) {
 	q := db.Where("kind=? AND entity_id=?", kind, id)
 	switch kind {
+	case entity.LearningOfferingCommentKind:
+		q = q.Where("content_version=1")
 	case "wish_comment":
 		q = q.Where("content_version=(SELECT content_version FROM public.wish_comments WHERE id=?)", id)
 	case "wish":
@@ -111,6 +113,8 @@ func targetRegistry(db *gorm.DB, kind, id string) (c entity.ContentRegistry, err
 
 func contentPlan(ctx context.Context, db *gorm.DB, c entity.ContentRegistry) (command.Discovery, error) {
 	switch c.Kind {
+	case entity.LearningOfferingCommentKind:
+		return command.Discovery{Accounts: []string{c.AuthorID}}, nil
 	case "wish_comment":
 		return wish.DiscoverWishComment(ctx, db, "", c.EntityID, nil, nil)
 	case "wish", "story":
@@ -174,6 +178,8 @@ func visible(ctx context.Context, db *gorm.DB, c entity.ContentRegistry, actor s
 		return command.ErrNotFound
 	}
 	switch c.Kind {
+	case entity.LearningOfferingCommentKind:
+		return visibleOfferingReportTarget(db, c, actor)
 	case "wish_comment":
 		_, e := wish.ReadPublicCommentBody(db.Statement.Context, db, now, c.EntityID)
 		return e

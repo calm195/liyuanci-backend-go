@@ -23,6 +23,7 @@ type learningAPI interface {
 // registerLearning 在两个既有资料服务装配中挂载学习目录，协议测试探针无需实现扩展能力。
 func registerLearning(r *gin.Engine, student, admin ResourcesAPI) {
 	registerLearningApplications(r, student, admin)
+	registerLearningComments(r, student, admin)
 	users, ok := student.(learningAPI)
 	staff, okStaff := admin.(learningAPI)
 	if !ok || !okStaff {

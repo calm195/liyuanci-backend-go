@@ -21,6 +21,9 @@ func (s *serviceSet) buildResources(d ServiceDependencies, cfg ServiceConfig) er
 		if resourceConfig.CheckLearningText == nil {
 			resourceConfig.CheckLearningText, resourceConfig.CheckLearningRules = learningPublicCheck(d.PublicText)
 		}
+		if resourceConfig.CheckCommentText == nil {
+			resourceConfig.CheckCommentText, _ = learningPublicCheckScene(d.PublicText, 2)
+		}
 		if objects, ok := d.Objects.(resourceplaza.FileObjects); ok {
 			resourceConfig.Objects = objects
 		}
@@ -170,6 +173,10 @@ func (s *serviceSet) buildModeration(d ServiceDependencies, cfg ServiceConfig) e
 
 // learningPublicCheck 核对申请人身份下的公开文字，并复核当前发布词库。
 func learningPublicCheck(check command.PublicTextCheck) (func(context.Context, *gorm.DB, string, string) error, func(context.Context, *gorm.DB, string) error) {
+	return learningPublicCheckScene(check, 3)
+}
+
+func learningPublicCheckScene(check command.PublicTextCheck, scene int) (func(context.Context, *gorm.DB, string, string) error, func(context.Context, *gorm.DB, string) error) {
 	if check == nil {
 		return nil, nil
 	}
@@ -178,6 +185,6 @@ func learningPublicCheck(check command.PublicTextCheck) (func(context.Context, *
 		if e := rules.Check(ctx, db, text); e != nil {
 			return e
 		}
-		return check(ctx, db, account, 3, []string{text})
+		return check(ctx, db, account, scene, []string{text})
 	}, rules.Check
 }

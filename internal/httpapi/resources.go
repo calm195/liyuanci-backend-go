@@ -277,6 +277,7 @@ func resourceError(c *gin.Context, e error) {
 		{command.ErrVersionConflict, 409, "VERSION_CONFLICT"},
 		{command.ErrIdempotencyConflict, 409, "IDEMPOTENCY_CONFLICT"},
 		{command.ErrConflict, 409, "STATE_CONFLICT"},
+		{command.ErrContentViolation, 409, "CONTENT_VIOLATION"},
 		{resourceplaza.ErrCategoryInUse, 409, "CATEGORY_IN_USE"},
 		{resourceplaza.ErrCategoryName, 409, "CATEGORY_NAME_CONFLICT"},
 		{command.ErrInternal, 500, "INTERNAL_ERROR"},

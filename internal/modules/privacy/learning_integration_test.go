@@ -69,7 +69,7 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 	must(db.Exec("INSERT INTO public.learning_teachers VALUES(?, '教师',?,true,1)", teacher, col).Error)
 	must(db.Exec("INSERT INTO public.learning_courses VALUES(?, '课程','general_elective',true,1)", course).Error)
 	must(db.Exec("INSERT INTO public.learning_offerings(id,teacher_id,course_id,enabled,version) VALUES(?,?,?,true,1)", off, teacher, course).Error)
-	ids := map[string]string{}
+	ids, comments := map[string]string{}, map[string]string{}
 	style := "balanced"
 	now := time.Now().UTC()
 	key := sha256.Sum256([]byte("synthetic"))
@@ -79,6 +79,15 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 		r := entity.LearningApplication{ID: uuid.NewString(), ApplicantID: id, Kind: "offering", Status: "pending", Version: 1, Facts: facts, CourseID: &course, TeacherID: &teacher, SourceCipher: json.RawMessage(`{"test":"encrypted"}`), TextReviewState: "none", VoteChoice: &style, VoteState: "deferred", VoteSeq: 1, SubmittedAt: now, SubmitKey: key[:], SubmitHash: key[:]}
 		must(db.Create(&r).Error)
 		ids[id] = r.ID
+		comment := entity.LearningOfferingComment{ID: uuid.NewString(), OfferingID: off, AuthorID: id,
+			Status: "pending", Version: 1, CreatedAt: now, BodyCipher: json.RawMessage(`{"test":"comment"}`)}
+		must(db.Create(&comment).Error)
+		comments[id] = comment.ID
+		must(db.Create(&entity.ContentRegistry{ID: comment.ID, Kind: entity.LearningOfferingCommentKind,
+			EntityID: comment.ID, AuthorID: id, ContentVersion: 1, Status: "human_required",
+			SchoolDetectionVersion: "test", SchoolDetectionState: "pending"}).Error)
+		must(db.Create(&entity.ResourceAudit{ID: uuid.NewString(), ActorID: staff, TargetID: comment.ID,
+			Operation: "learning.comment.rejected", Version: 2, CreatedAt: now}).Error)
 		must(db.Create(&entity.LearningStyleIntent{AccountID: id, TeacherID: teacher, CourseID: course, Seq: 2}).Error)
 		must(db.Create(&entity.LearningStyleVote{AccountID: id, OfferingID: off, Style: &style, Version: 1}).Error)
 		must(db.Create(&entity.ResourceAudit{ID: uuid.NewString(), ActorID: staff, TargetID: r.ID, Operation: "learning.application.fill", Version: 2, CreatedAt: now}).Error)
@@ -113,10 +122,16 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 	for range 2 {
 		must(cleaner.Transaction(func(tx *gorm.DB) error { return cleanAccount(tx, applicant) }))
 	}
-	for _, tab := range []struct{ table, col string }{{"learning_applications", "applicant_id"}, {"learning_style_votes", "account_id"}, {"learning_style_intents", "account_id"}} {
+	for _, tab := range []struct{ table, col string }{{"learning_applications", "applicant_id"}, {"learning_offering_comments", "author_id"}, {"learning_style_votes", "account_id"}, {"learning_style_intents", "account_id"}} {
 		if count("public."+tab.table, tab.col+"=?", applicant) != 0 || count("public."+tab.table, tab.col+"=?", peer) != 1 {
 			t.Fatal("清理未按账号隔离", tab)
 		}
+	}
+	if count("public.content_registry", "id=?", comments[applicant]) != 0 ||
+		count("public.content_registry", "id=?", comments[peer]) != 1 ||
+		count("public.resource_audits", "target_id=?", comments[applicant]) != 0 ||
+		count("public.resource_audits", "target_id=?", comments[peer]) != 1 {
+		t.Fatal("评论清理遗留正文登记或审计，或误伤其他学生")
 	}
 	if count("public.learning_courses", "id=?", course) != 1 || count("public.learning_offerings", "id=?", off) != 1 || count("public.resource_audits", "target_id=?", ids[peer]) != 1 || count("public.resource_audits", "target_id=?", ids[applicant]) != 0 {
 		t.Fatal("清理误伤共享目录或遗留审核记录")

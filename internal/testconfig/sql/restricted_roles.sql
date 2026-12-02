@@ -747,5 +747,12 @@ CREATE POLICY learning_votes_review ON public.learning_style_votes TO liyuanci_a
 GRANT SELECT,INSERT,UPDATE ON public.learning_style_votes TO liyuanci_admin_api;
 DROP POLICY IF EXISTS learning_audit_cleanup ON public.resource_audits;
 CREATE POLICY learning_audit_cleanup ON public.resource_audits TO liyuanci_privacy_maintenance
-    USING(operation LIKE 'learning.application.%');
+    USING(operation LIKE 'learning.application.%' OR operation LIKE 'learning.comment.%');
 GRANT SELECT,DELETE ON public.resource_audits TO liyuanci_privacy_maintenance;
+
+-- 独立账号清理身份可移除已注销学生的任课评论。
+ALTER TABLE public.learning_offering_comments OWNER TO liyuanci_migrator;
+DROP POLICY IF EXISTS application_account ON public.learning_offering_comments;
+DROP POLICY IF EXISTS learning_offering_comments_cleanup ON public.learning_offering_comments;
+CREATE POLICY learning_offering_comments_cleanup ON public.learning_offering_comments TO liyuanci_privacy_maintenance USING(true);
+GRANT SELECT,DELETE ON public.learning_offering_comments TO liyuanci_privacy_maintenance;

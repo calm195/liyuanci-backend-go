@@ -73,6 +73,7 @@ func (a *WhisperAPI) configurePublicText(appID, secret string) error {
 func (s *whisperServices) setPublicTextCheck(check command.PublicTextCheck) {
 	s.service.SetPublicTextCheck(check)
 	text, rules := learningPublicCheck(check)
-	s.studentResources.SetLearningTextCheck(text, rules)
-	s.adminResources.SetLearningTextCheck(text, rules)
+	comments, _ := learningPublicCheckScene(check, 2)
+	s.studentResources.SetLearningTextCheck(text, rules, comments)
+	s.adminResources.SetLearningTextCheck(text, rules, comments)
 }

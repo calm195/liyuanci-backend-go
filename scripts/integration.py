@@ -31,7 +31,7 @@ SUITES = {
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
     'learning_privacy': ('./internal/modules/privacy', ('TestPostgresLearningApplicationDeletion',)),
-    'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP')),
+    'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP', 'TestPostgresLearningOfferingComments')),
     'matchmaking_auto_concurrency': ('./internal/modules/matchmaking', ('TestPostgresAutoPairingConcurrentApply',)),
     'matchmaking_privacy': ('./internal/modules/privacy', ('TestMatchmakingAutoPreviewErasedOnDeletion',)),
     'matchmaking': ('./internal/modules/matchmaking', ('TestPostgresHTTP', 'TestPostgresHTTPTaskLibrary', 'TestPostgresHTTPTraits', 'TestPostgresHTTPTraitCategories', 'TestPostgresHTTPResultPublication', 'TestPostgresHTTPAutoPairing')),

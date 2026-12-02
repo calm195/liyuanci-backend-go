@@ -24,7 +24,7 @@ type resourceResponse struct {
 type resourceCall func(method, path, token, key string, body any, want int) resourceResponse
 
 // TestPostgresLearningPlatformHTTP 在真实角色和数据库约束下复验开课、专题及按人评价。
-func TestPostgresLearningPlatformHTTP(t *testing.T) { runResourceHTTP(t, true) }
+func TestPostgresLearningPlatformHTTP(t *testing.T) { runResourceHTTP(t, true, false) }
 
 func exerciseLearningHTTP(t *testing.T, call resourceCall, db *gorm.DB, staff, student, second, unverified, crisis string) {
 	t.Helper()
