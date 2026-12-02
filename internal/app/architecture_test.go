@@ -64,7 +64,7 @@ var allowedInternalImports = map[string][]string{
 		"platform/securedata",
 		"platform/yamlconfig",
 	},
-	"contentquery": {"execution/command"},
+	"contentquery": {"execution/command", "platform/securedata"},
 	"config":       {"platform/securedata", "platform/yamlconfig"},
 	"entity":       {},
 	// 入学年级供账号投影和包分配快照共享，保持纯计算叶子能力。
@@ -109,6 +109,7 @@ var allowedInternalImports = map[string][]string{
 	"modules/identity":           {"entity", "platform/securedata"},
 	// 审核复核来源内容，调用处罚效果与树洞通知协作函数。
 	"modules/moderation": {
+		"contentquery",
 		// 举报写入与运营发布共用场景字典和事务锁。
 		"modules/dictionary",
 		"entity",

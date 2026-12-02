@@ -30,7 +30,7 @@ func RunMigration(ctx context.Context, path, action string) error {
 		log.Info("迁移命令完成", zap.String("operation", action), zap.String("result", result), zap.Duration("duration", time.Since(start)))
 	}()
 	switch action {
-	case "up", "down", "permissions", "opaque-blocks", "init-course-report-types", "require-course-report-types", "allow-legacy-course-reports":
+	case "up", "down", "permissions", "opaque-blocks", "hashtags", "init-course-report-types", "require-course-report-types", "allow-legacy-course-reports":
 	default:
 		log.Error("迁移操作无效")
 		return errors.New("迁移未完成，请核对配置、操作及依赖")
@@ -74,8 +74,13 @@ func RunMigration(ctx context.Context, path, action string) error {
 		err = blockpolicy.Enable(ctx, db, log)
 	case "permissions":
 		err = migration.ApplyApplicationPermissions(ctx, db, log)
+	case "hashtags":
+		err = migration.BackfillHashtags(ctx, db, log)
 	default:
 		err = migration.RunApplication(ctx, db, log, action)
+		if err == nil && action == "up" {
+			err = migration.BackfillHashtags(ctx, db, log)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, dictionary.ErrCourseReportConflict) || errors.Is(err, dictionary.ErrCourseReportUnavailable) {

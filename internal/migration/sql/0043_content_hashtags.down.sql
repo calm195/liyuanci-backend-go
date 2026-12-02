@@ -1,0 +1,10 @@
+DROP TRIGGER whisper_version_hashtags ON public.whisper_post_versions;
+DROP TRIGGER whisper_hashtags ON public.whisper_posts;
+DROP TRIGGER story_version_hashtags ON public.story_versions;
+DROP TRIGGER wish_version_hashtags ON public.wish_versions;
+DROP TRIGGER wish_hashtags ON public.wishes;
+DROP FUNCTION public.sync_content_hashtags();
+DROP FUNCTION public.refresh_content_hashtags(text,uuid);
+DROP FUNCTION public.content_hashtag_words(text);
+DROP TABLE public.content_hashtag_backfill;
+DROP TABLE public.content_hashtags;

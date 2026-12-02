@@ -756,3 +756,28 @@ DROP POLICY IF EXISTS application_account ON public.learning_offering_comments;
 DROP POLICY IF EXISTS learning_offering_comments_cleanup ON public.learning_offering_comments;
 CREATE POLICY learning_offering_comments_cleanup ON public.learning_offering_comments TO liyuanci_privacy_maintenance USING(true);
 GRANT SELECT,DELETE ON public.learning_offering_comments TO liyuanci_privacy_maintenance;
+
+-- 隔离夹具把各来源的写权限拆给不同身份。让触发器按安装者权限维护内置索引，
+-- 写入者不能调用维护函数直接枚举或修改另一来源，读 API 只能读候选及就绪标记。
+ALTER TABLE public.content_hashtags OWNER TO liyuanci_migrator;
+ALTER TABLE public.content_hashtag_backfill OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.content_hashtag_words(text) OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.refresh_content_hashtags(text,uuid) OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.sync_content_hashtags() OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.sync_content_hashtags() SECURITY DEFINER;
+ALTER FUNCTION public.sync_content_hashtags() SET search_path TO pg_catalog;
+REVOKE ALL ON FUNCTION public.refresh_content_hashtags(text,uuid) FROM PUBLIC;
+GRANT SELECT ON public.content_hashtags,public.content_hashtag_backfill TO liyuanci_api;
+
+-- 独立话题沿用版本表的候选密文与已审读写边界。后台展示只需已审列。
+GRANT SELECT(public_topics,public_title_topics) ON public.whisper_post_versions TO liyuanci_admin_api,liyuanci_crisis_api;
+GRANT UPDATE(public_topics,public_title_topics) ON public.wish_versions,public.story_versions,public.whisper_post_versions TO liyuanci_admin_api,liyuanci_domain_worker,liyuanci_crisis_api;
+ALTER FUNCTION public.clear_unpublished_topics() OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.version_topic_words(jsonb,text) OWNER TO liyuanci_migrator;
+
+-- 运营可读已审标题、正文、公开署名；互动人、匿名映射、私有稿件及证据仍分开受限。
+GRANT SELECT(public_title,public_body,public_identity) ON public.whisper_post_versions TO liyuanci_admin_api;
+ALTER FUNCTION public.admin_wish_support_count(uuid) OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.admin_whisper_hug_count(uuid,timestamptz) OWNER TO liyuanci_migrator;
+ALTER FUNCTION public.admin_whisper_has_alias(text,uuid) OWNER TO liyuanci_migrator;
+GRANT EXECUTE ON FUNCTION public.admin_wish_support_count(uuid),public.admin_whisper_hug_count(uuid,timestamptz),public.admin_whisper_has_alias(text,uuid) TO liyuanci_admin_api;

@@ -35,6 +35,9 @@ func (Wish) TableName() string { return "public.wishes" }
 
 // WishVersion 映射 public.wish_versions，字段注释描述数据库持久化语义。
 type WishVersion struct {
+	TopicsCipher           json.RawMessage `gorm:"column:topics_cipher;type:jsonb;comment:按本内容版本加密的独立话题及标题来源" json:"-"`
+	PublicTopics           json.RawMessage `gorm:"column:public_topics;type:jsonb;comment:当前版本审核通过的话题原始拼写和顺序" json:"-"`
+	PublicTitleTopics      json.RawMessage `gorm:"column:public_title_topics;type:jsonb;comment:已审话题中来自标题的有序子集" json:"-"`
 	PublicTitle            *string         `gorm:"column:public_title;type:text;comment:当前版本已审标题" json:"-"`
 	PublicRewardText       *string         `gorm:"column:public_reward_text;type:text;comment:当前版本已审自定义报答" json:"-"`
 	ReviewTaskID           *string         `gorm:"column:review_task_id;type:uuid;comment:当前显式送审任务引用，旧任务不能覆盖本版本的新审核轮次" json:"-"`
@@ -128,6 +131,9 @@ func (Message) TableName() string { return "public.messages" }
 
 // StoryVersion 映射 public.story_versions，字段注释描述数据库持久化语义。
 type StoryVersion struct {
+	TopicsCipher           json.RawMessage `gorm:"column:topics_cipher;type:jsonb;comment:按本内容版本加密的独立话题及标题来源" json:"-"`
+	PublicTopics           json.RawMessage `gorm:"column:public_topics;type:jsonb;comment:当前版本审核通过的话题原始拼写和顺序" json:"-"`
+	PublicTitleTopics      json.RawMessage `gorm:"column:public_title_topics;type:jsonb;comment:已审话题中来自标题的有序子集" json:"-"`
 	PublishedAt            *time.Time      `gorm:"column:published_at;type:timestamptz;comment:当前故事版本审核公开时间，由业务审核事务写入并作为公开排序位置" json:"-"`
 	ReviewTaskID           *string         `gorm:"column:review_task_id;type:uuid;comment:当前故事审核任务" json:"-"`
 	IdentityTags           json.RawMessage `gorm:"column:identity_tags;type:jsonb;not null;default:'{}';comment:最小已审标签" json:"-"`

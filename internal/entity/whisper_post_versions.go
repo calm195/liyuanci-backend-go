@@ -7,6 +7,9 @@ import (
 
 // WhisperPostVersion 映射 public.whisper_post_versions，传输层不得直接序列化实体。
 type WhisperPostVersion struct {
+	TopicsCipher      json.RawMessage `gorm:"column:topics_cipher;type:jsonb;comment:按本内容版本加密的独立话题及标题来源" json:"-"`
+	PublicTopics      json.RawMessage `gorm:"column:public_topics;type:jsonb;comment:当前版本审核通过的话题原始拼写和顺序" json:"-"`
+	PublicTitleTopics json.RawMessage `gorm:"column:public_title_topics;type:jsonb;comment:已审话题中来自标题的有序子集" json:"-"`
 	TitleCipher       json.RawMessage `gorm:"column:title_cipher;type:jsonb;comment:当前版本标题用途绑定密文，历史内容可为空" json:"-"`
 	PublicTitle       *string         `gorm:"column:public_title;type:text;comment:当前版本已审标题" json:"-"`
 	PostID            string          `gorm:"column:post_id;type:uuid;primaryKey;autoIncrement:false;not null;comment:所属帖子" json:"-"`

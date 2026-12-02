@@ -114,6 +114,14 @@ make integration INTEGRATION_SUITE=whisper_text
 
 `GET /api/v1/dictionaries` 返回数据库维护的全量展示字典与全局版本，不包含个人信息；历史标签即使停用仍返回。管理端通过 `/api/v1/admin/dictionaries` 读取、通过 `PUT /api/v1/admin/dictionaries/:type/:code` 修改名称与排序。仅超级管理员可写，必须提供当前 `expected_version` 和 `Idempotency-Key`；系统代码不能新增、删除或改名，只有资料反馈选项允许停用，状态和角色始终可见。展示修改不会改变权限、状态转换或固定反馈聚合字段。
 
-举报类型通过独立的 `GET /api/v1/admin/report-types`、`PUT /api/v1/admin/report-types/:code` 管理，直接读写现有 `report_types` 表。可创建、改名、发布及停用，禁止删除和改码；与展示字典共用全局发布版本及事务审计。重复命令不重复发布，返回当前最新快照。树洞配置和普通举报统一读取数据库已发布类型；资源YAML中的旧举报字段只保留解析兼容，不再参与运行权威或就绪比对。年级仍由现有YAML受控版本提供，未迁移其历史匿名标签语义。
+举报类型通过独立的 `GET /api/v1/admin/report-types`、`PUT /api/v1/admin/report-types/:code` 管理，直接读写现有 `report_types` 表。运营可创建通用类型、改名、发布及停用，保留原稳定码、全局发布版本与事务审计。树洞和普通举报读取已发布的通用原因，课程评论另读专用原因。资源 YAML 的旧举报字段只保留解析兼容；年级仍使用现有 YAML 受控版本。
 
-新增 `0018_display_dictionaries` 必须先在目标库显式执行迁移再发布三端代码；本轮本地验证不等同于现有开发或生产库已升级。
+### 课程举报原因与跨广场标签
+
+使用本次构建的迁移程序和对应环境的 YAML。先执行 `bin/migrate -config configs/development.yaml up`。该步骤连续升级到 0046，包含独立话题版本、故事话题继承和运营端公开预览，在结构事务完成后分批回填现有公开内容。中断时可以重跑 `up`，或单独运行 `bin/migrate -config configs/development.yaml hashtags`。回填期间，新发布和撤回仍按当前公开版本维护关系。
+
+将读取举报字典的 API 和 worker 更新到能识别场景的版本后，执行 `bin/migrate -config configs/development.yaml init-course-report-types`，四项初始原因会一次发布。重复执行保留人工改名和停用记录。同码异场景或同名异码会中止整批；按日志给出的保留码核对运营配置后重试。
+
+新版小程序传入课程举报作用域即执行专用校验。确认旧包可升级后，可执行 `bin/migrate -config configs/development.yaml require-course-report-types` 结束兼容期；需要恢复旧包通用原因的提交时，执行 `bin/migrate -config configs/development.yaml allow-legacy-course-reports`。保留能识别场景的服务版本，避免向通用举报入口公布课程专用项。[接口契约](../docs/contracts/campus-improvements.v1.md)
+
+从早于 `0018_display_dictionaries` 的版本升级时，同样先在目标库显式执行连续迁移，再发布依赖新字典结构的客户端。
