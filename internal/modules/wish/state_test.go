@@ -175,8 +175,8 @@ func TestPublicProjectionAndCopy(t *testing.T) {
 	s.Review.HumanReviewed = true
 	s.Review.Tags = IdentityTags{Gender: pointer("undisclosed"), Grade: pointer("合成年级")}
 	out, err := p.Public("", at(), eligible(), s)
-	if err != nil || out.NoticeText != "未经证实" || len(out.NoticeCodes) != 1 || out.NoticeCodes[0] != "UNVERIFIED_SCHOOL" {
-		t.Fatal("涉校提示缺失", err)
+	if err != nil || out.NoticeText != "" || len(out.NoticeCodes) != 0 {
+		t.Fatal("人工批准后仍有涉校提示", err)
 	}
 	*out.IdentityTags.Grade = "已修改"
 	if *s.Review.Tags.Grade != "合成年级" {

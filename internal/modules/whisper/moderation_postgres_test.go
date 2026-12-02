@@ -194,6 +194,9 @@ func TestPostgresWhisperModeration(t *testing.T) {
 		if typ == "ordinary_violation" {
 			must(admin.Create(&entity.WordlistEntry{ID: uuid.NewString(), VersionID: id, Entry: "普通命中", Action: "ordinary_violation"}).Error)
 		}
+		if typ == "school" {
+			must(admin.Create(&entity.WordlistEntry{ID: uuid.NewString(), VersionID: id, Entry: "涉校样例", Action: "review"}).Error)
+		}
 		if typ == "crisis" {
 			must(admin.Create(&entity.WordlistEntry{ID: uuid.NewString(), VersionID: id, Entry: "危机命中", Action: "isolate"}).Error)
 		}
@@ -218,6 +221,7 @@ func TestPostgresWhisperModeration(t *testing.T) {
 	)
 	must(e)
 	router := httpapi.New(log, nil)
+	must(httpapi.RegisterWhispers(router, service))
 	must(httpapi.RegisterWhisperGovernance(router, reviews, crises, student, deletion))
 	samples := []map[string]any{}
 
@@ -371,6 +375,149 @@ func TestPostgresWhisperModeration(t *testing.T) {
 		return v
 	}
 	verifyThreadReplies(t, admin, service, studentSafety, worker, token, otherToken, create, event)
+	t.Run("仅微信要求复核的悄悄话可查看话题并结案", func(t *testing.T) {
+		const topic = "＃读书"
+		var checked bool
+		service.SetPublicTextCheck(func(_ context.Context, _ *gorm.DB, _ string, scene int, fields []string) error {
+			checked = scene == 3 && len(fields) == 3 && fields[2] == topic
+			return command.ErrContentReview
+		})
+		defer service.SetPublicTextCheck(nil)
+		v, err := service.CreatePost(ctx, token, uuid.NewString(), "", whisper.ContentInput{Title: "读书日", Body: "周三见", Topics: []string{topic}, Identity: whisper.IdentityInput{Mode: "anonymous"}})
+		must(err)
+		v, err = service.ChangePost(ctx, token, uuid.NewString(), "", v.ID, "submit", whisper.PostInput{ExpectedVersion: v.Version})
+		must(err)
+		_, err = worker.Consume(ctx, event(v.ID))
+		must(err)
+		row := task(v.ID)
+		detail, err := reviews.WhisperReview(ctx, adminToken, "", row.ID)
+		must(err)
+		ev := detail.WordlistEvidence
+		if !checked || row.Status != "human_required" || detail.Body != "周三见" || ev == nil || !ev.WeChatManualReview || ev.TopicVersion == nil || len(ev.TopicVersion.Topics) != 1 || ev.TopicVersion.Topics[0] != topic {
+			t.Fatal("微信复核话题信息不完整")
+		}
+		_, err = reviews.DecideWhisper(ctx, adminToken, uuid.NewString(), "", row.ID, moderation.WhisperReviewCommand{Decision: "approved", ExpectedVersion: row.Version, ExpectedContentVersion: 1})
+		must(err)
+		var ok bool
+		must(admin.Raw("SELECT public_topics->>0=? AND public_body=? FROM public.whisper_post_versions WHERE post_id=? AND content_version=1", topic, "周三见", v.ID).Scan(&ok).Error)
+		if !ok {
+			t.Fatal("悄悄话审批后未发布当前话题")
+		}
+		service.SetPublicTextCheck(nil)
+		raw, err := service.GetPost(ctx, "", "", v.ID, false)
+		must(err)
+		post := raw.(whisper.PublicPost)
+		_, err = service.SetHug(ctx, otherToken, uuid.NewString(), "", v.ID, whisper.HugInput{Active: true, ExpectedPostVersion: post.Version})
+		must(err)
+		input := whisper.CommentInput{ContentInput: whisper.ContentInput{Body: "周三见面", Identity: whisper.IdentityInput{Mode: "anonymous"}}, ExpectedPostVersion: post.Version, ExpectedCommentsEpoch: post.CommentsEpoch}
+		reply, err := service.SaveComment(ctx, otherToken, uuid.NewString(), "", v.ID, "", input)
+		must(err)
+		_, err = worker.Consume(ctx, event(reply.ID))
+		must(err)
+		input.RootCommentID, input.ReplyToCommentID, input.Body = &reply.ID, &reply.ID, "到时见"
+		threadReply, err := service.SaveComment(ctx, token, uuid.NewString(), "", v.ID, "", input)
+		must(err)
+		_, err = worker.Consume(ctx, event(threadReply.ID))
+		must(err)
+		content, err := moderation.NewAdminWhisperContent(reviews, service)
+		must(err)
+		preview, err := content.DetailWithStats(ctx, adminToken, "whisper-topic-preview", v.ID, 0, true)
+		must(err)
+		if preview.Original == nil || len(preview.Original.Topics) != 1 || preview.Original.Topics[0] != topic ||
+			len(preview.Comments) != 2 || preview.Stats == nil || preview.Stats.CommentCount != 2 || preview.Stats.HugCount == nil || *preview.Stats.HugCount != 1 {
+			t.Fatal("悄悄话运营预览丢失已审话题")
+		}
+		must(admin.Raw(`SELECT NOT has_column_privilege('liyuanci_admin_api','public.whisper_post_versions','topics_cipher','SELECT')
+		  AND NOT has_column_privilege('liyuanci_admin_api','public.whisper_comment_versions','body_cipher','SELECT')
+		  AND NOT has_column_privilege('liyuanci_admin_api','public.whisper_aliases','actor_id','SELECT')
+		  AND NOT has_column_privilege('liyuanci_admin_api','public.whisper_hugs','actor_id','SELECT')
+		  AND NOT has_column_privilege('liyuanci_admin_api','public.wish_supports','account_id','SELECT')`).Scan(&ok).Error)
+		if !ok {
+			t.Fatal("运营预览获准读取私有原稿或人员互动关联")
+		}
+	})
+	t.Run("按当前版本人工批准记录显示涉校提示", func(t *testing.T) {
+		post := create("涉校样例 #读书")
+		_, e := worker.Consume(ctx, event(post.ID))
+		must(e)
+		row := task(post.ID)
+		if row.Status != "human_required" {
+			t.Fatal("涉校样例未进入人工审核", row.Status)
+		}
+		_, e = reviews.DecideWhisper(ctx, adminToken, uuid.NewString(), "", row.ID, moderation.WhisperReviewCommand{
+			ExpectedVersion: row.Version, ExpectedContentVersion: 1, Decision: "approved",
+		})
+		must(e)
+		var emptyCodes bool
+		must(admin.Raw("SELECT notice_codes='[]'::jsonb FROM public.whisper_post_versions WHERE post_id=? AND content_version=1", post.ID).Scan(&emptyCodes).Error)
+		if !emptyCodes {
+			t.Fatal("新人工批准的精确版本仍保存涉校提示")
+		}
+		// 模拟已部署旧版本保留的提示码，读取必须由本次人工审批凭据决定。
+		must(admin.Exec(`UPDATE public.whisper_post_versions SET notice_codes='["UNVERIFIED_SCHOOL"]' WHERE post_id=?`, post.ID).Error)
+		check := func(version string, classified, notice bool) {
+			t.Helper()
+			req := httptest.NewRequest("GET", "/api/v1/whispers/posts/"+post.ID, nil)
+			if version != "" {
+				req.Header.Set("X-Content-Notice-Version", version)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			var response struct{ Data whisper.PublicPost }
+			must(json.Unmarshal(rec.Body.Bytes(), &response))
+			p := response.Data
+			if rec.Code != 200 || rec.Header().Get("Vary") != "X-Content-Notice-Version" || p.ID != post.ID ||
+				p.SchoolRelated != classified || p.NoticeCodes == nil || (len(p.NoticeCodes) > 0) != notice || (p.NoticeText != nil) != notice {
+				t.Fatal("公开协议投影不符", version, rec.Code, p)
+			}
+			if notice && (len(p.NoticeCodes) != 1 || p.NoticeCodes[0] != "UNVERIFIED_SCHOOL" || *p.NoticeText != "未经证实") {
+				t.Fatal("缺少有效人审时提示不完整", p)
+			}
+		}
+		check("2", true, false)
+		check("", false, false)
+		// 另一个帖子的同版本审批不得清除本帖的提示。
+		other := create("涉校样例 另一条")
+		_, e = worker.Consume(ctx, event(other.ID))
+		must(e)
+		otherTask := task(other.ID)
+		_, e = reviews.DecideWhisper(ctx, adminToken, uuid.NewString(), "", otherTask.ID, moderation.WhisperReviewCommand{
+			ExpectedVersion: otherTask.Version, ExpectedContentVersion: 1, Decision: "approved",
+		})
+		must(e)
+		must(admin.Exec("UPDATE public.whisper_post_versions SET review_task_id=? WHERE post_id=?", otherTask.ID, post.ID).Error)
+		check("2", true, true)
+		check("", true, true)
+		must(admin.Exec("UPDATE public.whisper_post_versions SET review_task_id=? WHERE post_id=?", row.ID, post.ID).Error)
+		// 即使标为通过，没有人工审核人也不能解除提示。
+		must(admin.Exec("UPDATE public.moderation_tasks SET reviewer_id=NULL WHERE id=?", row.ID).Error)
+		check("2", true, true)
+		must(admin.Exec("UPDATE public.moderation_tasks SET reviewer_id=? WHERE id=?", adminID, row.ID).Error)
+
+		own, e := service.GetPost(ctx, token, "", post.ID, true)
+		must(e)
+		updated, e := service.ChangePost(ctx, token, uuid.NewString(), "", post.ID, "update", whisper.PostInput{
+			ContentInput:    whisper.ContentInput{Title: "新版", Body: "涉校样例 新版", Identity: whisper.IdentityInput{Mode: "anonymous"}},
+			ExpectedVersion: own.(whisper.OwnerPost).Version,
+		})
+		must(e)
+		_, e = service.ChangePost(ctx, token, uuid.NewString(), "", post.ID, "submit", whisper.PostInput{ExpectedVersion: updated.Version})
+		must(e)
+		_, e = worker.Consume(ctx, event(post.ID))
+		must(e)
+		if _, e = service.GetPost(ctx, "", "", post.ID, false); !errors.Is(e, command.ErrNotFound) {
+			t.Fatal("旧版人工批准使新版待审稿提前公开", e)
+		}
+		newTask := task(post.ID)
+		_, e = reviews.DecideWhisper(ctx, adminToken, uuid.NewString(), "", newTask.ID, moderation.WhisperReviewCommand{
+			ExpectedVersion: newTask.Version, ExpectedContentVersion: 2, Decision: "approved",
+		})
+		must(e)
+		check("2", true, false)
+		// 历史数据若将当前版本关联到同帖上一版本的通过记录，仍需保留提示。
+		must(admin.Exec("UPDATE public.whisper_post_versions SET review_task_id=? WHERE post_id=? AND content_version=2", row.ID, post.ID).Error)
+		check("2", true, true)
+	})
 	t.Run("标题独立命中进入人工审核", func(t *testing.T) {
 		v := createWithTitle("普通命中 合成人名标题", "正常正文")
 		_, e := worker.Consume(ctx, event(v.ID))

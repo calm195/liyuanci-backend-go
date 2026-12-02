@@ -294,13 +294,10 @@ func (p *Policy) Public(requestID string, now time.Time, owner Eligibility, curr
 		return out, command.ErrNotFound
 	}
 	out.Body = current.Review.PublicBody
+	// reviewReady 只允许本版本已经人工批准的涉校心愿公开。
 	out.NoticeCodes = []string{}
 	if !owner.HideIdentityTags {
 		out.IdentityTags = copyTags(current.Review.Tags)
-	}
-	if *current.Review.SchoolRelated {
-		out.NoticeCodes = []string{"UNVERIFIED_SCHOOL"}
-		out.NoticeText = "未经证实"
 	}
 	return out, nil
 }

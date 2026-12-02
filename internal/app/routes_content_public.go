@@ -43,6 +43,13 @@ func (o *PublicContentOptions) register(router *gin.Engine, wishes *wish.Service
 	}
 	o.stories = stories
 	wishes.SetCandidateCache(o.Cache)
+	httpapi.RegisterHashtags(router, func(ctx context.Context, token, rid, tag, cursor string, limit int) (wish.HashtagPage, error) {
+		var read wish.HashtagWhisperRead
+		if o.whispers != nil {
+			read = o.whispers.ReadHashtagPost
+		}
+		return wishes.Hashtags(ctx, token, rid, tag, cursor, limit, read)
+	})
 	return o.registerHot(router)
 }
 

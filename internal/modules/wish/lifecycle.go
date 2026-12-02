@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -364,7 +365,16 @@ func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id str
 		return Transition{}, command.ErrInternal
 	}
 	db := tx.DB().WithContext(ctx)
+	topics, err := contentquery.TopicsForWrite(ctx, db, s.codec, "wish", id, a.row.CurrentContentVersion, contentquery.VersionTopics{Topics: content.Topics, TitleTopics: content.TitleTopics}, content.Title, content.Body)
+	if err != nil {
+		return Transition{}, err
+	}
+	topicsCipher, err := contentquery.SealTopics(ctx, s.codec, "wish", id, plan.Transition.Next.ContentVersion, topics)
+	if err != nil {
+		return Transition{}, err
+	}
 	if err = db.Create(&entity.WishVersion{
+		TopicsCipher:           topicsCipher,
 		WishID:                 id,
 		ContentVersion:         plan.Transition.Next.ContentVersion,
 		BodyCipher:             cipher,
@@ -446,7 +456,12 @@ func (s *Service) checkWishText(ctx context.Context, tx *command.Tx, current agg
 	if json.Unmarshal(plain, &content) != nil {
 		return false, command.ErrUnavailable
 	}
-	return s.publicText.ForReview(ctx, tx, 3, content.Title, content.Body, content.RewardText)
+	topics, err := contentquery.ReadVersionTopics(ctx, tx.DB(), s.codec, "wish", current.row.ID, current.content.ContentVersion)
+	if err != nil {
+		return false, err
+	}
+	fields := append([]string{content.Title, content.Body, content.RewardText}, topics.Topics...)
+	return s.publicText.ForReview(ctx, tx, 3, fields...)
 }
 
 // checkApprovedWishText 对重新公开复验当前稿，待复核只接纳同一版本的人工批准。

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -518,8 +520,13 @@ func TestModerationCore(t *testing.T) {
 		must(e)
 		public, e := wishes.Detail(ctx, "", "public", row.ID)
 		must(e)
-		if public.Public == nil || public.Public.NoticeText != "未经证实" || !public.Public.SchoolRelated {
-			t.Fatal("涉校公开提示缺失")
+		if public.Public == nil || public.Public.NoticeText != "" || len(public.Public.NoticeCodes) != 0 || !public.Public.SchoolRelated {
+			t.Fatal("人工批准后的公开分类和提示错误")
+		}
+		legacy, e := wishes.Detail(contentquery.WithNoticeVersion(ctx, false), "", "legacy", row.ID)
+		must(e)
+		if legacy.Public == nil || legacy.Public.SchoolRelated || len(legacy.Public.NoticeCodes) != 0 || legacy.Public.NoticeText != "" {
+			t.Fatal("旧客户端仍会显示已人审心愿的涉校提示")
 		}
 	})
 	t.Run("驳回原因建议及旧案件拒绝", func(t *testing.T) {
@@ -1048,6 +1055,47 @@ func TestModerationCore(t *testing.T) {
 		}
 	})
 
+	t.Run("同版本独立话题进入微信和词库审核再按原拼写公开", func(t *testing.T) {
+		const topic = "＃𠮷校务标记"
+		var checked bool
+		wishes.SetPublicTextCheck(func(_ context.Context, _ *gorm.DB, _ string, scene int, fields []string) error {
+			checked = scene == 3 && slices.Contains(fields, topic)
+			return nil
+		})
+		defer wishes.SetPublicTextCheck(nil)
+		draft, ev := submit("", wish.ContentInput{Category: "help", Campus: "wushan", Body: "一起读书", Topics: []string{"#读书", topic}, TitleTopics: []string{topic}})
+		_, err := worker.Consume(ctx, ev)
+		must(err)
+		detail, err := service.Case(ctx, adminToken, "topic-review", ev.AggregateID)
+		must(err)
+		if !checked || detail.Body != "一起读书" || !detail.SchoolRelated || detail.WordlistEvidence == nil || detail.WordlistEvidence.TopicVersion == nil ||
+			!slices.Equal(detail.WordlistEvidence.TopicVersion.Topics, []string{"#读书", topic}) || len(detail.WordlistEvidence.Matches) != 1 {
+			t.Fatal("独立话题未随送审或命中证据不完整")
+		}
+		hit := detail.WordlistEvidence.Matches[0]
+		if hit.Field != "topic" || hit.TopicNumber != 2 || hit.Start != 3 || hit.End != 7 {
+			t.Fatal("话题序号或 UTF-16 原文位置错误", hit)
+		}
+		_, err = service.Decide(ctx, adminToken, uuid.NewString(), "topic-approved", detail.ID, moderation.Decision{Decision: "approved", ExpectedVersion: detail.Version})
+		must(err)
+		var ok bool
+		must(root.Raw("SELECT public_topics->>1=? AND public_title_topics->>0=? AND public_body=? FROM public.wish_versions WHERE wish_id=? AND content_version=1", topic, topic, "一起读书", draft.ID).Scan(&ok).Error)
+		if !ok {
+			t.Fatal("批准后正文和话题投影错误")
+		}
+		_, err = wishes.Publish(ctx, studentToken, uuid.NewString(), "topic-publish", draft.ID, state(draft.ID).Version)
+		must(err)
+		_, err = wishes.SetSupport(ctx, studentToken, "topic-support", draft.ID, true)
+		must(err)
+		content, err := moderation.NewAdminWishContent(service, wishes)
+		must(err)
+		preview, err := content.DetailWithStats(ctx, adminToken, "topic-preview", draft.ID, 0, true)
+		must(err)
+		if preview.Original == nil || !slices.Equal(preview.Original.Topics, []string{"#读书", topic}) ||
+			preview.Stats == nil || preview.Stats.SupportCount == nil || *preview.Stats.SupportCount != 1 {
+			t.Fatal("心愿运营预览丢失已审话题")
+		}
+	})
 	for _, entry := range logs.All() {
 		if strings.Contains(entry.Message, "SYNTHETIC_PROVIDER_SECRET") || strings.Contains(entry.Message, "合成个人姓名") {
 			t.Fatal("敏感数据进入日志")

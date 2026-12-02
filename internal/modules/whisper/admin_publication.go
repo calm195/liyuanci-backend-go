@@ -11,8 +11,25 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
 
+// 运营事务共享学生端的公开资格检查，只查询已审文本及可公开的身份字段。
+type publicationReadKey struct{}
+
+func isPublicationRead(ctx context.Context) bool { return ctx.Value(publicationReadKey{}) == true }
+
+func publicationAlias(ctx context.Context, db *gorm.DB, kind, id string) error {
+	var present bool
+	if err := db.WithContext(ctx).Raw("SELECT public.admin_whisper_has_alias(?,?)", kind, id).Scan(&present).Error; err != nil {
+		return err
+	}
+	if !present {
+		return command.ErrNotFound
+	}
+	return nil
+}
+
 // ReadAdminStatistics 仅在授权后台事务内复用当前公开评论、抱抱与浏览统计口径。
 func (s *Service) ReadAdminStatistics(ctx context.Context, db *gorm.DB, now time.Time, id string) (PublicPost, error) {
+	ctx = context.WithValue(ctx, publicationReadKey{}, true)
 	catalog, err := s.resources(ctx)
 	if err != nil {
 		return PublicPost{}, err
@@ -31,6 +48,7 @@ func (s *Service) ReadAdminStatistics(ctx context.Context, db *gorm.DB, now time
 
 // ReadPublicationPost 复用公开投影，为已授权的后台事务读取不含内部身份引用的素材。
 func (s *Service) ReadPublicationPost(ctx context.Context, db *gorm.DB, now time.Time, id string) (PublicPost, error) {
+	ctx = context.WithValue(ctx, publicationReadKey{}, true)
 	catalog, err := s.resources(ctx)
 	if err != nil {
 		return PublicPost{}, err
@@ -40,6 +58,7 @@ func (s *Service) ReadPublicationPost(ctx context.Context, db *gorm.DB, now time
 
 // CountPublicationComments 使用后台详情投影的同一可见范围。
 func (s *Service) CountPublicationComments(ctx context.Context, db *gorm.DB, now time.Time, id string) (total int64, err error) {
+	ctx = context.WithValue(ctx, publicationReadKey{}, true)
 	parent, err := loadPost(ctx, db, id)
 	if err != nil {
 		return 0, err
@@ -55,6 +74,7 @@ func adminPublicationComments(ctx context.Context, db *gorm.DB, now time.Time, i
 
 // ReadPublicationComments 仅返回当前帖子版本的可公开评论，按发布时间及 ID 排序。
 func (s *Service) ReadPublicationComments(ctx context.Context, db *gorm.DB, now time.Time, id string, offset, limit int) (items []PublicComment, more bool, err error) {
+	ctx = context.WithValue(ctx, publicationReadKey{}, true)
 	catalog, err := s.resources(ctx)
 	if err != nil {
 		return nil, false, err

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -270,7 +271,16 @@ func (s *Service) refreshReview(ctx context.Context, tx *command.Tx, a aggregate
 		return e
 	}
 	registryID, taskID := uuid.NewString(), uuid.NewString()
+	topics, e := contentquery.ReadVersionTopics(ctx, tx.DB(), s.codec, "wish", a.row.ID, a.row.CurrentContentVersion)
+	if e != nil {
+		return e
+	}
+	topicsCipher, e := contentquery.SealTopics(ctx, s.codec, "wish", a.row.ID, next.ContentVersion, topics)
+	if e != nil {
+		return e
+	}
 	if e = tx.DB().WithContext(ctx).Create(&entity.WishVersion{
+		TopicsCipher:           topicsCipher,
 		WishID:                 a.row.ID,
 		ContentVersion:         next.ContentVersion,
 		BodyCipher:             cipher,

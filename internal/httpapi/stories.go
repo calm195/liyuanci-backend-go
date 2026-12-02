@@ -78,7 +78,7 @@ func RegisterStories(r *gin.Engine, s StoriesAPI) error {
 			return
 		}
 		var in wish.StoryInput
-		if !interactionJSON(c, []string{"body", "wish_expected_version"}, &in) || in.WishExpectedVersion < 1 {
+		if !storyBodyJSON(c, []string{"body", "wish_expected_version"}, &in) || in.WishExpectedVersion < 1 {
 			returnInvalid(c)
 			return
 		}
@@ -99,7 +99,7 @@ func RegisterStories(r *gin.Engine, s StoriesAPI) error {
 			return
 		}
 		var in wish.StoryUpdate
-		if !interactionJSON(c, []string{"body", "expected_version"}, &in) || in.ExpectedVersion < 1 {
+		if !storyBodyJSON(c, []string{"body", "expected_version"}, &in) || in.ExpectedVersion < 1 {
 			returnInvalid(c)
 			return
 		}

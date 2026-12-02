@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
@@ -285,6 +287,10 @@ func eligible(db *gorm.DB, row current) (bool, error) {
 }
 
 func setReview(db *gorm.DB, codec *securedata.Codec, row current, decision string, body *string, tags []byte, extra ...reviewProjection) error {
+	var topics contentquery.VersionTopics
+	if decision == "approved" && len(extra) > 0 {
+		topics = extra[0].WordlistEvidence.reviewedTopics()
+	}
 	if row.comment != nil {
 		if e := db.Model(&entity.ContentRegistry{}).Where("id=?", row.registry.ID).Update("status", decision).Error; e != nil {
 			return e
@@ -295,7 +301,7 @@ func setReview(db *gorm.DB, codec *securedata.Codec, row current, decision strin
 		if e := db.Model(&entity.ContentRegistry{}).Where("id=?", row.registry.ID).Update("status", decision).Error; e != nil {
 			return e
 		}
-		return wish.ApplyStoryReview(db.Statement.Context, db, row.wish, *row.story, row.task, decision, body, tags)
+		return wish.ApplyStoryReview(db.Statement.Context, db, row.wish, *row.story, row.task, decision, body, tags, topics)
 	}
 	if row.message != nil {
 		if decision == "approved" {
@@ -391,8 +397,10 @@ func setReview(db *gorm.DB, codec *securedata.Codec, row current, decision strin
 		title = &extra[0].Title
 		reward = &extra[0].RewardText
 	}
+	updates := map[string]any{"moderation_status": decision, "public_body": body, "identity_tags": json.RawMessage(tags), "public_title": title, "public_reward_text": reward}
+	maps.Copy(updates, contentquery.PublicTopicValues(topics))
 	if e := db.Model(&entity.WishVersion{}).Where("wish_id=? AND content_version=?", row.wish.ID, row.task.ContentVersion).
-		Updates(map[string]any{"moderation_status": decision, "public_body": body, "identity_tags": json.RawMessage(tags), "public_title": title, "public_reward_text": reward}).
+		Updates(updates).
 		Error; e != nil {
 		return e
 	}

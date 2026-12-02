@@ -10,6 +10,7 @@ import (
 
 	swd "github.com/kirklin/go-swd"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
@@ -32,6 +33,7 @@ type WordlistMatch struct {
 	Start       int    `json:"start"`
 	End         int    `json:"end"`
 	Field       string `json:"field,omitempty"`
+	TopicNumber int    `json:"topic_number,omitempty"`
 }
 
 // WordlistEvaluation 保留各来源的证据及完整流转分类，证据截断不影响审核决定。
@@ -256,13 +258,16 @@ func (m *wordlistMatchers) scan(body string) WordlistEvaluation {
 
 // WordlistEvidence 保存加密候选内的命中证据及本次扫描的版本来源。
 type WordlistEvidence struct {
-	EngineVersion   string          `json:"engine_version"`
-	BuiltinVersion  string          `json:"builtin_version,omitempty"`
-	CrisisVersion   string          `json:"crisis_version"`
-	SchoolVersion   string          `json:"school_version"`
-	OrdinaryVersion string          `json:"ordinary_version"`
-	Matches         []WordlistMatch `json:"matches"`
-	Truncated       bool            `json:"truncated,omitempty"`
+	// 仅限授权审核证据，保留原井号和顺序，供核对命中位置及批准该版本。
+	TopicVersion       *contentquery.VersionTopics `json:"topic_version,omitempty"`
+	WeChatManualReview bool                        `json:"wechat_manual_review,omitempty"`
+	EngineVersion      string                      `json:"engine_version"`
+	BuiltinVersion     string                      `json:"builtin_version,omitempty"`
+	CrisisVersion      string                      `json:"crisis_version"`
+	SchoolVersion      string                      `json:"school_version"`
+	OrdinaryVersion    string                      `json:"ordinary_version"`
+	Matches            []WordlistMatch             `json:"matches"`
+	Truncated          bool                        `json:"truncated,omitempty"`
 }
 
 func (r rules) evidence() *WordlistEvidence {
@@ -274,6 +279,10 @@ func (r rules) evidence() *WordlistEvidence {
 }
 
 func (e *WordlistEvidence) add(field string, evaluation *WordlistEvaluation) {
+	e.addField(field, 0, evaluation)
+}
+
+func (e *WordlistEvidence) addField(field string, topicNumber int, evaluation *WordlistEvaluation) {
 	if evaluation == nil {
 		return
 	}
@@ -285,8 +294,35 @@ func (e *WordlistEvidence) add(field string, evaluation *WordlistEvaluation) {
 			return
 		}
 		match.Field = field
+		match.TopicNumber = topicNumber
 		e.Matches = append(e.Matches, match)
 	}
+}
+
+// scanTopics 逐枚扫描签入该版本的话题；正文偏移和各话题的 UTF-16 偏移彼此独立。
+func (e *WordlistEvidence) scanTopics(snapshot rules, topics contentquery.VersionTopics) (school, ordinary, crisis bool, err error) {
+	if topics.Topics == nil {
+		return false, false, false, nil
+	}
+	e.TopicVersion = &topics
+	for i, topic := range topics.Topics {
+		result, err := snapshot.scan(topic)
+		if err != nil {
+			return false, false, false, err
+		}
+		e.addField("topic", i+1, &result)
+		school = school || result.routesTo("school")
+		ordinary = ordinary || result.routesTo("ordinary_violation")
+		crisis = crisis || result.routesTo("crisis")
+	}
+	return school, ordinary, crisis, nil
+}
+
+func (e *WordlistEvidence) reviewedTopics() contentquery.VersionTopics {
+	if e != nil && e.TopicVersion != nil {
+		return *e.TopicVersion
+	}
+	return contentquery.VersionTopics{}
 }
 
 // readWordlistEvidence 复用已授权案件的加密候选，不重新扫描或读取当前词库。

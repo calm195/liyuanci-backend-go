@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
@@ -74,6 +75,7 @@ type AdminPublicationText struct {
 	ReplyToCommentID *string      `json:"reply_to_comment_id,omitempty"`
 	PublishedAt      *time.Time   `json:"published_at,omitempty"`
 	Images           []wish.Image `json:"images,omitempty"`
+	Topics           []string     `json:"topics,omitempty"`
 	Body             string       `json:"body"`
 	Author           string       `json:"author"`
 	Notice           string       `json:"notice"`
@@ -166,9 +168,10 @@ func (s *AdminContent) publication(ctx context.Context, db *gorm.DB, now time.Ti
 		for i := range original.Images {
 			original.Images[i].URL = "/api/v1/admin/wish-images/" + original.Images[i].ID + "?wish_id=" + id
 		}
-		out.original = &AdminPublicationText{Body: original.Body, Notice: original.NoticeText, Images: original.Images}
+		out.original = &AdminPublicationText{Body: original.Body, Notice: original.NoticeText, Images: original.Images, Topics: original.Topics}
 		if story != nil {
-			out.story = &AdminPublicationText{Body: story.Body, Notice: story.NoticeText, Images: story.Images}
+			topics := contentquery.ParsedTopics(strings.Join(slices.Concat(story.InheritedTopics, story.Topics), " "))
+			out.story = &AdminPublicationText{Body: story.Body, Notice: story.NoticeText, Images: story.Images, Topics: topics}
 		}
 		return out, nil
 	}
@@ -177,7 +180,7 @@ func (s *AdminContent) publication(ctx context.Context, db *gorm.DB, now time.Ti
 		return out, e
 	}
 	out.title = post.Title
-	out.original = &AdminPublicationText{Body: post.Body, Author: post.Identity.Label}
+	out.original = &AdminPublicationText{Body: post.Body, Author: post.Identity.Label, Topics: post.Topics}
 	if post.NoticeText != nil {
 		out.original.Notice = *post.NoticeText
 	}

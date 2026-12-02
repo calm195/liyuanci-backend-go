@@ -58,7 +58,7 @@ func RegisterWishes(r *gin.Engine, service WishesAPI) error {
 			"campus",
 			"identity_tags",
 			"reward_method", "title", "reward_text",
-			"duration_days", "image_ids", "identity_mode",
+			"duration_days", "image_ids", "identity_mode", "topics", "title_topics",
 			"refresh_expiry",
 			"expected_version",
 		})

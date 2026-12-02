@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +13,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -116,6 +118,7 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 	var rules rules
 	var body string
 	var title string
+	var topics contentquery.VersionTopics
 	var snapshot whisper.CommentIdentitySnapshot
 	valid, input := false, false
 	prep := w.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
@@ -164,6 +167,9 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 		body, snapshot, e = whisperDecrypt(ctx, db, w.codec, r)
 		if e == nil && r.registry.Kind == "whisper_post" {
 			title, e = whisperTitle(ctx, db, w.codec, r)
+			if e == nil {
+				topics, e = contentquery.ReadVersionTopics(ctx, db, w.codec, r.registry.Kind, r.ID, r.ContentVersion)
+			}
 		}
 		input = e == nil
 		return e
@@ -223,7 +229,15 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 				result.OrdinaryHit = result.OrdinaryHit || extra.OrdinaryHit
 				result.SchoolRelated = result.SchoolRelated || extra.SchoolRelated
 			}
-			return result, e
+			if e != nil {
+				return result, e
+			}
+			school, ordinary, crisis, err := evidence.scanTopics(rules, topics)
+			evidence.WeChatManualReview = r.task.WeChatManualReview
+			result.SchoolRelated = result.SchoolRelated || school
+			result.OrdinaryHit = result.OrdinaryHit || ordinary || r.task.WeChatManualReview
+			result.CrisisHit = result.CrisisHit || crisis
+			return result, err
 		}()
 		if e == nil {
 			e = analysis.Err()
@@ -332,7 +346,7 @@ func (w *WhisperWorker) consumer(scan *entity.ModerationScan, a *WhisperAssessme
 			taskState = "approved"
 			decision = "approved"
 		}
-		if e = applyWhisperReview(ctx, db, w.codec, r, *a, state, tx.Now()); e != nil {
+		if e = applyWhisperReview(ctx, db, w.codec, r, *a, state, false, tx.Now()); e != nil {
 			return "", e
 		}
 		e = db.Model(&entity.ModerationTask{}).Where("id=?", r.task.ID).
@@ -366,7 +380,7 @@ func (w *WhisperWorker) ProcessCrisisDelivery(ctx context.Context) (bool, error)
 }
 
 // applyWhisperReview 仅消费已审核候选；胶囊只改变审核状态，不改写原文或提前解锁。
-func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Codec, r whisperSource, a WhisperAssessment, state string, now time.Time) error {
+func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Codec, r whisperSource, a WhisperAssessment, state string, humanApproved bool, now time.Time) error {
 	if e := db.Model(&entity.ContentRegistry{}).Where("id=?", r.registry.ID).
 		Update("status", map[string]string{"pending": "human_required", "approved": "approved", "rejected": "rejected"}[state]).
 		Error; e != nil {
@@ -427,7 +441,7 @@ func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Code
 	}
 	raw, _ := json.Marshal(identity)
 	codes := []string{}
-	if a.SchoolRelated {
+	if a.SchoolRelated && !humanApproved {
 		codes = append(codes, "UNVERIFIED_SCHOOL")
 	}
 	notice, _ := json.Marshal(codes)
@@ -449,6 +463,7 @@ func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Code
 				a.Title = "未命名悄悄话"
 			}
 			u["public_title"] = a.Title
+			maps.Copy(u, contentquery.PublicTopicValues(a.WordlistEvidence.reviewedTopics()))
 		}
 	}
 	var model any = &entity.WhisperPostVersion{}

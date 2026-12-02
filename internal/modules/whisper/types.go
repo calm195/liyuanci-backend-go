@@ -33,9 +33,11 @@ type CommentIdentitySnapshot struct {
 
 // ContentInput 保留原文空白，只限制码点与纯空白。
 type ContentInput struct {
-	Title    string        `json:"title,omitempty"`
-	Body     string        `json:"body"`
-	Identity IdentityInput `json:"identity"`
+	Topics      []string      `json:"topics,omitzero"`
+	TitleTopics []string      `json:"title_topics,omitzero"`
+	Title       string        `json:"title,omitempty"`
+	Body        string        `json:"body"`
+	Identity    IdentityInput `json:"identity"`
 }
 
 // PostInput 用于创建、完整替换、提交或撤回；具体路由决定有效字段。
@@ -60,6 +62,8 @@ type ReviewResult struct {
 
 // OwnerPost 与公开投影独立，屏障优先遮蔽原稿。
 type OwnerPost struct {
+	Topics         []string       `json:"topics,omitzero"`
+	TitleTopics    []string       `json:"title_topics,omitzero"`
 	Title          *string        `json:"title"`
 	ID             string         `json:"id"`
 	Version        int64          `json:"version"`
@@ -92,6 +96,8 @@ type HugState struct {
 
 // PublicPost 只返回当前已批准版本及同步安全投影。
 type PublicPost struct {
+	Topics         []string       `json:"topics,omitzero"`
+	TitleTopics    []string       `json:"title_topics,omitzero"`
 	ViewCount      int64          `json:"view_count"`
 	Favorited      bool           `json:"favorited"`
 	HeatScore      int64          `json:"-"`

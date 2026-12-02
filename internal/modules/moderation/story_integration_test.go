@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -548,9 +549,14 @@ func TestStorySharing(t *testing.T) {
 		}
 		public, e = wishes.Story(ctx, "", "school", f.w.ID)
 		must(e)
+		legacy, e := wishes.Story(contentquery.WithNoticeVersion(ctx, false), "", "legacy", f.w.ID)
+		must(e)
+		if legacy.SchoolRelated || len(legacy.NoticeCodes) != 0 || legacy.NoticeText != "" {
+			t.Fatal("旧客户端仍会显示已人审故事的涉校提示")
+		}
 		resolved, e = wishes.ResolveShare(ctx, "", "school-share", link.Ref)
 		must(e)
-		if !public.SchoolRelated || public.NoticeText != "未经证实" || len(public.NoticeCodes) != 1 || resolved.Target.ContentVersion != 2 ||
+		if !public.SchoolRelated || public.NoticeText != "" || len(public.NoticeCodes) != 0 || resolved.Target.ContentVersion != 2 ||
 			resolved.Target.NoticeText != public.NoticeText {
 			t.Fatal("公开与分享涉校提示不一致")
 		}
@@ -1079,6 +1085,40 @@ func TestStorySharing(t *testing.T) {
 		}
 	})
 
+	t.Run("还愿独立话题与故事正文同版审核", func(t *testing.T) {
+		f := matched()
+		complete(f)
+		const topic = "#学校命中"
+		var checked bool
+		wishes.SetPublicTextCheck(func(_ context.Context, _ *gorm.DB, _ string, scene int, fields []string) error {
+			checked = scene == 4 && len(fields) == 2 && fields[0] == "活动顺利" && fields[1] == topic
+			return nil
+		})
+		defer wishes.SetPublicTextCheck(nil)
+		_, err := wishes.SubmitStory(ctx, f.owner, uuid.NewString(), "topics-story", f.w.ID, wish.StoryInput{Body: "活动顺利", Topics: []string{topic}, WishExpectedVersion: wishRow(f.w.ID).Version})
+		must(err)
+		scan("story", f.w.ID)
+		invisible(f.w.ID)
+		detail, err := reviews.Case(ctx, adminToken, "topics-story-review", storyTask(f.w.ID).ID)
+		must(err)
+		if !checked || !detail.SchoolRelated || detail.Body != "活动顺利" || detail.WordlistEvidence == nil || detail.WordlistEvidence.TopicVersion == nil ||
+			len(detail.WordlistEvidence.Matches) != 1 || detail.WordlistEvidence.Matches[0].Field != "topic" {
+			t.Fatal("还愿独立话题审核数据错误")
+		}
+		approve(f.w.ID)
+		var ok bool
+		must(root.Raw("SELECT public_topics->>0=? AND public_body=? FROM public.story_versions WHERE wish_id=? AND story_version=1", topic, "活动顺利", f.w.ID).Scan(&ok).Error)
+		if !ok {
+			t.Fatal("还愿审批未按同版资格发布独立话题")
+		}
+		content, err := moderation.NewAdminWishContent(reviews, wishes)
+		must(err)
+		preview, err := content.DetailWithStats(ctx, adminToken, "topics-story-preview", f.w.ID, 0, true)
+		must(err)
+		if preview.Story == nil || len(preview.Story.Topics) != 1 || preview.Story.Topics[0] != topic {
+			t.Fatal("还愿运营预览丢失已审话题")
+		}
+	})
 	var missing int64
 	must(root.Raw(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped WHERE n.nspname IN ('public','evidence') AND c.relkind='r' AND (coalesce(obj_description(c.oid,'pg_class'),'')='' OR coalesce(col_description(c.oid,a.attnum),'')='')`).
 		Scan(&missing).

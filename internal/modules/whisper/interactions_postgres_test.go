@@ -181,7 +181,7 @@ func testWhisperInteractions(
 		if identity := readIdentity(); identity.Mode != "semi" || identity.Label != "五山" {
 			t.Fatalf("旧暖评没有回退到已审核标签：%+v", identity)
 		}
-		must(admin.Model(&entity.Account{}).Where("id=?", other).Update("nickname", "普通命中 合成人名").Error)
+		must(admin.Model(&entity.Account{}).Where("id=?", other).Update("nickname", "涉校样例 普通命中 合成人名").Error)
 		otherPost := createPost()
 		queued, err := s.SaveComment(ctx, otherToken, uuid.NewString(), "", otherPost.ID, "", whisper.CommentInput{
 			ContentInput: whisper.ContentInput{Body: "仅署名需要人工复核", Identity: whisper.IdentityInput{
@@ -197,7 +197,7 @@ func testWhisperInteractions(
 		caseID := event(queued.ID).AggregateID
 		review, err := reviews.WhisperReview(ctx, adminToken, "", caseID)
 		must(err)
-		if review.ProfileNickname != "普通命中 [已脱敏]" || review.WordlistEvidence == nil {
+		if review.ProfileNickname != "涉校样例 普通命中 [已脱敏]" || review.WordlistEvidence == nil || !review.SchoolRelated {
 			t.Fatal("人工审核未获得脱敏署名及命中记录")
 		}
 		_, err = reviews.DecideWhisper(ctx, adminToken, uuid.NewString(), "", caseID, moderation.WhisperReviewCommand{
@@ -206,8 +206,15 @@ func testWhisperInteractions(
 		must(err)
 		var approved whisper.Page[whisper.PublicComment]
 		must(json.Unmarshal(request("", "GET", "/whispers/posts/"+otherPost.ID+"/comments", "", nil, 200), &approved))
-		if len(approved.Items) != 1 || approved.Items[0].Identity.Label != review.ProfileNickname {
-			t.Fatal("公开暖评没有使用审核通过的署名")
+		if len(approved.Items) != 1 || approved.Items[0].Identity.Label != review.ProfileNickname ||
+			approved.Items[0].SchoolRelated || approved.Items[0].NoticeText != nil || len(approved.Items[0].NoticeCodes) != 0 {
+			t.Fatal("旧客户端的已审暖评署名或提示错误")
+		}
+		raw, err := s.ListComments(ctx, "", "", otherPost.ID, false, whisper.Query{})
+		must(err)
+		rows := raw.(whisper.Page[whisper.PublicComment]).Items
+		if len(rows) != 1 || !rows[0].SchoolRelated || rows[0].NoticeText != nil || len(rows[0].NoticeCodes) != 0 {
+			t.Fatal("已审暖评应保留涉校分类并去除提示", rows)
 		}
 	})
 	t.Run("未实名暖评与十个HTTP操作", func(t *testing.T) {

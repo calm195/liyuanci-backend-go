@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
@@ -82,22 +83,28 @@ func (s *Service) publicStory(ctx context.Context, db *gorm.DB, id string) (out 
 			return out, command.ErrUnavailable
 		}
 	}
+	topics, e := contentquery.ResponseTopics(ctx, v.PublicTopics, v.PublicTitleTopics)
+	if e != nil {
+		return out, e
+	}
+	inherited, e := inheritedStoryTopics(ctx, a)
+	if e != nil {
+		return out, e
+	}
 	out = PublicContent{
-		ID:             id,
-		Body:           *v.PublicBody,
-		ContentVersion: v.StoryVersion,
-		SchoolRelated:  *v.SchoolRelated,
-		NoticeCodes:    []string{},
-		Author:         s.publicAuthor(ctx, a, tags),
-		OwnerID:        a.row.OwnerID, IdentityMode: a.row.IdentityMode, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: v.PublishedAt,
+		Topics:          topics.Topics,
+		InheritedTopics: inherited,
+		ID:              id,
+		Body:            *v.PublicBody,
+		ContentVersion:  v.StoryVersion,
+		SchoolRelated:   contentquery.PublicSchoolRelated(ctx, *v.SchoolRelated, false),
+		NoticeCodes:     []string{},
+		Author:          s.publicAuthor(ctx, a, tags),
+		OwnerID:         a.row.OwnerID, IdentityMode: a.row.IdentityMode, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: v.PublishedAt,
 		Category:     a.row.Category,
 		Campus:       a.row.Campus,
 		RewardMethod: a.content.RewardMethod,
 		Title:        publicTitle(a.content), RewardText: publicReward(a.content),
-	}
-	if out.SchoolRelated {
-		out.NoticeCodes = []string{"UNVERIFIED_SCHOOL"}
-		out.NoticeText = "未经证实"
 	}
 	return out, nil
 }
@@ -285,4 +292,26 @@ func (s *Service) publicShare(ctx context.Context, db *gorm.DB, rid, ref string,
 	}
 	target, err := s.shareTarget(ctx, db, row.TargetKind, row.TargetID, rid, now)
 	return row.TargetKind, target, err
+}
+
+// inheritedStoryTopics 只从本版本已获准公开的父心愿标题取话题，不使用作者私有正文。
+func inheritedStoryTopics(ctx context.Context, a aggregate) ([]string, error) {
+	if !contentquery.TopicsEnabled(ctx) {
+		return nil, nil
+	}
+	// 显式空数组告诉新版阅读端无需根据展示标题再次猜测继承关系。
+	if !reviewReady(a.snapshot) || a.content.PublicTitle == nil {
+		return []string{}, nil
+	}
+	v, e := contentquery.DecodePublicTopics(a.content.PublicTopics, a.content.PublicTitleTopics)
+	if e != nil {
+		return nil, e
+	}
+	if v.Topics == nil {
+		return contentquery.ParsedTopics(*a.content.PublicTitle), nil
+	}
+	if v.TitleTopics == nil {
+		return []string{}, nil
+	}
+	return v.TitleTopics, nil
 }

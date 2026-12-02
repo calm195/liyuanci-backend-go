@@ -14,7 +14,7 @@ import (
 
 // createDraftRows 只使用命令根事务；延迟外键允许聚合和首个内容版本在提交时一起建立。
 // 检测器尚未执行，pending 是稳定的未检测标识，不能当成真实检测版本或通过结论。
-func createDraftRows(ctx context.Context, db *gorm.DB, now time.Time, id, registryID, owner string, plan DraftPlan, cipher json.RawMessage) error {
+func createDraftRows(ctx context.Context, db *gorm.DB, now time.Time, id, registryID, owner string, plan DraftPlan, cipher, topicsCipher json.RawMessage) error {
 	db = db.WithContext(ctx)
 	next := plan.Transition.Next
 	if err := db.Create(&entity.Wish{
@@ -26,7 +26,7 @@ func createDraftRows(ctx context.Context, db *gorm.DB, now time.Time, id, regist
 		return err
 	}
 	if err := db.Create(&entity.WishVersion{
-		WishID: id, ContentVersion: next.ContentVersion, BodyCipher: cipher,
+		TopicsCipher: topicsCipher, WishID: id, ContentVersion: next.ContentVersion, BodyCipher: cipher,
 		IdentityTags: json.RawMessage(`{}`), RewardMethod: plan.Content.RewardMethod,
 		ModerationStatus: "pending", SchoolDetectionVersion: "pending", SchoolDetectionState: "pending",
 	}).Error; err != nil {

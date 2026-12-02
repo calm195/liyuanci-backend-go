@@ -54,6 +54,14 @@ func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id,
 				return OwnerPost{}, e
 			}
 		}
+		if contentquery.TopicsEnabled(ctx) {
+			topics, e := contentquery.ReadVersionTopics(ctx, db, s.codec, "whisper_post", id, a.post.CurrentContentVersion)
+			if e != nil {
+				return OwnerPost{}, e
+			}
+			out.Topics = topics.Topics
+			out.TitleTopics = topics.TitleTopics
+		}
 		out.Title = &title
 		out.Body = &body
 		out.IdentityInput = &identity
@@ -121,18 +129,22 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 	if e != nil {
 		return out, e
 	}
-	codes := []string{}
-	var notice *string
-	if *a.version.SchoolRelated {
-		codes = append(codes, "UNVERIFIED_SCHOOL")
-		v := "未经证实"
-		notice = &v
+	codes, notice, e := publicSchoolNotice(ctx, db, *a.version.SchoolRelated, "whisper_post", id,
+		a.version.ContentRegistryID, a.version.ContentVersion, a.version.ReviewTaskID)
+	if e != nil {
+		return out, e
 	}
 	title := "未命名悄悄话"
 	if a.version.PublicTitle != nil {
 		title = *a.version.PublicTitle
 	}
+	topics, e := contentquery.ResponseTopics(ctx, a.version.PublicTopics, a.version.PublicTitleTopics)
+	if e != nil {
+		return out, e
+	}
 	out = PublicPost{
+		Topics:         topics.Topics,
+		TitleTopics:    topics.TitleTopics,
 		Title:          title,
 		ID:             id,
 		Version:        a.post.Version,
@@ -140,7 +152,7 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 		Body:           *a.version.PublicBody,
 		Identity:       identity,
 		PublishedAt:    timestamp(*a.post.PublishedAt),
-		SchoolRelated:  *a.version.SchoolRelated,
+		SchoolRelated:  contentquery.PublicSchoolRelated(ctx, *a.version.SchoolRelated, notice != nil),
 		NoticeCodes:    codes,
 		NoticeText:     notice,
 		ViewerIsAuthor: viewer.ID == a.post.OwnerID,

@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
@@ -26,15 +27,19 @@ func (s *Service) ReadPublicationChain(ctx context.Context, db *gorm.DB, now tim
 		if a.row.PublishedAt == nil || !reviewReady(a.snapshot) {
 			return original, nil, command.ErrNotFound
 		}
+		topics, e := contentquery.ResponseTopics(ctx, a.content.PublicTopics, a.content.PublicTitleTopics)
+		if e != nil {
+			return original, nil, e
+		}
+		original.Topics, original.TitleTopics = topics.Topics, topics.TitleTopics
 		original.Title = publicTitle(a.content)
 		original.Body = a.snapshot.Review.PublicBody
 		original.ID = a.row.ID
 		original.Images = a.images
 		original.Author = s.publicAuthor(ctx, a, a.snapshot.Review.Tags)
 		original.IdentityMode = a.row.IdentityMode
-		if *a.snapshot.Review.SchoolRelated {
-			original.NoticeText = "未经证实"
-		}
+		original.SchoolRelated = *a.snapshot.Review.SchoolRelated
+		original.NoticeCodes = []string{}
 		return original, &p, nil
 	}
 	original, err = s.publicContent(ctx, requestID, now, a)
@@ -54,8 +59,8 @@ func (s *Service) ReadAdminMetadata(ctx context.Context, db *gorm.DB, now time.T
 	if err := s.enrichWishMetadata(ctx, db, items, "", now); err != nil {
 		return PublicContent{}, err
 	}
-	support, err := readSupport(db, id, "")
-	if err != nil {
+	var support Support
+	if err := db.WithContext(ctx).Raw("SELECT public.admin_wish_support_count(?)", id).Scan(&support.SupportCount).Error; err != nil {
 		return PublicContent{}, err
 	}
 	items[0].Support = &support

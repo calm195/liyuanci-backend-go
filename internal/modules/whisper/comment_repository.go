@@ -20,12 +20,20 @@ type commentAggregate struct {
 
 func loadComment(ctx context.Context, db *gorm.DB, id string) (a commentAggregate, err error) {
 	db = db.WithContext(ctx)
-	if err = db.Where("id=?", id).Take(&a.comment).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	comment := db.Where("id=?", id)
+	if isPublicationRead(ctx) {
+		comment = comment.Select("id,version,content_version,author_id,post_id,root_comment_id,reply_to_comment_id,parent_content_version,lifecycle,published_at")
+	}
+	if err = comment.Take(&a.comment).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		return a, command.ErrNotFound
 	} else if err != nil {
 		return
 	}
-	if err = db.Where("comment_id=? AND content_version=?", id, a.comment.ContentVersion).Take(&a.version).Error; err != nil {
+	version := db.Where("comment_id=? AND content_version=?", id, a.comment.ContentVersion)
+	if isPublicationRead(ctx) {
+		version = version.Select("content_registry_id,content_version,identity_mode,nickname_version,review_task_id,public_body,public_identity,school_related")
+	}
+	if err = version.Take(&a.version).Error; err != nil {
 		return
 	}
 	if err = db.Where("id=?", a.comment.AuthorID).Take(&a.author).Error; err != nil {

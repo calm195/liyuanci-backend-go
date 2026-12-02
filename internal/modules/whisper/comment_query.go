@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
@@ -172,9 +173,15 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 		!slices.Contains([]string{"anonymous", "semi", "named"}, identity.Mode) {
 		return out, command.ErrNotFound
 	}
-	var alias entity.WhisperAlias
-	if e = db.WithContext(ctx).Where("post_id=? AND actor_id=?", parent.post.ID, a.comment.AuthorID).Take(&alias).Error; e != nil {
-		return out, e
+	if isPublicationRead(ctx) {
+		if e = publicationAlias(ctx, db, "comment", id); e != nil {
+			return out, e
+		}
+	} else {
+		var alias entity.WhisperAlias
+		if e = db.WithContext(ctx).Where("post_id=? AND actor_id=?", parent.post.ID, a.comment.AuthorID).Take(&alias).Error; e != nil {
+			return out, e
+		}
 	}
 	approvedNickname := identity.Label
 	identity.IsAuthor = a.comment.AuthorID == parent.post.OwnerID
@@ -208,7 +215,7 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 	}
 	if a.comment.ReplyToCommentID != nil {
 		var target entity.WhisperComment
-		if e = db.WithContext(ctx).Where("id=? AND lifecycle='active'", *a.comment.ReplyToCommentID).Take(&target).Error; e == nil {
+		if e = db.WithContext(ctx).Select("id,author_id").Where("id=? AND lifecycle='active'", *a.comment.ReplyToCommentID).Take(&target).Error; e == nil {
 			var n int64
 			if e = visibleCommentsQuery(ctx, db, parent.post.ID, parent.post.CurrentContentVersion, now).Where("c.id=?", target.ID).Count(&n).Error; e != nil {
 				return PublicComment{}, e
@@ -224,11 +231,12 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 			return PublicComment{}, e
 		}
 	}
-	if out.SchoolRelated {
-		out.NoticeCodes = []string{"UNVERIFIED_SCHOOL"}
-		v := "未经证实"
-		out.NoticeText = &v
+	out.NoticeCodes, out.NoticeText, e = publicSchoolNotice(ctx, db, out.SchoolRelated, "whisper_comment", id,
+		a.version.ContentRegistryID, a.version.ContentVersion, a.version.ReviewTaskID)
+	if e != nil {
+		return PublicComment{}, e
 	}
+	out.SchoolRelated = contentquery.PublicSchoolRelated(ctx, out.SchoolRelated, out.NoticeText != nil)
 	if viewer.ID != "" && !viewer.Restricted && !out.ViewerIsAuthor {
 		out.AllowedActions = append(out.AllowedActions, "whisperReportCreate")
 	}

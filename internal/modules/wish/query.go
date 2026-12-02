@@ -23,6 +23,8 @@ import (
 
 // Result 按当前权限选择互斥的本人或公开视图；从不回退到旧版本正文。
 type Result struct {
+	StoryTopics            []string   `json:"story_topics,omitzero"`
+	InheritedTopics        []string   `json:"inherited_topics,omitzero"`
 	IsOwner                bool       `json:"is_owner"`
 	Images                 []Image    `json:"images"`
 	FirstPublishedAt       *time.Time `json:"first_published_at"`
@@ -65,6 +67,9 @@ type PublicAuthor struct {
 
 // PublicContent 只组合当前已审投影和公开元数据，不包含作者私有身份或原始密文。
 type PublicContent struct {
+	Topics           []string   `json:"topics,omitzero"`
+	TitleTopics      []string   `json:"title_topics,omitzero"`
+	InheritedTopics  []string   `json:"inherited_topics,omitzero"`
 	OwnerID          string     `json:"-"`
 	IdentityMode     string     `json:"identity_mode"`
 	IsOwner          bool       `json:"is_owner"`
@@ -267,11 +272,17 @@ func (s *Service) publicContent(ctx context.Context, rid string, now time.Time, 
 		p.IdentityTags.Gender != nil && !slices.Contains([]string{"male", "female", "undisclosed"}, *p.IdentityTags.Gender) {
 		return out, command.ErrNotFound
 	}
+	topics, e := contentquery.ResponseTopics(ctx, a.content.PublicTopics, a.content.PublicTitleTopics)
+	if e != nil {
+		return out, e
+	}
 	return PublicContent{
+		Topics:         topics.Topics,
+		TitleTopics:    topics.TitleTopics,
 		ID:             a.row.ID,
 		Body:           p.Body,
 		ContentVersion: a.row.CurrentContentVersion,
-		SchoolRelated:  *a.snapshot.Review.SchoolRelated,
+		SchoolRelated:  contentquery.PublicSchoolRelated(ctx, *a.snapshot.Review.SchoolRelated, false),
 		NoticeCodes:    p.NoticeCodes,
 		NoticeText:     p.NoticeText,
 		Author:         s.publicAuthor(ctx, a, p.IdentityTags),
@@ -349,6 +360,13 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		}
 		if storyRestrictions == 0 && s.config.MaxStoryBytes > 0 && a.owner.Active && a.owner.Verified && !a.owner.Restricted &&
 			!a.snapshot.Restricted {
+			if contentquery.TopicsEnabled(ctx) && !out.PrivacyReviewRequired {
+				topics, e := contentquery.ReadVersionTopics(ctx, db, s.codec, "story", a.row.ID, a.row.CurrentStoryVersion)
+				if e != nil {
+					return out, e
+				}
+				out.StoryTopics = topics.Topics
+			}
 			out.AllowedActions = append(out.AllowedActions, "putWishesIdStory")
 			if v.WithdrawnAt == nil {
 				out.AllowedActions = append(out.AllowedActions, "postWishesIdStoryWithdraw")
@@ -377,8 +395,23 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		out.Images = a.images
 		out.FirstPublishedAt = a.row.FirstPublishedAt
 		out.PublishedAt = a.row.PublishedAt
+		topics := contentquery.VersionTopics{}
+		if contentquery.TopicsEnabled(ctx) {
+			topics, e = contentquery.ReadVersionTopics(ctx, db, s.codec, "wish", a.row.ID, a.row.CurrentContentVersion)
+			if e != nil {
+				return Result{}, e
+			}
+			if a.row.State == "realized" || a.row.State == "fulfilled" {
+				out.InheritedTopics, e = inheritedStoryTopics(ctx, a)
+				if e != nil {
+					return Result{}, e
+				}
+			}
+		}
 		out.OwnContent = &ContentInput{
-			ImageIDs: c.ImageIDs, IdentityMode: a.row.IdentityMode,
+			Topics:      topics.Topics,
+			TitleTopics: topics.TitleTopics,
+			ImageIDs:    c.ImageIDs, IdentityMode: a.row.IdentityMode,
 			Category:     c.Category,
 			Title:        contentTitle(c.Title),
 			RewardText:   c.RewardText,
@@ -518,11 +551,17 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView b
 				if !a.owner.Active || a.snapshot.PrivacyHeld || a.snapshot.Restricted || !reviewReady(a.snapshot) {
 					return command.ErrNotFound
 				}
+				topics, e := contentquery.ResponseTopics(ctx, a.content.PublicTopics, a.content.PublicTitleTopics)
+				if e != nil {
+					return e
+				}
 				p := PublicContent{
+					Topics:         topics.Topics,
+					TitleTopics:    topics.TitleTopics,
 					ID:             id,
 					Body:           a.snapshot.Review.PublicBody,
 					ContentVersion: a.row.CurrentContentVersion,
-					SchoolRelated:  *a.snapshot.Review.SchoolRelated,
+					SchoolRelated:  contentquery.PublicSchoolRelated(ctx, *a.snapshot.Review.SchoolRelated, false),
 					NoticeCodes:    []string{},
 					Author:         s.publicAuthor(ctx, a, IdentityTags{}),
 					OwnerID:        a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen, CommentsEpoch: a.row.CommentsEpoch,
@@ -535,10 +574,6 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView b
 				}
 				if !a.owner.HideIdentityTags {
 					p.Author.IdentityTags = copyTags(a.snapshot.Review.Tags)
-				}
-				if p.SchoolRelated {
-					p.NoticeCodes = []string{"UNVERIFIED_SCHOOL"}
-					p.NoticeText = "未经证实"
 				}
 				out = Result{
 					PeerDeleted:    a.row.PeerDeleted,

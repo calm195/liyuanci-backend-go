@@ -27,6 +27,8 @@ type IdentityTags struct {
 
 // ContentInput 保留默认字段是否省略的区别，显式零天和空报答方式不能使用默认值兜底。
 type ContentInput struct {
+	Topics       []string      `json:"topics,omitzero"`
+	TitleTopics  []string      `json:"title_topics,omitzero"`
 	ImageIDs     []string      `json:"image_ids,omitempty"`
 	IdentityMode string        `json:"identity_mode,omitempty"`
 	Title        string        `json:"title,omitempty"`

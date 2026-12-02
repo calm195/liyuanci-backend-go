@@ -291,9 +291,9 @@ func whisperText(value string, min, max int) bool {
 func decodeWhisperPost(data []byte, action string) (out whisper.PostInput, err error) {
 	keys := []string{"expected_version"}
 	if action == "create" {
-		keys = []string{"body", "identity", "title"}
+		keys = []string{"body", "identity", "title", "topics", "title_topics"}
 	} else if action == "update" {
-		keys = append(keys, "body", "identity", "title")
+		keys = append(keys, "body", "identity", "title", "topics", "title_topics")
 	}
 	fields, e := wishObject(data, keys)
 	if e != nil {
@@ -301,6 +301,19 @@ func decodeWhisperPost(data []byte, action string) (out whisper.PostInput, err e
 	}
 	if !strictWhisperUnicode(data) {
 		return out, command.ErrInvalid
+	}
+	if !validTopicFields(fields) {
+		return out, command.ErrInvalid
+	}
+	if raw := fields["topics"]; raw != nil {
+		if json.Unmarshal(raw, &out.Topics) != nil {
+			return out, command.ErrInvalid
+		}
+	}
+	if raw := fields["title_topics"]; raw != nil {
+		if json.Unmarshal(raw, &out.TitleTopics) != nil {
+			return out, command.ErrInvalid
+		}
 	}
 	if raw, ok := fields["title"]; ok {
 		if json.Unmarshal(raw, &out.Title) != nil || !whisperText(out.Title, 1, 40) {

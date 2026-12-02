@@ -343,7 +343,7 @@ func (s *Service) DecideWhisper(ctx context.Context, token, key, rid, id string,
 			if e = decryptEvidence(ctx, s.codec, "whisper_moderation_projection", id, scan.ProjectionCipher, &a); e != nil {
 				return "", e
 			}
-			if e = applyWhisperReview(ctx, db, s.codec, r, a, status, tx.Now()); e != nil {
+			if e = applyWhisperReview(ctx, db, s.codec, r, a, status, status == "approved", tx.Now()); e != nil {
 				return "", e
 			}
 		} else {

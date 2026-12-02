@@ -85,6 +85,8 @@ func NewService(db *gorm.DB, logger *zap.Logger, codec *securedata.Codec, grades
 func (s *Service) requestDigest(input ContentInput) (string, error) {
 	// JSON 会替换非法 UTF-8；摘要前拒绝，防止非法输入与合法替换字符共享成功回执。
 	values := []string{input.Category, input.Body, input.Campus, input.Title, input.RewardText}
+	values = append(values, input.Topics...)
+	values = append(values, input.TitleTopics...)
 	if input.RewardMethod != nil {
 		values = append(values, *input.RewardMethod)
 	}
@@ -166,7 +168,15 @@ func (s *Service) Create(ctx context.Context, token, key, requestID string, inpu
 		if failure != nil {
 			return "", command.ErrInternal
 		}
-		if failure = createDraftRows(ctx, tx.DB(), tx.Now(), id, registryID, tx.Actor().ID, plan, cipher); failure != nil {
+		topics, failure := contentquery.TopicsForWrite(ctx, tx.DB(), s.codec, "wish", id, 0, contentquery.VersionTopics{Topics: input.Topics, TitleTopics: input.TitleTopics}, input.Title, input.Body)
+		if failure != nil {
+			return "", failure
+		}
+		topicsCipher, failure := contentquery.SealTopics(ctx, s.codec, "wish", id, 1, topics)
+		if failure != nil {
+			return "", failure
+		}
+		if failure = createDraftRows(ctx, tx.DB(), tx.Now(), id, registryID, tx.Actor().ID, plan, cipher, topicsCipher); failure != nil {
 			return "", failure
 		}
 		if failure = bindWishImages(ctx, tx.DB(), id, 1, tx.Actor().ID, plan.Content.ImageIDs); failure != nil {

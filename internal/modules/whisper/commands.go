@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
@@ -187,6 +188,15 @@ func (s *Service) CreatePost(ctx context.Context, token, key, rid string, input 
 }
 
 func (s *Service) writeVersion(ctx context.Context, tx *command.Tx, id string, version int64, input ContentInput) error {
+	topics, e := contentquery.TopicsForWrite(ctx, tx.DB(), s.codec, "whisper_post", id, version-1, contentquery.VersionTopics{Topics: input.Topics, TitleTopics: input.TitleTopics}, input.Title, input.Body)
+	if e != nil {
+		return e
+	}
+	topicsCipher, e := contentquery.SealTopics(ctx, s.codec, "whisper_post", id, version, topics)
+	if e != nil {
+		return e
+	}
+
 	if input.Title == "" {
 		input.Title = "未命名悄悄话"
 	}
@@ -210,6 +220,7 @@ func (s *Service) writeVersion(ctx context.Context, tx *command.Tx, id string, v
 		ctx,
 		tx.DB(),
 		&entity.WhisperPostVersion{
+			TopicsCipher:      topicsCipher,
 			PostID:            id,
 			ContentVersion:    version,
 			ContentRegistryID: registryID,
@@ -294,7 +305,12 @@ func (s *Service) ChangePost(ctx context.Context, token, key, rid, id, action st
 				if e = s.decrypt(ctx, "whisper_post_body", id, version, a.version.BodyCipher, &body); e != nil {
 					return "", e
 				}
-				manualReview, e = s.publicText.ForReview(ctx, tx, 3, title, body)
+				topics, err := contentquery.ReadVersionTopics(ctx, tx.DB(), s.codec, "whisper_post", id, version)
+				if err != nil {
+					return "", err
+				}
+				fields := append([]string{title, body}, topics.Topics...)
+				manualReview, e = s.publicText.ForReview(ctx, tx, 3, fields...)
 				if e != nil {
 					return "", e
 				}

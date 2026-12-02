@@ -2,9 +2,12 @@ package moderation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
@@ -17,6 +20,42 @@ type screeningProvider struct {
 }
 
 var errScreeningProvider = errors.New("测试供应商不可用")
+
+func TestVersionTopicScreening(t *testing.T) {
+	snapshot := rules{crisisEntries: []string{"危机标记"}, schoolEntries: []string{"校务"}, ordinaryEntries: []string{"违规示例"}}
+	topics := contentquery.VersionTopics{Topics: []string{"＃𠮷校务", "#违规示例", "#危机标记"}, TitleTopics: []string{"＃𠮷校务"}}
+	evidence := snapshot.evidence()
+	school, ordinary, crisis, err := evidence.scanTopics(snapshot, topics)
+	if err != nil || !school || !ordinary || !crisis || len(evidence.Matches) != 3 {
+		t.Fatal("分类与证据未同时保留", err)
+	}
+	for i, hit := range evidence.Matches {
+		if hit.Field != "topic" || hit.TopicNumber != i+1 || hit.End <= hit.Start {
+			t.Fatal("话题定位错误", hit)
+		}
+	}
+	if evidence.Matches[0].Start != 3 || evidence.Matches[0].End != 5 {
+		t.Fatal("UTF-16 话题位置不正确")
+	}
+	for _, version := range []contentquery.VersionTopics{{}, {Topics: []string{}}, topics} {
+		archived := snapshot.evidence()
+		if _, _, _, err = archived.scanTopics(snapshot, version); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(archived)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reread WordlistEvidence
+		if err = json.Unmarshal(raw, &reread); err != nil {
+			t.Fatal(err)
+		}
+		got := reread.reviewedTopics()
+		if (got.Topics == nil) != (version.Topics == nil) || !slices.Equal(got.Topics, version.Topics) || !slices.Equal(got.TitleTopics, version.TitleTopics) {
+			t.Fatal("审核快照丢失版本话题")
+		}
+	}
+}
 
 func (p *screeningProvider) Analyze(_ context.Context, input wish.Content) (Assessment, error) {
 	p.calls++

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
@@ -194,7 +196,7 @@ func invalidateStories(ctx context.Context, tx *command.Tx, id string) error {
 }
 
 // ApplyStoryReview 写入精确故事投影并释放其已覆盖屏障，不解除父心愿屏障或恢复旧版本。
-func ApplyStoryReview(ctx context.Context, db *gorm.DB, w entity.Wish, v entity.StoryVersion, t entity.ModerationTask, decision string, body *string, tags []byte) error {
+func ApplyStoryReview(ctx context.Context, db *gorm.DB, w entity.Wish, v entity.StoryVersion, t entity.ModerationTask, decision string, body *string, tags []byte, topics contentquery.VersionTopics) error {
 	db = db.WithContext(ctx)
 	updates := map[string]any{
 		"moderation_status": decision,
@@ -203,6 +205,7 @@ func ApplyStoryReview(ctx context.Context, db *gorm.DB, w entity.Wish, v entity.
 		"published_at":      nil,
 	}
 	if decision == "approved" {
+		maps.Copy(updates, contentquery.PublicTopicValues(topics))
 		// 同版本幂等复核保留首次公开位置；新版本在批准事务内建立独立位置。
 		updates["published_at"] = gorm.Expr("COALESCE(published_at, clock_timestamp())")
 	}

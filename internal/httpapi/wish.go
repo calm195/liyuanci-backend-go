@@ -99,6 +99,10 @@ func readWishJSON(c *gin.Context, allowed []string) (data []byte, fields map[str
 		clear(data)
 		return nil, nil, err
 	}
+	if !validTopicFields(fields) {
+		clear(data)
+		return nil, nil, command.ErrInvalid
+	}
 	if tags := fields["identity_tags"]; tags != nil {
 		if _, err = wishObject(tags, []string{"campus", "grade", "gender"}); err != nil {
 			clear(data)
@@ -109,7 +113,7 @@ func readWishJSON(c *gin.Context, allowed []string) (data []byte, fields map[str
 }
 
 func decodeWishInput(c *gin.Context) (out wish.ContentInput, err error) {
-	data, fields, err := readWishJSON(c, []string{"category", "body", "campus", "identity_tags", "reward_method", "title", "reward_text", "duration_days", "image_ids", "identity_mode"})
+	data, fields, err := readWishJSON(c, []string{"category", "body", "campus", "identity_tags", "reward_method", "title", "reward_text", "duration_days", "image_ids", "identity_mode", "topics", "title_topics"})
 	if err != nil {
 		return out, err
 	}
@@ -123,4 +127,27 @@ func decodeWishInput(c *gin.Context) (out wish.ContentInput, err error) {
 		return wish.ContentInput{}, command.ErrInvalid
 	}
 	return out, nil
+}
+
+// 增量话题只能由 JSON 数组表达，显式 null 不能混作旧客户端省略字段。
+func validTopicFields(fields map[string]json.RawMessage) bool {
+	for _, key := range []string{"topics", "title_topics"} {
+		if raw, ok := fields[key]; ok && (len(raw) == 0 || raw[0] != '[') {
+			return false
+		}
+	}
+	return true
+}
+func storyBodyJSON(c *gin.Context, required []string, target any) bool {
+	b, fields, e := readWishJSON(c, append(required, "topics"))
+	if e != nil || !validTopicFields(fields) {
+		return false
+	}
+	defer clear(b)
+	for _, name := range required {
+		if fields[name] == nil {
+			return false
+		}
+	}
+	return json.Unmarshal(b, target) == nil
 }

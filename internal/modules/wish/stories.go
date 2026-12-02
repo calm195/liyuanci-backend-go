@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -24,14 +25,16 @@ import (
 
 // StoryInput 首次提交使用心愿聚合版本，提交成功即已还愿。
 type StoryInput struct {
-	Body                string `json:"body"`
-	WishExpectedVersion int64  `json:"wish_expected_version"`
+	Topics              []string `json:"topics,omitzero"`
+	Body                string   `json:"body"`
+	WishExpectedVersion int64    `json:"wish_expected_version"`
 }
 
 // StoryUpdate 的期望版本是所属心愿聚合版本，与故事内容版本分离。
 type StoryUpdate struct {
-	Body            string `json:"body"`
-	ExpectedVersion int64  `json:"expected_version"`
+	Topics          []string `json:"topics,omitzero"`
+	Body            string   `json:"body"`
+	ExpectedVersion int64    `json:"expected_version"`
 }
 
 // StoryAccepted 只确认当前稿件持久接收，公开结果通过本人心愿状态取得。
@@ -190,15 +193,15 @@ func (s *Service) Complete(ctx context.Context, token, key, rid, id string, vers
 
 // SubmitStory 将非空原稿与审核工作原子保存，同时把已实现心愿转为已还愿。
 func (s *Service) SubmitStory(ctx context.Context, token, key, rid, id string, in StoryInput) (StoryAccepted, error) {
-	return s.writeStory(ctx, token, key, rid, id, in.Body, in.WishExpectedVersion, false)
+	return s.writeStory(ctx, token, key, rid, id, in.Body, in.Topics, in.WishExpectedVersion, false)
 }
 
 // UpdateStory 保存新的待审内容版本，旧版立即停止公开；不回退心愿已还愿状态。
 func (s *Service) UpdateStory(ctx context.Context, token, key, rid, id string, in StoryUpdate) (StoryAccepted, error) {
-	return s.writeStory(ctx, token, key, rid, id, in.Body, in.ExpectedVersion, true)
+	return s.writeStory(ctx, token, key, rid, id, in.Body, in.Topics, in.ExpectedVersion, true)
 }
 
-func (s *Service) writeStory(ctx context.Context, token, key, rid, id, body string, version int64, update bool) (out StoryAccepted, err error) {
+func (s *Service) writeStory(ctx context.Context, token, key, rid, id, body string, suppliedTopics []string, version int64, update bool) (out StoryAccepted, err error) {
 	defer func() {
 		if err != nil {
 			out = StoryAccepted{}
@@ -236,6 +239,10 @@ func (s *Service) writeStory(ctx context.Context, token, key, rid, id, body stri
 		if a.row.Version == math.MaxInt64 || a.row.CurrentStoryVersion == math.MaxInt64 {
 			return "", command.ErrConflict
 		}
+		versionTopics, e := contentquery.TopicsForWrite(ctx, db, s.codec, "story", id, a.row.CurrentStoryVersion, contentquery.VersionTopics{Topics: suppliedTopics}, "", body)
+		if e != nil {
+			return "", e
+		}
 		var source *string
 		var peerEpoch *int64
 		if update {
@@ -265,7 +272,8 @@ func (s *Service) writeStory(ctx context.Context, token, key, rid, id, body stri
 		if e != nil {
 			return "", e
 		}
-		manualReview, e := s.publicText.ForReview(ctx, tx, 4, body)
+		fields := append([]string{body}, versionTopics.Topics...)
+		manualReview, e := s.publicText.ForReview(ctx, tx, 4, fields...)
 		if e != nil {
 			return "", e
 		}
@@ -332,7 +340,12 @@ func (s *Service) writeStory(ctx context.Context, token, key, rid, id, body stri
 		}).Error; e != nil {
 			return "", e
 		}
+		topicsCipher, e := contentquery.SealTopics(ctx, s.codec, "story", id, nextVersion, versionTopics)
+		if e != nil {
+			return "", e
+		}
 		if e = db.Create(&entity.StoryVersion{
+			TopicsCipher:           topicsCipher,
 			WishID:                 id,
 			StoryVersion:           nextVersion,
 			AuthorID:               a.row.OwnerID,
@@ -384,10 +397,19 @@ func (s *Service) writeStory(ctx context.Context, token, key, rid, id, body stri
 		}
 		return nil
 	}
+	topicsDigest := ""
+	if suppliedTopics != nil {
+		b, e := json.Marshal(suppliedTopics)
+		if e != nil {
+			return out, e
+		}
+		topicsDigest = s.storyDigest(string(b))
+	}
 	_, err = s.engine.Execute(ctx, d, command.Input{Token: token, IdempotencyKey: key, RequestID: rid, Request: struct {
-		Body    string
-		Version int64
-	}{s.storyDigest(body), version}, Expectations: []command.Expectation{{Name: name, Target: command.Resource{Kind: command.Wish, ID: id}, Value: version}}})
+		Body         string
+		Version      int64
+		TopicsDigest string `json:",omitempty"`
+	}{Body: s.storyDigest(body), Version: version, TopicsDigest: topicsDigest}, Expectations: []command.Expectation{{Name: name, Target: command.Resource{Kind: command.Wish, ID: id}, Value: version}}})
 	return
 }
 

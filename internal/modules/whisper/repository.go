@@ -62,7 +62,11 @@ func loadPost(ctx context.Context, db *gorm.DB, id string) (a aggregate, err err
 		}
 		return a, e
 	}
-	if e := db.Where("post_id=? AND content_version=?", id, a.post.CurrentContentVersion).Take(&a.version).Error; e != nil {
+	version := db.Where("post_id=? AND content_version=?", id, a.post.CurrentContentVersion)
+	if isPublicationRead(ctx) {
+		version = version.Select("content_version,content_registry_id,identity_mode,nickname_version,review_state,review_task_id,school_related,public_title,public_identity,public_body,public_topics,public_title_topics")
+	}
+	if e := version.Take(&a.version).Error; e != nil {
 		return a, e
 	}
 	if e := db.Where("id=?", a.post.OwnerID).Take(&a.owner).Error; e != nil {
@@ -85,6 +89,9 @@ func loadPost(ctx context.Context, db *gorm.DB, id string) (a aggregate, err err
 		if !safe {
 			a.restricted = true
 		}
+	}
+	if isPublicationRead(ctx) {
+		return a, publicationAlias(ctx, db, "post", id)
 	}
 	var alias entity.WhisperAlias
 	if e := db.Where("post_id=? AND actor_id=?", id, a.post.OwnerID).Take(&alias).Error; e != nil {
@@ -120,6 +127,9 @@ func postState(a aggregate) string {
 }
 
 func nicknameRow(ctx context.Context, db *gorm.DB, owner string, version int64) (out entity.WhisperNicknameVersion, err error) {
+	if isPublicationRead(ctx) {
+		db = db.Select("content_registry_id,review_state,public_label,revoked_at")
+	}
 	err = db.WithContext(ctx).Where("account_id=? AND nickname_version=?", owner, version).Take(&out).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = ErrNicknameNotReady
@@ -252,6 +262,9 @@ func reviewTask(ctx context.Context, db *gorm.DB, id, contentID string, version 
 }
 
 func countHugs(ctx context.Context, db *gorm.DB, id string, now time.Time, out *int64) error {
+	if isPublicationRead(ctx) {
+		return db.WithContext(ctx).Raw("SELECT public.admin_whisper_hug_count(?,?)", id, now).Scan(out).Error
+	}
 	return activeHugs(db.WithContext(ctx), now).Where("h.post_id=?", id).Count(out).Error
 }
 

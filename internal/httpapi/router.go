@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 )
 
 // Readiness 检查依赖是否具备处理请求的条件。
@@ -19,6 +22,19 @@ func New(log *zap.Logger, ready Readiness) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	_ = r.SetTrustedProxies(nil)
+	r.Use(func(c *gin.Context) {
+		const header = "X-Content-Notice-Version"
+		path := c.Request.URL.Path
+		if strings.HasPrefix(path, "/api/v1/") && !strings.HasPrefix(path, "/api/v1/admin/") {
+			c.Request = c.Request.WithContext(contentquery.WithTopicsCapability(c.Request.Context(), c.GetHeader("X-Content-Topics-Version") == "2"))
+			c.Request = c.Request.WithContext(contentquery.WithNoticeVersion(c.Request.Context(), c.GetHeader(header) == "2"))
+			if c.Request.Method == http.MethodGet {
+				c.Writer.Header().Add("Vary", header)
+				c.Writer.Header().Add("Vary", "X-Content-Topics-Version")
+			}
+		}
+		c.Next()
+	})
 	r.Use(func(c *gin.Context) {
 		start := time.Now()
 		var id [16]byte

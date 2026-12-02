@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
@@ -289,7 +290,7 @@ func (w *Worker) Consume(ctx context.Context, event durable.Event) (out durable.
 	var scan *entity.ModerationScan
 	var assessment *Assessment
 	if prep == nil && prepared.hasInput {
-		scan, assessment, prep = w.analyzeScan(ctx, source, prepared.snapshot, prepared.input)
+		scan, assessment, prep = w.analyzeScan(ctx, source, prepared.snapshot, prepared.input, prepared.topics)
 	}
 	consumer, e := w.consumer(scan, assessment, prep)
 	if e != nil {
@@ -303,6 +304,7 @@ type scanPreparation struct {
 	source   current
 	snapshot rules
 	input    wish.Content
+	topics   contentquery.VersionTopics
 	valid    bool
 	hasInput bool
 }
@@ -365,6 +367,10 @@ func (w *Worker) prepareScan(ctx context.Context, event durable.Event) (out scan
 			return e
 		}
 		out.input, e = decryptContent(db.Statement.Context, w.codec, out.source)
+		if e == nil && (out.source.registry.Kind == "wish" || out.source.registry.Kind == "story") {
+			out.topics, e = contentquery.ReadVersionTopics(db.Statement.Context, db, w.codec,
+				out.source.registry.Kind, out.source.registry.EntityID, out.source.task.ContentVersion)
+		}
 		out.hasInput = e == nil
 		return e
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -372,7 +378,7 @@ func (w *Worker) prepareScan(ctx context.Context, event durable.Event) (out scan
 }
 
 // analyzeScan 在事务外执行安全分析并加密候选投影；异常或非法结果继续失败关闭。
-func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules, input wish.Content) (*entity.ModerationScan, *Assessment, error) {
+func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules, input wish.Content, topics contentquery.VersionTopics) (*entity.ModerationScan, *Assessment, error) {
 	matcher, err := w.wordlists.compile(snapshot)
 	if err != nil {
 		return nil, nil, durable.ErrTemporary
@@ -424,6 +430,14 @@ func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules
 			a.OrdinaryHit = a.OrdinaryHit || result.OrdinaryHit
 		}
 	}
+	school, ordinary, crisis, err := evidence.scanTopics(snapshot, topics)
+	if err != nil {
+		return nil, nil, durable.ErrTemporary
+	}
+	evidence.WeChatManualReview = source.task.WeChatManualReview
+	a.SchoolRelated = a.SchoolRelated || school
+	a.OrdinaryHit = a.OrdinaryHit || ordinary || source.task.WeChatManualReview
+	a.CrisisHit = a.CrisisHit || crisis
 	// 候选不能扩大身份标签范围，非法正文或缺少检测版本也不能进入写入阶段。
 	if !candidateBody(source, a.Body) || !text(a.DetectorVersion, 80) || !subset(a.Tags, input.IdentityTags) {
 		return nil, nil, durable.ErrConfiguration
@@ -518,7 +532,7 @@ func (w *Worker) applyScan(ctx context.Context, tx *command.Tx, work durable.Wor
 		status = "approved"
 		decision = "approved"
 		tags, _ := json.Marshal(a.Tags)
-		if e = setReview(db, w.codec, row, "approved", &a.Body, tags, reviewProjection{Title: a.Title, RewardText: a.RewardText}); e != nil {
+		if e = setReview(db, w.codec, row, "approved", &a.Body, tags, reviewProjection{Title: a.Title, RewardText: a.RewardText, WordlistEvidence: a.wordlistEvidence}); e != nil {
 			return "", e
 		}
 	}
