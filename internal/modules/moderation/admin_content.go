@@ -168,10 +168,16 @@ func (s *AdminContent) publication(ctx context.Context, db *gorm.DB, now time.Ti
 		for i := range original.Images {
 			original.Images[i].URL = "/api/v1/admin/wish-images/" + original.Images[i].ID + "?wish_id=" + id
 		}
-		out.original = &AdminPublicationText{Body: original.Body, Notice: original.NoticeText, Images: original.Images, Topics: original.Topics}
+		out.original = &AdminPublicationText{
+			Body: original.Body, Author: original.Author.Nickname, Notice: original.NoticeText,
+			Images: original.Images, Topics: original.Topics,
+		}
 		if story != nil {
 			topics := contentquery.ParsedTopics(strings.Join(slices.Concat(story.InheritedTopics, story.Topics), " "))
-			out.story = &AdminPublicationText{Body: story.Body, Notice: story.NoticeText, Images: story.Images, Topics: topics}
+			out.story = &AdminPublicationText{
+				Body: story.Body, Author: story.Author.Nickname, Notice: story.NoticeText,
+				Images: story.Images, Topics: topics,
+			}
 		}
 		return out, nil
 	}

@@ -256,16 +256,28 @@ func TestPrivacyDeletion(t *testing.T) {
 			t.Fatalf("扫描未应用: %+v", out)
 		}
 	}
-	published := func(token string) wish.CreatedDraft {
+	published := func(token string, withHistory bool) wish.CreatedDraft {
 		t.Helper()
+		custom := "custom"
+		input := wish.ContentInput{
+			Category: "help", Campus: "wushan", Body: "自己的心愿",
+			Title: "合成个人姓名的初稿", RewardMethod: &custom, RewardText: "送合成个人姓名一本书",
+		}
 		w, e := wishes.Create(
 			ctx,
 			token,
 			uuid.NewString(),
 			"create",
-			wish.ContentInput{Category: "help", Campus: "wushan", Body: "自己的心愿合成个人姓名"},
+			input,
 		)
 		must(e)
+		if withHistory {
+			input.Title = "与合成个人姓名一起读书"
+			w, e = wishes.Update(ctx, token, uuid.NewString(), "edit", w.ID, wish.UpdateInput{
+				ContentInput: input, ExpectedVersion: w.Version,
+			})
+			must(e)
+		}
 		w, e = wishes.Submit(ctx, token, uuid.NewString(), "submit", w.ID, w.Version, w.ContentVersion)
 		must(e)
 		scan("wish", w.ID)
@@ -313,7 +325,7 @@ func TestPrivacyDeletion(t *testing.T) {
 		_, ownerToken := student()
 		author, authorToken := student()
 		peer, peerToken := student()
-		w := published(ownerToken)
+		w := published(ownerToken, false)
 		in := wish.CommentInput{Body: "根评论", ExpectedPostVersion: w.Version, ExpectedCommentsEpoch: 1}
 		first, e := wishes.SaveComment(ctx, authorToken, uuid.NewString(), "", w.ID, "", in)
 		must(e)
@@ -543,7 +555,7 @@ func TestPrivacyDeletion(t *testing.T) {
 			t.Run(deleted+"_"+state, func(t *testing.T) {
 				owner, ot := student()
 				helper, ht := student()
-				w := published(ot)
+				w := published(ot, true)
 				app, e := wishes.Apply(
 					ctx,
 					ht,
@@ -665,6 +677,27 @@ func TestPrivacyDeletion(t *testing.T) {
 					return
 				}
 				newWish := wr(w.ID)
+				var versions []entity.WishVersion
+				must(root.Where("wish_id=?", w.ID).Order("content_version").Find(&versions).Error)
+				if len(versions) != 3 || versions[2].ContentVersion != newWish.CurrentContentVersion {
+					t.Fatal("未保留原有两版及待重新提交的新版本")
+				}
+				for _, version := range versions {
+					var envelope securedata.Envelope
+					must(json.Unmarshal(version.BodyCipher, &envelope))
+					raw, err := codec.Decrypt(ctx, securedata.Binding{
+						Purpose: "wish_content", ObjectID: w.ID, Version: uint64(version.ContentVersion),
+					}, envelope)
+					must(err)
+					var content wish.Content
+					err = json.Unmarshal(raw, &content)
+					clear(raw)
+					must(err)
+					if strings.Contains(content.Title, "合成个人姓名") || strings.Contains(content.RewardText, "合成个人姓名") ||
+						content.Title == "" || content.RewardMethod != "custom" || content.RewardText == "" || content.Body != "自己的心愿" {
+						t.Errorf("保留版本 %d 的标题、自定义报答或正文未正确脱敏", version.ContentVersion)
+					}
+				}
 				if count(root, "public.privacy_holds", "target_id=? AND status='active'", w.ID) == 0 {
 					t.Fatal("删除关系解除屏障")
 				}
@@ -777,7 +810,7 @@ func TestPrivacyDeletion(t *testing.T) {
 		owner, ot := student()
 		helper, ht := student()
 		oldHelper, oldToken := student()
-		w := published(ot)
+		w := published(ot, false)
 		app, e := wishes.Apply(
 			ctx,
 			ht,

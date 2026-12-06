@@ -15,7 +15,7 @@ import yaml_settings as yamlio
 ROOT = Path(__file__).resolve().parents[1]
 # 固定包与必需用例，运行后逐项核验实际结果；不接受外部数据库地址。
 SUITES = {
-    'hashtags': ('./internal/app', ('TestPostgresHashtags', 'TestPostgresStructuredTopicIndex')),
+    'hashtags': ('./internal/app', ('TestPostgresHashtags', 'TestPostgresStructuredTopicIndex', 'TestPostgresPublicationMaterials')),
     'adminauth': ('./internal/modules/adminauth', ('TestPostgresAdmin', 'TestPostgresDashboard')),
     'runtime': (
         './internal/app',

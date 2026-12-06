@@ -33,7 +33,7 @@ func (s *Service) prepareWishCommentRedactions(ctx context.Context, in Intent) (
 		if e != nil {
 			return nil, e
 		}
-		body, e = s.redact(ctx, "wish_comment", body)
+		body, e = s.redact(ctx, "wish_comment", body, 20000)
 		if e != nil {
 			return nil, e
 		}

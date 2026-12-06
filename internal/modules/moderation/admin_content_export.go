@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
 
@@ -95,10 +96,17 @@ func writePublicationText(out *strings.Builder, item AdminPublicationText) {
 	if item.Notice != "" {
 		out.WriteString(markdownLine(item.Notice) + "\n\n")
 	}
-	for _, line := range strings.Split(item.Body, "\n") {
+	body := item.Body
+	if len(item.Topics) > 0 {
+		body = contentquery.TopicDisplay(body, item.Topics)
+	}
+	for _, line := range strings.Split(body, "\n") {
 		out.WriteString("> " + markdownLine(line) + "\n")
 	}
 	out.WriteString("\n")
+	if len(item.Topics) > 0 {
+		out.WriteString(markdownLine(strings.Join(item.Topics, " ")) + "\n\n")
+	}
 }
 
 var publicationEscapes = strings.NewReplacer(

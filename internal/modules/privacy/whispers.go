@@ -215,7 +215,7 @@ func (s *Service) prepareWhisperRedactions(ctx context.Context, in Intent) (out 
 		if err = s.decrypt(ctx, "whisper_comment_body", c.ID, c.ContentVersion, v.BodyCipher, &body); err != nil {
 			return
 		}
-		body, err = s.redact(ctx, "whisper_comment", body)
+		body, err = s.redact(ctx, "whisper_comment", body, 500)
 		if err != nil {
 			return
 		}

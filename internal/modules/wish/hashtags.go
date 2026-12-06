@@ -101,9 +101,12 @@ func (s *Service) Hashtags(ctx context.Context, token, rid, rawTag, position str
 		const batchSize = 64
 		var last pageCursor
 		for {
-			// 故事沿用父心愿标题；正文版本相同也不能接受已经换版的旧标题索引。
-			q := db.Where("tag_key=?", key).Where(`(kind <> 'story' OR EXISTS (
-				SELECT 1 FROM public.wishes parent WHERE parent.id=target_id AND parent.current_content_version=title_version))`)
+			// 心愿自然到期不会触发索引更新；在分页前按本次读取的时间剔除，故事只复核父标题版本。
+			q := db.Where("tag_key=?", key).
+				Where(`(kind <> 'wish' OR EXISTS (
+					SELECT 1 FROM public.wishes w WHERE w.id=target_id AND w.expires_at>?))`, now).
+				Where(`(kind <> 'story' OR EXISTS (
+					SELECT 1 FROM public.wishes parent WHERE parent.id=target_id AND parent.current_content_version=title_version))`)
 			if after.ID != "" {
 				q = q.Where("(published_at,kind,target_id)<(?,?,?::uuid)", after.PublishedAt, hashtagKind(after.Score), after.ID)
 			}

@@ -53,7 +53,7 @@ func (s *Service) encrypt(ctx context.Context, purpose, id string, version int64
 	return json.Marshal(env)
 }
 
-func (s *Service) redact(ctx context.Context, kind, body string) (out string, err error) {
+func (s *Service) redact(ctx context.Context, kind, body string, max int) (out string, err error) {
 	defer func() {
 		if recover() != nil {
 			out = ""
@@ -64,14 +64,34 @@ func (s *Service) redact(ctx context.Context, kind, body string) (out string, er
 		return "", command.ErrUnavailable
 	}
 	out, err = s.cfg.Redactor.Redact(ctx, kind, body)
-	max := 20000
-	if kind == "wish" || kind == "whisper_comment" {
-		max = 500
-	}
 	if err != nil || !utf8.ValidString(out) || strings.TrimSpace(out) == "" || utf8.RuneCountInString(out) > max {
 		return "", command.ErrUnavailable
 	}
 	return
+}
+
+func (s *Service) redactWish(ctx context.Context, content *wish.Content) error {
+	// 标题和自定义报答与正文一起存入每一版密文；旧版可无标题，普通报答没有自由文本。
+	for _, field := range []struct {
+		value    *string
+		limit    int
+		optional bool
+	}{
+		{&content.Body, 500, false},
+		{&content.Title, 40, true},
+		{&content.RewardText, 100, true},
+	} {
+		if field.optional && *field.value == "" {
+			continue
+		}
+		text, err := s.redact(ctx, "wish", *field.value, field.limit)
+		if err != nil {
+			return err
+		}
+		*field.value = text
+	}
+	content.IdentityTags = wish.IdentityTags{}
+	return nil
 }
 
 func (s *Service) prepareRedactions(ctx context.Context, in Intent) (out []redaction, err error) {
@@ -97,11 +117,9 @@ func (s *Service) prepareRedactions(ctx context.Context, in Intent) (out []redac
 		if err = s.decrypt(ctx, "wish_content", w.ID, w.CurrentContentVersion, v.BodyCipher, &r.content); err != nil {
 			return
 		}
-		r.content.Body, err = s.redact(ctx, "wish", r.content.Body)
-		if err != nil {
+		if err = s.redactWish(ctx, &r.content); err != nil {
 			return
 		}
-		r.content.IdentityTags = wish.IdentityTags{}
 		if w.CurrentStoryVersion > 0 {
 			var v entity.StoryVersion
 			var body string
@@ -111,7 +129,7 @@ func (s *Service) prepareRedactions(ctx context.Context, in Intent) (out []redac
 			if err = s.decrypt(ctx, "story_content", w.ID, w.CurrentStoryVersion, v.BodyCipher, &body); err != nil {
 				return
 			}
-			body, err = s.redact(ctx, "story", body)
+			body, err = s.redact(ctx, "story", body, 20000)
 			if err != nil {
 				return
 			}
