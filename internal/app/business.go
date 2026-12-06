@@ -237,7 +237,7 @@ func (b *BusinessAPI) Ready(ctx context.Context) error {
 	if e := businessSchema(ctx, b.runtime.database); e != nil {
 		return e
 	}
-	if e := learningSchema(ctx, b.runtime.database); e != nil {
+	if e := apiContentSchema(ctx, b.runtime.database); e != nil {
 		return e
 	}
 	if e := lookupReady(ctx, b.identityDB, b.keys); e != nil {

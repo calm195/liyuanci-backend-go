@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,23 +33,29 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 在本测试独占的空库中按逆序回退到课程评论交付前，保持连续账本。
-	downs, err := filepath.Glob("../migration/sql/*.down.sql")
-	must(err)
-	must(db.Transaction(func(tx *gorm.DB) error {
-		for i := len(downs) - 1; i >= 0 && filepath.Base(downs[i]) >= "0041_"; i-- {
-			down, err := os.ReadFile(downs[i])
-			if err != nil {
-				return err
+	// 使用测试库中已应用的版本 SQL 回退，结构与账本始终处于同一版本。
+	rollbackFrom := func(version int) {
+		t.Helper()
+		downs, err := filepath.Glob("../migration/sql/*.down.sql")
+		must(err)
+		first := fmt.Sprintf("%04d_", version)
+		must(db.Transaction(func(tx *gorm.DB) error {
+			for i := len(downs) - 1; i >= 0 && filepath.Base(downs[i]) >= first; i-- {
+				down, err := os.ReadFile(downs[i])
+				if err != nil {
+					return err
+				}
+				if err := tx.Exec(string(down)).Error; err != nil {
+					return err
+				}
 			}
-			if err := tx.Exec(string(down)).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Exec(`DELETE FROM public.schema_migrations WHERE version>=41`).Error
-	}))
+			return tx.Exec("DELETE FROM public.schema_migrations WHERE version>=?", version).Error
+		}))
+	}
+	rollbackFrom(41)
 	cfg, path := developmentCommandDocument(t)
 	cfg.Database = databaseSettings(shared)
+	cfg.Redis.Address = redisAddress
 	for _, directory := range []string{cfg.Business.Runtime.ObjectDirectory, filepath.Dir(cfg.Business.Runtime.JournalFile)} {
 		must(os.MkdirAll(directory, 0700))
 	}
@@ -78,6 +85,21 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 			t.Fatalf("就绪探测 got=%d want=%d", reply.Code, want)
 		}
 	}
+	ready(http.StatusOK)
+	rollbackFrom(47)
+	ready(http.StatusServiceUnavailable)
+	must(migration.RunApplication(ctx, db, log, "up"))
+	rollbackFrom(46)
+	ready(http.StatusServiceUnavailable)
+	if _, _, err := OpenDevelopment(ctx, "integration", settings, client, log, additionalReady); !errors.Is(err, command.ErrUnavailable) {
+		t.Fatalf("缺少公开素材函数时应拒绝启动开发 API：%v", err)
+	}
+	if err := RunServer(ctx, ServerOptions{ConfigFile: path, Check: true}); err == nil {
+		t.Fatal("开发 API 依赖诊断接受了旧结构")
+	}
+	must(RunPrivacyWorker(ctx, "integration", settings, "account", log, true, false))
+	must(migration.RunApplication(ctx, db, log, "up"))
+	must(RunServer(ctx, ServerOptions{ConfigFile: path, Check: true}))
 	ready(http.StatusOK)
 	must(db.Exec(`ALTER FUNCTION public.learning_style_summary(uuid) RENAME TO learning_style_summary_missing`).Error)
 	ready(http.StatusServiceUnavailable)

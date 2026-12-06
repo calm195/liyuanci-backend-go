@@ -173,7 +173,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 		return nil, closeAll, e
 	}
 	closes = append(closes, closePool)
-	if e = learningSchema(ctx, database); e != nil {
+	if e = apiContentSchema(ctx, database); e != nil {
 		return nil, closeAll, e
 	}
 	keys := &local.IdentityKeys{WrapKey: cfg.WrapKey, LookupKey: cfg.LookupKey, Logger: logger}
@@ -223,7 +223,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 				return command.ErrUnavailable
 			}
 		}
-		if err := learningSchema(ctx, database); err != nil {
+		if err := apiContentSchema(ctx, database); err != nil {
 			return err
 		}
 		// 本地模式只声明已装配测试依赖可用，不能据此认定正式供应商已验收。

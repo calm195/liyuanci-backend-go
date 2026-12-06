@@ -193,6 +193,8 @@ HTTP普通请求默认1MiB上限；头像文件最多2MiB、资料文件最多20
 
 如由 Nginx 代理，在 `/api/v1/me/student-card-assets` 上传路径保留原有代理及安全设置，并确保 `client_max_body_size` 至少 5m，以容纳 4MiB 图片及 multipart 开销。`client_body_timeout`、`proxy_send_timeout` 和 `proxy_read_timeout` 可分别保留或设为至少 60s，避免代理提前截断。审核由后台执行，上传接口在暂存入队后返回，无需把扫描任务预算设成上传等待时间。
 
+资料管理的 `PUT /api/v1/admin/resource-submission-qr` 直接上传图片字节，应用允许最大 2 MiB。核对该路径实际继承的 Nginx `client_max_body_size` 至少为 `2m`，并通过正式反向代理验证一张超过 1 MiB 的图片。接口返回的版本地址只读取当前公开图片，代理应遵守响应的 `Cache-Control: no-store`。
+
 开发API与完整业务API共享两域历史删除门禁，扫描包含已确认意图。恢复快照带回账号或证据目标时，先运行 `worker -kind account -recover` 和 `worker -kind evidence -recover`，重删并检查通过后才启动API；只恢复一个域不能放行另一个域。普通初始化不代替恢复，不清空账本。
 
 加密文件账本的完整JSON快照上限为32MiB（包含编码末尾换行），读取和发布使用同一边界。临时快照编码后超限则拒绝原子替换，记录 `capacity_exceeded=true` 的失败完成日志，原账本和历史意图保留；本次新增删除意图未受理，业务事务回滚，不能提示注销成功。已受理意图的确认、读取与恢复仍可继续。容量边界已用本地精确32MiB、超限一字节、确认及重启读取回归验证，这不代表目标机吞吐或灾备验收。需要更多容量时先设计保留全部历史意图、原密钥、跨进程锁和fsync语义的显式分段迁移；当前不自动分段、截断或清理历史，也不将已有损坏/超限账本当作空账本。

@@ -141,6 +141,23 @@ func (r *runtimeResources) check(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+// apiContentSchema 仅对提供公开素材与投稿二维码的 API 检查其数据库依赖。
+func apiContentSchema(ctx context.Context, db *gorm.DB) error {
+	if err := learningSchema(ctx, db); err != nil {
+		return err
+	}
+	var ready bool
+	err := db.WithContext(ctx).Raw(`SELECT
+		to_regprocedure('public.admin_wish_support_count(uuid)') IS NOT NULL
+		AND to_regprocedure('public.admin_whisper_hug_count(uuid,timestamptz)') IS NOT NULL
+		AND to_regprocedure('public.admin_whisper_has_alias(text,uuid)') IS NOT NULL
+		AND to_regclass('public.resource_submission_qr') IS NOT NULL`).Scan(&ready).Error
+	if err != nil || !ready {
+		return command.ErrUnavailable
+	}
+	return nil
+}
+
 // learningSchema 让资料查询与账号清理在目录、归属字段或统计函数缺失时拒绝就绪。
 func learningSchema(ctx context.Context, db *gorm.DB) error {
 	var ready bool

@@ -35,11 +35,15 @@ func validCommentText(text string, required bool) bool {
 }
 
 func (s *Service) commentCommand(db *gorm.DB, a actor, key, scope string, in any, apply func() (string, error)) (string, error) {
+	return s.resourceCommand(db, a, key, scope, s.commentDigest(in), apply)
+}
+
+// resourceCommand 在授权事务中复用已提交的命令引用，或一次完成写入和回执。
+func (s *Service) resourceCommand(db *gorm.DB, a actor, key, scope string, digest []byte, apply func() (string, error)) (string, error) {
 	kind := "student"
 	if a.Admin {
 		kind = "admin"
 	}
-	digest := s.commentDigest(in)
 	prior, err := commentReplay(db, a, kind, key, scope, digest)
 	if err != nil || prior != "" {
 		return prior, err

@@ -27,6 +27,7 @@ func RegisterResources(r *gin.Engine, student, admin ResourcesAPI) error {
 		return command.ErrInvalid
 	}
 	registerResourceFiles(r, admin)
+	registerSubmissionQR(r, student, admin)
 	registerLearning(r, student, admin)
 	// 学生与后台共享固定操作协议，但始终选择各自注入的领域服务重新授权。
 	routes := []struct {
@@ -270,6 +271,7 @@ func resourceError(c *gin.Context, e error) {
 		code   string
 	}{
 		{command.ErrInvalid, 400, "VALIDATION_FAILED"},
+		{resourceplaza.ErrSubmissionQRTooLarge, 413, "PAYLOAD_TOO_LARGE"},
 		{command.ErrUnauthenticated, 401, "UNAUTHENTICATED"},
 		{command.ErrForbidden, 403, "FORBIDDEN"},
 		{command.ErrVerificationRequired, 403, "VERIFICATION_REQUIRED"},

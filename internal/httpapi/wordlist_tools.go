@@ -20,6 +20,10 @@ import (
 const builtinWordlistDraftRoute = "/wordlists/builtin/versions"
 
 func requestBodyLimit(c *gin.Context) int64 {
+	if c.Request.Method == http.MethodPut && c.FullPath() == "/api/v1/admin/resource-submission-qr" {
+		// 额外的一字节用于区分恰好达到上限和无 Content-Length 的超限上传。
+		return resourceplaza.SubmissionQRMaxBytes + 1
+	}
 	if c.Request.Method == http.MethodPost {
 		switch c.FullPath() {
 		case "/api/v1/admin/resource-files":

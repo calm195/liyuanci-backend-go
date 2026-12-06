@@ -256,6 +256,23 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 		return r.StatusCode
 	}
 	wait("生产完整API", func() bool { return health("/readyz") == 200 }, server)
+	// 逐项移走预览函数，验证运行中实例和新发布进程都能发现不完整的结构。
+	for _, function := range []struct{ name, arguments string }{
+		{"admin_wish_support_count", "(uuid)"},
+		{"admin_whisper_hug_count", "(uuid,timestamptz)"},
+		{"admin_whisper_has_alias", "(text,uuid)"},
+	} {
+		must(root.Exec("ALTER FUNCTION public." + function.name + function.arguments + " RENAME TO unavailable_preview").Error)
+		if health("/readyz") != http.StatusServiceUnavailable {
+			t.Fatalf("缺少 %s 时完整 API 仍然就绪", function.name)
+		}
+		oneShot(serverBin, false, "-config", appPath, "-check")
+		must(root.Exec("ALTER FUNCTION public.unavailable_preview" + function.arguments + " RENAME TO " + function.name).Error)
+	}
+	oneShot(serverBin, true, "-config", appPath, "-check")
+	if health("/readyz") != http.StatusOK {
+		t.Fatal("公开素材函数恢复后完整 API 未就绪")
+	}
 	request := func(method, path, token string, body any, status int, out any) {
 		t.Helper()
 		raw, _ := json.Marshal(body)

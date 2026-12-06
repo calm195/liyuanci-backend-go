@@ -151,6 +151,7 @@ func businessModels() []any {
 		&entity.LearningOfferingComment{},
 		&entity.LearningStyleIntent{},
 		&entity.ResourceCategory{},
+		&entity.ResourceSubmissionQR{},
 		&entity.ResourceMaterial{},
 		&entity.ResourceFile{},
 		&entity.ResourceFeedback{},

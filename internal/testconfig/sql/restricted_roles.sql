@@ -781,3 +781,8 @@ ALTER FUNCTION public.admin_wish_support_count(uuid) OWNER TO liyuanci_migrator;
 ALTER FUNCTION public.admin_whisper_hug_count(uuid,timestamptz) OWNER TO liyuanci_migrator;
 ALTER FUNCTION public.admin_whisper_has_alias(text,uuid) OWNER TO liyuanci_migrator;
 GRANT EXECUTE ON FUNCTION public.admin_wish_support_count(uuid),public.admin_whisper_hug_count(uuid,timestamptz),public.admin_whisper_has_alias(text,uuid) TO liyuanci_admin_api;
+
+-- 游客读取公开的投稿二维码，资料运营岗位可以原子替换当前图片。
+ALTER TABLE public.resource_submission_qr OWNER TO liyuanci_migrator;
+GRANT SELECT ON public.resource_submission_qr TO liyuanci_api;
+GRANT SELECT, INSERT, UPDATE ON public.resource_submission_qr TO liyuanci_admin_api;

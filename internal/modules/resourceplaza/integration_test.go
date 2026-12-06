@@ -268,6 +268,9 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 		exerciseCourseCredits(t, credits, call, root, at, applicant, reader)
 		return
 	}
+	t.Run("资料投稿二维码", func(t *testing.T) {
+		exerciseSubmissionQR(t, server, root, admin, at, st, ct, ut)
+	})
 	_ = call("GET", "/resources", nt, "", nil, 403)
 	_ = call("GET", "/admin/resources", ut, "", nil, 403)
 	_ = call("GET", "/resources", at, "", nil, 403)

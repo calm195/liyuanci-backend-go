@@ -118,10 +118,16 @@ make integration INTEGRATION_SUITE=whisper_text
 
 ### 课程举报原因与跨广场标签
 
-使用本次构建的迁移程序和对应环境的 YAML。先执行 `bin/migrate -config configs/development.yaml up`。该步骤连续升级到 0046，包含独立话题版本、故事话题继承和运营端公开预览，在结构事务完成后分批回填现有公开内容。中断时可以重跑 `up`，或单独运行 `bin/migrate -config configs/development.yaml hashtags`。回填期间，新发布和撤回仍按当前公开版本维护关系。
+使用本次构建的迁移程序和对应环境的 YAML。先执行 `bin/migrate -config configs/development.yaml up`。该步骤连续升级到 0047，包含独立话题版本、故事话题继承、运营端公开预览和资料投稿二维码，在结构事务完成后分批回填现有公开内容。中断时可以重跑 `up`，或单独运行 `bin/migrate -config configs/development.yaml hashtags`。回填期间，新发布和撤回仍按当前公开版本维护关系。
 
 将读取举报字典的 API 和 worker 更新到能识别场景的版本后，执行 `bin/migrate -config configs/development.yaml init-course-report-types`，四项初始原因会一次发布。重复执行保留人工改名和停用记录。同码异场景或同名异码会中止整批；按日志给出的保留码核对运营配置后重试。
 
 新版小程序传入课程举报作用域即执行专用校验。确认旧包可升级后，可执行 `bin/migrate -config configs/development.yaml require-course-report-types` 结束兼容期；需要恢复旧包通用原因的提交时，执行 `bin/migrate -config configs/development.yaml allow-legacy-course-reports`。保留能识别场景的服务版本，避免向通用举报入口公布课程专用项。[接口契约](../docs/contracts/campus-improvements.v1.md)
 
 从早于 `0018_display_dictionaries` 的版本升级时，同样先在目标库显式执行连续迁移，再发布依赖新字典结构的客户端。
+
+### 资料投稿二维码
+
+迁移完成后，首次上传前投稿入口返回版本 0 与空图片地址。运营审核员或超级管理员可在管理端的资料页面上传 PNG 或 JPEG。原图与规范化后的 PNG 均限 2 MiB，解码上限为 400 万像素。上传成功后，小程序重新读取 `GET /api/v1/resource-submission-qr` 即可获取当前版本的图片地址。替换后，旧地址返回 404。
+
+发布包含用户头像和心愿配图的正式小程序时，在目标环境运行 `make check-config CONFIG=configs/production.yaml`，再核对私有配置中的 `business.wechatmedia.origin`、`token`、`encodingaeskey` 与微信公众平台安全模式推送设置。离线检查允许整体关闭图片检测；启用图片功能后，还需用正式 AppID 验收实际取图、审核回调及原请求键读取结果。
