@@ -230,14 +230,6 @@ func (s *Service) refreshReview(ctx context.Context, tx *command.Tx, a aggregate
 	if a.row.CurrentContentVersion == math.MaxInt64 {
 		return command.ErrConflict
 	}
-	var manualReview bool
-	if s.publicText != nil {
-		var err error
-		manualReview, err = s.checkWishText(ctx, tx, a)
-		if err != nil {
-			return err
-		}
-	}
 	var envelope securedata.Envelope
 	if json.Unmarshal(a.content.BodyCipher, &envelope) != nil {
 		return command.ErrUnavailable
@@ -251,6 +243,17 @@ func (s *Service) refreshReview(ctx context.Context, tx *command.Tx, a aggregate
 		return command.ErrUnavailable
 	}
 	defer clear(plain)
+	var manualReview bool
+	if s.publicText != nil {
+		var content Content
+		if json.Unmarshal(plain, &content) != nil {
+			return command.ErrUnavailable
+		}
+		manualReview, e = s.checkWishText(ctx, tx, a, content)
+		if e != nil {
+			return e
+		}
+	}
 	next.ContentVersion++
 	next.State = PendingReview
 	next.RefreshOnPublish = true

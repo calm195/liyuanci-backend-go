@@ -18,7 +18,6 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/contentreview"
-	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
 // Result 按当前权限选择互斥的本人或公开视图；从不回退到旧版本正文。
@@ -57,6 +56,7 @@ type Result struct {
 
 // PublicAuthor 仅含公开账号标识、昵称和当前允许的已审标签。
 type PublicAuthor struct {
+	GradeLabel       string       `json:"grade_label,omitempty"`
 	DisplayID        string       `json:"display_id"`
 	AvatarURL        string       `json:"avatar_url"`
 	ProfileAvailable bool         `json:"profile_available"`
@@ -374,22 +374,9 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		}
 	}
 	if !out.PrivacyReviewRequired {
-		var envelope securedata.Envelope
-		if json.Unmarshal(a.content.BodyCipher, &envelope) != nil {
-			return Result{}, command.ErrUnavailable
-		}
-		plain, e := s.codec.Decrypt(
-			ctx,
-			securedata.Binding{Purpose: "wish_content", ObjectID: a.row.ID, Version: uint64(a.content.ContentVersion)},
-			envelope,
-		)
+		c, e := s.readWishContent(ctx, a)
 		if e != nil {
-			return Result{}, command.ErrUnavailable
-		}
-		defer clear(plain)
-		var c Content
-		if json.Unmarshal(plain, &c) != nil {
-			return Result{}, command.ErrUnavailable
+			return Result{}, e
 		}
 		out.IsOwner = true
 		out.Images = a.images

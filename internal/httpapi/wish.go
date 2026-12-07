@@ -113,7 +113,10 @@ func readWishJSON(c *gin.Context, allowed []string) (data []byte, fields map[str
 }
 
 func decodeWishInput(c *gin.Context) (out wish.ContentInput, err error) {
-	data, fields, err := readWishJSON(c, []string{"category", "body", "campus", "identity_tags", "reward_method", "title", "reward_text", "duration_days", "image_ids", "identity_mode", "topics", "title_topics"})
+	data, fields, err := readWishJSON(c, []string{
+		"category", "body", "campus", "identity_tags", "identity_tags_from_profile", "identity_dictionary_version",
+		"reward_method", "title", "reward_text", "duration_days", "image_ids", "identity_mode", "topics", "title_topics",
+	})
 	if err != nil {
 		return out, err
 	}

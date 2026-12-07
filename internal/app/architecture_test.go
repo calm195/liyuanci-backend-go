@@ -153,7 +153,7 @@ var allowedInternalImports = map[string][]string{
 		"modules/safety",
 		"platform/securedata",
 	},
-	"modules/wish":        {"contentquery", "entity", "execution/command", "execution/durable", "modules/contentreview", "platform/securedata", "platform/imageinput"},
+	"modules/wish":        {"contentquery", "entity", "execution/command", "execution/durable", "modules/contentreview", "modules/education", "platform/securedata", "platform/imageinput"},
 	"platform":            {"config", "execution/command"},
 	"platform/imageinput": {},
 	"platform/securedata": {},

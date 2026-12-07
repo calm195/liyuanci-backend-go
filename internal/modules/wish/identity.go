@@ -5,12 +5,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/education"
 )
 
 type identityCapabilityKey struct{}
@@ -31,6 +34,28 @@ func (s *Service) displayID(purpose, scope, id string) string {
 	return hex.EncodeToString(mac.Sum(nil))[:16]
 }
 
+// profileIdentityTags 只取本人资料中的公开标签，沿用个人资料的当前年级规则。
+func profileIdentityTags(account entity.Account, now time.Time) (tags IdentityTags) {
+	if json.Unmarshal(account.IdentityTags, &tags) != nil {
+		return IdentityTags{}
+	}
+	if tags.Campus != nil && (!campus(*tags.Campus) || *tags.Campus == "any") {
+		tags.Campus = nil
+	}
+	if tags.Gender != nil && *tags.Gender != "male" && *tags.Gender != "female" {
+		tags.Gender = nil
+	}
+	legacy := ""
+	if tags.Grade != nil {
+		legacy = strings.TrimSpace(*tags.Grade)
+	}
+	tags.Grade = nil
+	if grade := education.GradeCode(account.EnrollmentYear, account.EducationLevel, account.GradeOverride, legacy, now); grade != "" {
+		tags.Grade = &grade
+	}
+	return tags
+}
+
 func (s *Service) publicAuthor(ctx context.Context, a aggregate, tags IdentityTags) PublicAuthor {
 	if a.owner.HideIdentityTags {
 		tags = IdentityTags{}
@@ -46,7 +71,11 @@ func (s *Service) publicAuthor(ctx context.Context, a aggregate, tags IdentityTa
 			avatar, _ = s.avatarReader.AvatarURL(ctx, "avatars/"+*a.account.AvatarID+".png")
 		}
 	}
-	return PublicAuthor{ID: a.row.OwnerID, Nickname: a.account.Nickname, DisplayID: "LY" + s.displayID("account.display", "", a.row.OwnerID), AvatarURL: avatar, IdentityTags: tags, ProfileAvailable: true}
+	gradeLabel := ""
+	if tags.Grade != nil && education.ValidGradeCode(*tags.Grade) {
+		gradeLabel = education.Label(*tags.Grade)
+	}
+	return PublicAuthor{ID: a.row.OwnerID, Nickname: a.account.Nickname, DisplayID: "LY" + s.displayID("account.display", "", a.row.OwnerID), AvatarURL: avatar, IdentityTags: tags, GradeLabel: gradeLabel, ProfileAvailable: true}
 }
 
 // ReadAuthorProjection 为评论领域输出受该心愿上下文约束的作者，半匿名场景不暴露账号关联。

@@ -16,6 +16,7 @@ import (
 	gormlog "gorm.io/gorm/logger"
 
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
+	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
@@ -153,6 +154,13 @@ func (s *Service) Create(ctx context.Context, token, key, requestID string, inpu
 		}, input)
 		if failure != nil {
 			return "", failure
+		}
+		if input.IdentityTagsFromProfile {
+			var account entity.Account
+			if e := tx.DB().WithContext(ctx).Select("identity_tags", "enrollment_year", "education_level", "grade_override").Where("id=?", guard.ID).Take(&account).Error; e != nil {
+				return "", e
+			}
+			plan.Content.IdentityTags = profileIdentityTags(account, tx.Now())
 		}
 		// 未审标签与正文一起加密；公开列保持空值，不能把用户输入写成已审公开投影。
 		plain, failure := json.Marshal(plan.Content)

@@ -27,7 +27,7 @@ SUITES = {
     'dictionary': ('./internal/modules/dictionary', ('TestPostgresDictionaries',)),
     'randomprofile': ('./internal/modules/randomprofile', ('TestPostgresRandomProfiles',)),
     'moduleguide': ('./internal/modules/moduleguide', ('TestPostgresGuide',)),
-    'wish_lifecycle': ('./internal/modules/wish', ('TestPostgresLifecycle', 'TestPostgresWishImages', 'TestPostgresStructuredTopicDraft')),
+    'wish_lifecycle': ('./internal/modules/wish', ('TestPostgresLifecycle', 'TestPostgresWishImages', 'TestPostgresStructuredTopicDraft', 'TestPostgresVersionedWishIdentity', 'TestPostgresNamedWishProfileTags')),
     'wish_images_cleanup': ('./internal/modules/privacy', ('TestPostgresWishImageCleanup',)),
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),

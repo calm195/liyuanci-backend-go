@@ -267,6 +267,10 @@ func adminError(c *gin.Context, err error) {
 		status, code = 409, "WARNING_WAIT_REQUIRED"
 	case errors.Is(err, command.ErrAssetNotReady):
 		status, code = 409, "ASSET_NOT_READY"
+	case errors.Is(err, command.ErrDictionaryChanged):
+		status, code = 409, "DICTIONARY_CHANGED"
+	case errors.Is(err, command.ErrModeUnavailable):
+		status, code = 409, "MODE_UNAVAILABLE"
 	case errors.Is(err, command.ErrNotFound):
 		status, code = 404, "NOT_FOUND"
 	case errors.Is(err, command.ErrVersionConflict):

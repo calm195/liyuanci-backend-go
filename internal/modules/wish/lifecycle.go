@@ -168,10 +168,19 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 				return "", e
 			}
 			var manualReview bool
-			if s.publicText != nil && transition.EnqueueReview {
-				manualReview, e = s.checkWishText(ctx, tx, a)
-				if e != nil {
+			if transition.EnqueueReview && (s.publicText != nil || a.row.IdentityMode == "semi") {
+				content, failure := s.readWishContent(ctx, a)
+				if failure != nil {
+					return "", failure
+				}
+				if e = s.policy.validateVersionedIdentity(ctx, content); e != nil {
 					return "", e
+				}
+				if s.publicText != nil {
+					manualReview, e = s.checkWishText(ctx, tx, a, content)
+					if e != nil {
+						return "", e
+					}
 				}
 			}
 			if change.Action == Publish {
@@ -320,7 +329,7 @@ func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id str
 	if content.IdentityMode == "" {
 		content.IdentityMode = a.row.IdentityMode
 	}
-	if a.row.PublishedAt != nil && content.IdentityMode != a.row.IdentityMode {
+	if (a.row.FirstPublishedAt != nil || a.row.PublishedAt != nil) && content.IdentityMode != a.row.IdentityMode {
 		return Transition{}, command.ErrConflict
 	}
 	if content.ImageIDs == nil {
@@ -345,6 +354,9 @@ func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id str
 	)
 	if err != nil {
 		return Transition{}, err
+	}
+	if content.IdentityTagsFromProfile {
+		plan.Content.IdentityTags = profileIdentityTags(a.account, tx.Now())
 	}
 	if err = invalidate(ctx, tx, id, plan.Transition.InvalidateApplications, "wish_content_changed"); err != nil {
 		return Transition{}, err
@@ -437,11 +449,12 @@ func invalidateApplications(ctx context.Context, tx *command.Tx, id, reason stri
 	return obsoleteWork(ctx, tx, "application", applicationIDs)
 }
 
-// checkWishText 读取当前版本的私有原稿，避免按历史审核结果放行改稿。
-func (s *Service) checkWishText(ctx context.Context, tx *command.Tx, current aggregate) (bool, error) {
+// readWishContent 仅解密与当前心愿及内容版本匹配的私有原稿。
+func (s *Service) readWishContent(ctx context.Context, current aggregate) (Content, error) {
+	var content Content
 	var envelope securedata.Envelope
 	if json.Unmarshal(current.content.BodyCipher, &envelope) != nil {
-		return false, command.ErrUnavailable
+		return content, command.ErrUnavailable
 	}
 	plain, err := s.codec.Decrypt(ctx, securedata.Binding{
 		Purpose:  "wish_content",
@@ -449,13 +462,16 @@ func (s *Service) checkWishText(ctx context.Context, tx *command.Tx, current agg
 		Version:  uint64(current.content.ContentVersion),
 	}, envelope)
 	if err != nil {
-		return false, command.ErrUnavailable
+		return content, command.ErrUnavailable
 	}
 	defer clear(plain)
-	var content Content
 	if json.Unmarshal(plain, &content) != nil {
-		return false, command.ErrUnavailable
+		return Content{}, command.ErrUnavailable
 	}
+	return content, nil
+}
+
+func (s *Service) checkWishText(ctx context.Context, tx *command.Tx, current aggregate, content Content) (bool, error) {
 	topics, err := contentquery.ReadVersionTopics(ctx, tx.DB(), s.codec, "wish", current.row.ID, current.content.ContentVersion)
 	if err != nil {
 		return false, err
@@ -469,7 +485,11 @@ func (s *Service) checkApprovedWishText(ctx context.Context, tx *command.Tx, cur
 	if s.publicText == nil {
 		return nil
 	}
-	manualReview, err := s.checkWishText(ctx, tx, current)
+	content, err := s.readWishContent(ctx, current)
+	if err != nil {
+		return err
+	}
+	manualReview, err := s.checkWishText(ctx, tx, current, content)
 	if err != nil {
 		return err
 	}

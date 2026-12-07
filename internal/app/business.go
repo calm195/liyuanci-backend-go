@@ -355,3 +355,27 @@ func (g businessGrades) Allows(ctx context.Context, value string) (bool, error) 
 	}
 	return false, nil
 }
+
+// ValidateVersion 使用与悄悄话相同的受控年级资源，先复核版本再检查所选编码。
+func (g businessGrades) ValidateVersion(ctx context.Context, version int64, grade string) error {
+	r, err := loadResources(ctx, g.cfg)
+	if err != nil {
+		return command.ErrUnavailable
+	}
+	dictionary := r.Catalog.Grades
+	if dictionary.Version == nil || len(dictionary.Items) == 0 {
+		return command.ErrModeUnavailable
+	}
+	if *dictionary.Version != version {
+		return command.ErrDictionaryChanged
+	}
+	if grade == "" {
+		return nil
+	}
+	for _, item := range dictionary.Items {
+		if item.Code == grade {
+			return nil
+		}
+	}
+	return command.ErrInvalid
+}

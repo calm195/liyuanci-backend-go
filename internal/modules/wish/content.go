@@ -18,6 +18,10 @@ type Grades interface {
 	Allows(context.Context, string) (bool, error)
 }
 
+type versionedGrades interface {
+	ValidateVersion(ctx context.Context, version int64, grade string) error
+}
+
 // IdentityTags 的空指针表示未填写；主动选择保密仍保留 undisclosed。
 type IdentityTags struct {
 	Campus *string `json:"campus,omitempty"`
@@ -27,32 +31,35 @@ type IdentityTags struct {
 
 // ContentInput 保留默认字段是否省略的区别，显式零天和空报答方式不能使用默认值兜底。
 type ContentInput struct {
-	Topics       []string      `json:"topics,omitzero"`
-	TitleTopics  []string      `json:"title_topics,omitzero"`
-	ImageIDs     []string      `json:"image_ids,omitempty"`
-	IdentityMode string        `json:"identity_mode,omitempty"`
-	Title        string        `json:"title,omitempty"`
-	RewardText   string        `json:"reward_text,omitempty"`
-	Category     string        `json:"category"`
-	Body         string        `json:"body"`
-	Campus       string        `json:"campus"`
-	IdentityTags *IdentityTags `json:"identity_tags,omitempty"`
-	RewardMethod *string       `json:"reward_method,omitempty"`
-	DurationDays *int          `json:"duration_days,omitempty"`
+	Topics                    []string      `json:"topics,omitzero"`
+	TitleTopics               []string      `json:"title_topics,omitzero"`
+	ImageIDs                  []string      `json:"image_ids,omitempty"`
+	IdentityMode              string        `json:"identity_mode,omitempty"`
+	Title                     string        `json:"title,omitempty"`
+	RewardText                string        `json:"reward_text,omitempty"`
+	Category                  string        `json:"category"`
+	Body                      string        `json:"body"`
+	Campus                    string        `json:"campus"`
+	IdentityTags              *IdentityTags `json:"identity_tags,omitempty"`
+	IdentityTagsFromProfile   bool          `json:"identity_tags_from_profile,omitempty"`
+	IdentityDictionaryVersion *int64        `json:"identity_dictionary_version,omitempty"`
+	RewardMethod              *string       `json:"reward_method,omitempty"`
+	DurationDays              *int          `json:"duration_days,omitempty"`
 }
 
 // Content 是已通过字段规则且补齐默认值的私有内容；不得直接当作公开投影。
 type Content struct {
-	ImageIDs     []string
-	IdentityMode string
-	Title        string
-	RewardText   string
-	Category     string
-	Body         string
-	Campus       string
-	IdentityTags IdentityTags
-	RewardMethod string
-	DurationDays int
+	ImageIDs                  []string
+	IdentityMode              string
+	Title                     string
+	RewardText                string
+	Category                  string
+	Body                      string
+	Campus                    string
+	IdentityTags              IdentityTags
+	IdentityDictionaryVersion *int64 `json:"IdentityDictionaryVersion,omitempty"`
+	RewardMethod              string
+	DurationDays              int
 }
 
 // Policy 不拥有字典资源；年级未填写时不依赖外部字典，填写但字典缺失则失败关闭。
@@ -96,6 +103,9 @@ func (p *Policy) ValidateContent(ctx context.Context, requestID string, input Co
 		input.IdentityMode = "named"
 	}
 	if input.IdentityMode != "named" && input.IdentityMode != "semi" || len(input.ImageIDs) > 3 {
+		return out, command.ErrInvalid
+	}
+	if input.IdentityTagsFromProfile && (input.IdentityMode != "named" || input.IdentityTags != nil || input.IdentityDictionaryVersion != nil) {
 		return out, command.ErrInvalid
 	}
 	seen := map[string]bool{}
@@ -148,21 +158,53 @@ func (p *Policy) ValidateContent(ctx context.Context, requestID string, input Co
 			if !utf8.ValidString(*tags.Grade) || strings.TrimSpace(*tags.Grade) == "" {
 				return out, command.ErrInvalid
 			}
-			if p.grades == nil {
-				return out, command.ErrUnavailable
-			}
-			allowed, failure := p.grades.Allows(ctx, *tags.Grade)
-			if failure != nil || ctx.Err() != nil {
-				return out, command.ErrUnavailable
-			}
-			if !allowed {
-				return out, command.ErrInvalid
+			if input.IdentityDictionaryVersion == nil {
+				if p.grades == nil {
+					return out, command.ErrUnavailable
+				}
+				allowed, failure := p.grades.Allows(ctx, *tags.Grade)
+				if failure != nil || ctx.Err() != nil {
+					return out, command.ErrUnavailable
+				}
+				if !allowed {
+					return out, command.ErrInvalid
+				}
 			}
 		}
 		// 独立拷贝指针字段，调用方修改输入不能改变已校验内容。
 		out.IdentityTags = copyTags(*tags)
 	}
+	if input.IdentityDictionaryVersion != nil {
+		version := *input.IdentityDictionaryVersion
+		out.IdentityDictionaryVersion = &version
+		if err := p.validateVersionedIdentity(ctx, out); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
+}
+
+// validateVersionedIdentity 对采用受控标签的半匿名稿复核字典，旧稿沿用原输入规则。
+func (p *Policy) validateVersionedIdentity(ctx context.Context, content Content) error {
+	version := content.IdentityDictionaryVersion
+	if version == nil {
+		return nil
+	}
+	tags := content.IdentityTags
+	if content.IdentityMode != "semi" || *version < 1 ||
+		tags.Campus == nil && tags.Gender == nil && tags.Grade == nil ||
+		tags.Campus != nil && *tags.Campus == "any" {
+		return command.ErrInvalid
+	}
+	grades, ok := p.grades.(versionedGrades)
+	if !ok {
+		return command.ErrModeUnavailable
+	}
+	grade := ""
+	if tags.Grade != nil {
+		grade = *tags.Grade
+	}
+	return grades.ValidateVersion(ctx, *version, grade)
 }
 
 func campus(value string) bool {

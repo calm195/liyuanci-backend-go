@@ -3,6 +3,7 @@ package wish
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -29,6 +30,134 @@ type lifecycleFixture struct {
 	root         *gorm.DB
 	service      *Service
 	owner, token string
+}
+
+type lifecycleGrades struct{ version int64 }
+
+// TestPostgresNamedWishProfileTags 验证署名标签来源、已审核投影和全局隐藏优先级。
+func TestPostgresNamedWishProfileTags(t *testing.T) {
+	ctx := context.Background()
+	f := lifecycleSetup(t)
+	s := f.service
+	f.exec(`UPDATE public.accounts SET identity_tags='{"campus":"wushan","gender":"female"}',
+		enrollment_year=2023,education_level='doctor',grade_override='doctoral_2' WHERE id=?`, f.owner)
+	in := draftInput()
+	in.IdentityTagsFromProfile = true
+	in.IdentityTags = &IdentityTags{Campus: pointer("university_town")}
+	if _, err := s.Create(ctx, f.token, uuid.NewString(), "contradictory-tags", in); !errors.Is(err, command.ErrInvalid) {
+		t.Fatal("个人资料与手动标签不能混用", err)
+	}
+	in.IdentityTags = nil
+	created, err := s.Create(ctx, f.token, uuid.NewString(), "named", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readTags := func(id string) IdentityTags {
+		t.Helper()
+		own, failure := s.Detail(ctx, f.token, "own", id)
+		if failure != nil || own.OwnContent == nil || own.OwnContent.IdentityTags == nil {
+			t.Fatal("缺少本人草稿标签", failure)
+		}
+		return *own.OwnContent.IdentityTags
+	}
+	if tags := readTags(created.ID); tags.Campus == nil || *tags.Campus != "wushan" ||
+		tags.Gender == nil || *tags.Gender != "female" || tags.Grade == nil || *tags.Grade != "doctoral_2" {
+		t.Fatal("署名草稿标签应来自个人资料", tags)
+	}
+	f.exec(`UPDATE public.accounts SET identity_tags='{"campus":"international","gender":"undisclosed"}' WHERE id=?`, f.owner)
+	updated, err := s.Update(ctx, f.token, uuid.NewString(), "refresh-profile", created.ID, UpdateInput{ContentInput: in, ExpectedVersion: created.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := readTags(updated.ID)
+	if tags.Campus == nil || *tags.Campus != "international" || tags.Gender != nil || tags.Grade == nil || *tags.Grade != "doctoral_2" {
+		t.Fatal("修改稿应重新快照，保密性别不公开", tags)
+	}
+	if _, err = s.SubmitForPublication(ctx, f.token, uuid.NewString(), "submit-profile", updated.ID, updated.Version, updated.ContentVersion); err != nil {
+		t.Fatal(err)
+	}
+	f.approve(updated.ID, false)
+	approved, err := json.Marshal(tags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE public.wish_versions SET identity_tags=?::jsonb WHERE wish_id=? AND content_version=?", string(approved), updated.ID, updated.ContentVersion)
+	if err = f.root.Transaction(func(db *gorm.DB) error {
+		_, failure := ApplyApprovedPublication(ctx, db, updated.ID, updated.ContentVersion)
+		return failure
+	}); err != nil {
+		t.Fatal(err)
+	}
+	public, err := s.Detail(ctx, "", "public", updated.ID)
+	if err != nil || public.Public == nil || public.Public.Author.GradeLabel != "博二" || !public.Public.Author.ProfileAvailable {
+		t.Fatal("署名应公开已审标签及主页", public, err)
+	}
+	f.exec("UPDATE public.accounts SET hide_identity_tags=true WHERE id=?", f.owner)
+	public, err = s.Detail(ctx, "", "hidden", updated.ID)
+	if err != nil || public.Public == nil || public.Public.Author.IdentityTags != (IdentityTags{}) || public.Public.Author.GradeLabel != "" {
+		t.Fatal("全局隐藏后不得投影身份标签", public, err)
+	}
+	current, err := resolveCreated(ctx, f.root, updated.ID, f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Withdraw(ctx, f.token, uuid.NewString(), "withdraw-profile-fixture", updated.ID, current.Version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *lifecycleGrades) Allows(_ context.Context, grade string) (bool, error) {
+	return grade == "first", nil
+}
+
+func (g *lifecycleGrades) ValidateVersion(_ context.Context, version int64, grade string) error {
+	if version != g.version {
+		return command.ErrDictionaryChanged
+	}
+	if grade != "" && grade != "first" {
+		return command.ErrInvalid
+	}
+	return nil
+}
+
+// TestPostgresVersionedWishIdentity 验证受控标签写入、提审复核和旧稿兼容。
+func TestPostgresVersionedWishIdentity(t *testing.T) {
+	ctx := context.Background()
+	f := lifecycleSetup(t)
+	s := f.service
+	grades := &lifecycleGrades{version: 1}
+	s.policy.grades = grades
+	in := draftInput()
+	in.IdentityMode = "semi"
+	in.IdentityDictionaryVersion = pointer(int64(1))
+	if _, err := s.Create(ctx, f.token, uuid.NewString(), "no-tags", in); !errors.Is(err, command.ErrInvalid) {
+		t.Fatal("半匿名必须有标签", err)
+	}
+	in.IdentityTags = &IdentityTags{Campus: pointer("any")}
+	if _, err := s.Create(ctx, f.token, uuid.NewString(), "any-campus", in); !errors.Is(err, command.ErrInvalid) {
+		t.Fatal("身份标签不得选择不限校区", err)
+	}
+	in.IdentityTags = &IdentityTags{Campus: pointer("wushan")}
+	created, err := s.Create(ctx, f.token, uuid.NewString(), "semi-draft", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grades.version++
+	if _, err = s.SubmitForPublication(ctx, f.token, uuid.NewString(), "outdated", created.ID, created.Version, created.ContentVersion); !errors.Is(err, command.ErrDictionaryChanged) {
+		t.Fatal("提审接受了已过期的字典版本", err)
+	}
+	in.IdentityDictionaryVersion = pointer(grades.version)
+	updated, err := s.Update(ctx, f.token, uuid.NewString(), "refresh", created.ID, UpdateInput{ContentInput: in, ExpectedVersion: created.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SubmitForPublication(ctx, f.token, uuid.NewString(), "submit-refreshed", updated.ID, updated.Version, updated.ContentVersion); err != nil {
+		t.Fatal(err)
+	}
+	in.IdentityDictionaryVersion, in.IdentityTags = nil, nil
+	if _, err = s.Create(ctx, f.token, uuid.NewString(), "legacy-semi", in); err != nil {
+		t.Fatal("旧客户端的输入契约发生变化", err)
+	}
 }
 
 func lifecycleSetup(t *testing.T) *lifecycleFixture {
@@ -196,10 +325,14 @@ func TestPostgresLifecycle(t *testing.T) {
 	if e != nil || submitted.State != PendingReview || submitted.Version != 3 {
 		t.Fatal(submitted, e)
 	}
+	var submittedVersion entity.WishVersion
+	if e = f.root.Where("wish_id=? AND content_version=?", out.ID, submitted.ContentVersion).Take(&submittedVersion).Error; e != nil || submittedVersion.ReviewTaskID == nil {
+		t.Fatal("送审版本缺少审核任务", e)
+	}
+	workOfSubmission := f.root.Where("kind='wish_review' AND target_id=?", *submittedVersion.ReviewTaskID).Session(&gorm.Session{})
 	var n int64
-	f.root.Model(&entity.WorkItem{}).Where("kind='wish_review'").Count(&n)
-	if n != 1 {
-		t.Fatal("送审未原子追加工作", n)
+	if e = workOfSubmission.Model(&entity.WorkItem{}).Count(&n).Error; e != nil || n != 1 {
+		t.Fatal("送审未原子追加工作", n, e)
 	}
 	if replay, e := s.Submit(ctx, f.token, "submit", "replay", out.ID, 2, 2); e != nil || replay != submitted {
 		t.Fatal(replay, e)
@@ -224,7 +357,7 @@ func TestPostgresLifecycle(t *testing.T) {
 		t.Fatal("编辑失败未回滚", unchanged, e)
 	}
 	var pending entity.WorkItem
-	if e := f.root.Where("kind='wish_review'").Take(&pending).Error; e != nil || pending.Status != "pending" {
+	if e := workOfSubmission.Take(&pending).Error; e != nil || pending.Status != "pending" {
 		t.Fatal("工作取消未回滚", pending, e)
 	}
 	// 编辑待审内容会取消旧工作，旧task不能成为新版本的审批依据。
@@ -240,7 +373,7 @@ func TestPostgresLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	var work entity.WorkItem
-	if e = f.root.Where("kind='wish_review'").Take(&work).Error; e != nil || work.Status != "cancelled" {
+	if e = workOfSubmission.Take(&work).Error; e != nil || work.Status != "cancelled" {
 		t.Fatal(work, e)
 	}
 	if e = s.Delete(ctx, f.token, "delete", "delete", out.ID, edited.Version); e != nil {
