@@ -44,6 +44,7 @@ SUITES = {
     'whisper_review': ('./internal/modules/whisper', ('TestPostgresWhisperModeration',)),
     'studentauth': ('./internal/modules/studentauth', ('TestPostgresStudent',)),
     'whisper_text': ('./internal/modules/whisper', ('TestPostgresWhisperText',)),
+    'preview_shutdown': ('./internal/app', ('TestPostgresPreviewShutdown',)),
     'wechat_media': ('./internal/app', ('TestRedisWeChatMediaCheck',)),
     'redis_rate': ('./internal/adapters/redis/whisperrate', ('TestRedisWhisperAdmission',)),
     'command': (
@@ -193,7 +194,9 @@ def run_suite(name, config, env):
     print('原生专项通过：' + name + '，必需用例 ' + str(len(tests)) + ' 项。', flush=True)
 
 
-def run(suite='all'):
+def run(suite='all', preview_nginx=None):
+    if suite == 'preview_shutdown' and not preview_nginx:
+        raise ValueError('停机演练需要 --preview-nginx')
     postgres = {name: executable(name) for name in ('initdb', 'pg_ctl', 'psql')}
     redis = executable('redis-server')
     env = yamlio.process_environment()
@@ -315,9 +318,11 @@ def run(suite='all'):
                 # 树洞升级场景自行创建随机子库，只借用本轮临时父库连接。
                 values['whisper_schema_test_dsn'] = dsn
             config = root / 'tests.yaml'
+            if suite == 'preview_shutdown':
+                values['preview_nginx_binary'] = str(preview_nginx)
             yamlio.write(config, values)
             # 同一临时集群内顺序执行，避免历史权限夹具并发修改集群级角色。
-            for name in SUITES if suite == 'all' else (suite,):
+            for name in (name for name in SUITES if name != 'preview_shutdown') if suite == 'all' else (suite,):
                 print('运行原生集成：' + name, flush=True)
                 run_suite(name, config, env)
         finally:
@@ -337,9 +342,10 @@ def run(suite='all'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=('all', *SUITES), default='all', help='默认执行全部专项；实例和数据均为本轮临时创建')
+    parser.add_argument('--preview-nginx', type=Path, help='停机演练使用的本机 Nginx 二进制')
     args = parser.parse_args()
     try:
-        run(args.suite)
+        run(args.suite, args.preview_nginx.resolve(strict=True) if args.preview_nginx else None)
     except (OSError, ValueError, subprocess.SubprocessError):
         print('原生集成未完成，请核对依赖和测试输出；未操作已有数据库。', file=sys.stderr)
         sys.exit(1)

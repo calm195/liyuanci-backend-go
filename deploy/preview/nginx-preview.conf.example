@@ -1,0 +1,39 @@
+# Place in the http context. Replace the example TLS paths and hostname.
+limit_req_zone $server_name zone=liyuanci_preview_api:1m rate=10r/s;
+limit_conn_zone $server_name zone=liyuanci_preview_uploads:1m;
+
+server {
+    listen 443 ssl;
+    server_name preview.kurous.cn;
+    ssl_certificate /etc/liyuanci-preview/tls/fullchain.pem;
+    ssl_certificate_key /etc/liyuanci-preview/tls/privkey.pem;
+    root /opt/liyuanci-preview/admin;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/v1/ {
+        limit_req zone=liyuanci_preview_api burst=20 nodelay;
+        limit_req_status 429;
+        client_max_body_size 9m;
+        include /etc/liyuanci-preview/nginx-proxy.inc;
+    }
+
+    location = /api/v1/wechat/media/callback { return 404; }
+
+    location = /api/v1/admin/resource-files {
+        client_max_body_size 21m;
+        include /etc/liyuanci-preview/nginx-upload.inc;
+    }
+
+    location = /api/v1/admin/resource-submission-qr {
+        client_max_body_size 2m;
+        include /etc/liyuanci-preview/nginx-upload.inc;
+    }
+
+    location ~ ^/api/v1/(me/(avatar|student-card-assets)|wish-images)$ {
+        client_max_body_size 9m;
+        include /etc/liyuanci-preview/nginx-upload.inc;
+    }
+}

@@ -45,7 +45,7 @@ func (t *Tencent) AvatarURL(ctx context.Context, key string) (string, error) {
 		return "", command.ErrUnavailable
 	}
 	client := cos.NewClient(&cos.BaseURL{BucketURL: endpoint}, t.client)
-	signed, err := client.Object.GetPresignedURL2(ctx, http.MethodGet, key, 5*time.Minute, nil)
+	signed, err := client.Object.GetPresignedURL2(ctx, http.MethodGet, t.scopedObjectKey(key), 5*time.Minute, nil)
 	if err != nil {
 		return "", command.ErrUnavailable
 	}

@@ -1,0 +1,5 @@
+-- 在宿主 PostgreSQL 的 psql 管理会话中逐步执行。新角色单独设置口令。
+CREATE ROLE liyuanci_preview LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16;
+\password liyuanci_preview
+CREATE DATABASE liyuanci_preview OWNER liyuanci_preview;
+REVOKE CONNECT ON DATABASE liyuanci_preview FROM PUBLIC;

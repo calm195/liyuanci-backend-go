@@ -1,0 +1,22 @@
+# 应用到同目录 production.yaml，保留配套 common.yaml 和生产模板的其余必填字段。
+environment: production
+mode: business
+masterkey: ''
+server:
+  address: 127.0.0.1:18081
+database:
+  name: liyuanci_preview
+  user: liyuanci_preview
+  maxopen: 2
+  maxidle: 1
+redis:
+  enabled: true
+  address: 127.0.0.1:6381
+  db: 0
+business:
+  wechatmedia:
+    origin: https://preview.kurous.cn
+    relayaddress: 127.0.0.1:18082
+    relayspool: /var/lib/liyuanci-preview/media-relay
+  runtime:
+    journalfile: /var/lib/liyuanci-preview/deletions.json

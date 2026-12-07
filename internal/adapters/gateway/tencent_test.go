@@ -102,6 +102,42 @@ func TestTencentObjects(t *testing.T) {
 	}
 }
 
+// TestTencentObjectPrefix 验证同桶的读、写、删除及签名下载均使用体验前缀。
+func TestTencentObjectPrefix(t *testing.T) {
+	const key = "resources/01234567-89ab-cdef-0123-456789abcdef"
+	const prefix = "liyuanci-preview"
+	data := []byte("synthetic")
+	client := testTencent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("versioning") {
+			fmt.Fprint(w, "<VersioningConfiguration/>")
+			return
+		}
+		if r.URL.Path != "/"+prefix+"/"+key {
+			t.Errorf("对象请求离开体验前缀: %s", r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write(data)
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	client.objectPrefix = prefix
+	ctx := context.Background()
+	if _, err := client.PutResource(ctx, key, data, "application/pdf"); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := client.ResourceURL(ctx, key, "fixture.pdf")
+	if err != nil || !strings.Contains(signed, "/"+prefix+"/") {
+		t.Fatal("体验预签名地址缺少对象前缀", err)
+	}
+	if err := client.RemoveResource(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestTencentObjectsFailClosed 拒绝版本桶、错误、重定向和超大响应。
 func TestTencentObjectsFailClosed(t *testing.T) {
 	for _, tc := range []struct {

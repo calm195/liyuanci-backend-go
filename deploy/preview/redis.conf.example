@@ -1,0 +1,9 @@
+bind 127.0.0.1
+port 6381
+protected-mode yes
+daemonize no
+dir /var/lib/liyuanci-preview/redis
+maxmemory 64mb
+maxmemory-policy noeviction
+# Replace this marker in the private installed file before starting the service.
+requirepass REPLACE_BEFORE_START

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -50,11 +51,17 @@ type businessWeChatFixture struct {
 	*httptest.Server
 	mu     sync.Mutex
 	checks []businessTextCheck
+	media  chan fixtureMedia
+}
+
+type fixtureMedia struct {
+	Trace  string
+	Source string `json:"media_url"`
 }
 
 func newBusinessWeChatFixture(t *testing.T, appID, secret string) *businessWeChatFixture {
 	t.Helper()
-	f := &businessWeChatFixture{}
+	f := &businessWeChatFixture{media: make(chan fixtureMedia, 16)}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var result any
@@ -80,6 +87,21 @@ func newBusinessWeChatFixture(t *testing.T, appID, secret string) *businessWeCha
 				return
 			}
 			result = map[string]any{"access_token": businessFixtureToken, "expires_in": 7200}
+		case r.Method == http.MethodPost && r.URL.Path == "/wxa/media_check_async":
+			var body fixtureMedia
+			if r.URL.Query().Get("access_token") != businessFixtureToken ||
+				json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body) != nil || body.Source == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body.Trace = uuid.NewString()
+			select {
+			case f.media <- body:
+				result = map[string]any{"trace_id": body.Trace, "errcode": 0}
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/wxa/msg_sec_check":
 			var body businessTextCheck
 			if r.URL.Query().Get("access_token") != businessFixtureToken ||

@@ -1,0 +1,15 @@
+[Unit]
+Description=Li Yuanci preview redis
+PartOf=liyuanci-preview.target
+
+[Service]
+User=liyuanci-preview
+Group=liyuanci-preview
+Slice=liyuanci-preview.slice
+WorkingDirectory=/var/lib/liyuanci-preview
+ExecStart=/usr/bin/redis-server /etc/liyuanci-preview/redis.conf
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes

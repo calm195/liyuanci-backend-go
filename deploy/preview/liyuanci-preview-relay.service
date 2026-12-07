@@ -1,0 +1,17 @@
+[Unit]
+Description=Li Yuanci preview relay
+PartOf=liyuanci-preview.target
+After=liyuanci-preview-redis.service
+Requires=liyuanci-preview-redis.service
+
+[Service]
+User=liyuanci-preview
+Group=liyuanci-preview
+Slice=liyuanci-preview.slice
+WorkingDirectory=/var/lib/liyuanci-preview
+ExecStart=/opt/liyuanci-preview/bin/server -config /etc/liyuanci-preview/production.yaml -media-relay
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes

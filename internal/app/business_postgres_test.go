@@ -167,6 +167,10 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 	address := listener.Addr().String()
 	must(listener.Close())
 	words := write("wordlists.yaml", map[string][]string{"crisis": {"隔离危机词"}, "school": {"隔离涉校词"}, "ordinary_violation": {"隔离违规词"}})
+	previewNginx := testconfig.Value("preview_nginx_binary")
+	if previewNginx != "" {
+		c.WeChatMedia = fixtureMediaConfig()
+	}
 	appDoc := businessDocument(c)
 	appDoc.Server.Address = address
 	appDoc.Redis.Address, appDoc.Redis.Password = redisAddress, redisPassword
@@ -354,6 +358,21 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 			t.Fatal("测试账号未通过微信登录建立加密身份")
 		}
 		return session
+	}
+	if previewNginx != "" {
+		formalProcesses := []*runtimeProcess{server}
+		for _, kind := range []string{"card", "content", "whispers", "account", "evidence"} {
+			formalProcesses = append(formalProcesses, start(nil, workerBin, "-config", workerApp(kind)))
+		}
+		testPreviewShutdown(t, previewShutdownFixture{
+			formalProcesses: formalProcesses, config: appDoc, dsn: dsn, formal: address, nginx: previewNginx, directory: dir,
+			wechat: wechat, executable: executable, serverBin: serverBin, workerBin: workerBin, initBin: initBin,
+			start: start, wait: wait, oneShot: oneShot, request: request, login: login, admin: session.Token,
+			verify: func(id string) {
+				must(root.Model(&entity.Account{}).Where("id=?", id).Update("verification", "verified").Error)
+			},
+		})
+		return
 	}
 	authorSession, peerSession := login(businessFixtureAuthor), login(businessFixturePeer)
 	actor, peer := authorSession.Me.ID, peerSession.Me.ID

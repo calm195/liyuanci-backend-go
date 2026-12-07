@@ -40,6 +40,7 @@ type wechatMedia struct {
 	active         func(context.Context, string) (bool, error)
 	codec          *securedata.Codec
 	log            *zap.Logger
+	relayOwnership bool
 }
 
 type mediaInput struct {
@@ -64,9 +65,9 @@ func newWeChatMedia(cfg config.WeChatMedia, appID string, provider *gateway.WeCh
 	if err != nil {
 		return nil, err
 	}
-	namespace := sha256.Sum256([]byte(appID + "\x00" + cfg.Token))
+
 	return &wechatMedia{
-		store: store, origin: cfg.Origin, prefix: "liyuanci:wechat-media:" + hex.EncodeToString(namespace[:]) + ":",
+		store: store, origin: cfg.Origin + cfg.SourcePrefix, prefix: mediaPrefix(appID, cfg.Token), relayOwnership: cfg.RelayAddress != "",
 		push: push, start: provider.StartImageCheck, codec: codec, log: log,
 		identity: func(ctx context.Context, account string) ([]byte, error) {
 			return identity.ReadOpenID(ctx, db, codec, account)
@@ -137,7 +138,7 @@ func (m *wechatMedia) submit(ctx context.Context, key, account string, scene int
 	if err != nil {
 		return command.ErrUnavailable
 	}
-	stored, err := m.store.SetNX(ctx, key, encodedJob, mediaReviewTTL).Result()
+	stored, err := m.storeJob(ctx, key, encodedJob, trace)
 	if err != nil {
 		return command.ErrUnavailable
 	}
@@ -213,4 +214,26 @@ func (m *wechatMedia) record(ctx context.Context, trace, decision string) error 
 		_ = m.store.Del(ctx, m.prefix+"input:"+source, index).Err()
 	}
 	return nil
+}
+
+func mediaPrefix(appID, token string) string {
+	namespace := sha256.Sum256([]byte(appID + "\x00" + token))
+	return "liyuanci:wechat-media:" + hex.EncodeToString(namespace[:]) + ":"
+}
+
+// 只有赢得预约写入的体验任务才登记回调归属。归属随预约到期，独立于临时取图索引。
+var saveMediaRelayJob = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) ~= 0 then return 0 end
+redis.call("MSET", KEYS[1], ARGV[1], KEYS[2], "1")
+redis.call("PEXPIRE", KEYS[1], ARGV[2])
+redis.call("PEXPIRE", KEYS[2], ARGV[2])
+return 1
+`)
+
+func (m *wechatMedia) storeJob(ctx context.Context, key string, data []byte, trace string) (bool, error) {
+	if !m.relayOwnership {
+		return m.store.SetNX(ctx, key, data, mediaReviewTTL).Result()
+	}
+	accepted, err := saveMediaRelayJob.Run(ctx, m.store, []string{key, m.prefix + "owner:" + trace}, data, mediaReviewTTL.Milliseconds()).Int()
+	return accepted == 1, err
 }

@@ -1,0 +1,5 @@
+# 在宽泛允许规则之前放置。体验程序只配置 IPv4 回环地址。
+local all                liyuanci_preview                              reject
+host  liyuanci_preview   liyuanci_preview   127.0.0.1/32                scram-sha-256
+host  all                liyuanci_preview   0.0.0.0/0                   reject
+host  all                liyuanci_preview   ::/0                        reject

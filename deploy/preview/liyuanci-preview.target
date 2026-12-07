@@ -1,0 +1,4 @@
+[Unit]
+Description=Li Yuanci preview
+Wants=liyuanci-preview-api.service liyuanci-preview-redis.service liyuanci-preview-relay.service
+Wants=liyuanci-preview-worker@card.service liyuanci-preview-worker@content.service liyuanci-preview-worker@whispers.service liyuanci-preview-worker@account.service liyuanci-preview-worker@evidence.service

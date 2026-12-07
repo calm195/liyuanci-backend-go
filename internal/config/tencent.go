@@ -9,19 +9,20 @@ import (
 type Tencent struct {
 	Enabled                                                    bool
 	Bucket, Region, SecretID, SecretKey, SessionToken, BizType string
-	ObjectURL, ImageURL, CA                                    string
+	ObjectURL, ImageURL, CA, ObjectPrefix                      string
 }
 
 func validateTencent(c Tencent) error {
 	if !c.Enabled {
-		if c.Bucket != "" || c.Region != "" || c.SecretID != "" || c.SecretKey != "" || c.SessionToken != "" || c.BizType != "" || c.ObjectURL != "" || c.ImageURL != "" || c.CA != "" {
+		if c != (Tencent{}) {
 			return ErrInvalid
 		}
 		return nil
 	}
 	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}-[0-9]{5,20}$`).MatchString(c.Bucket) ||
 		!regexp.MustCompile(`^[a-z]{2}-[a-z]+(?:-[a-z]+)?$`).MatchString(c.Region) ||
-		!regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`).MatchString(c.BizType) {
+		!regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`).MatchString(c.BizType) ||
+		c.ObjectPrefix != "" && !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(c.ObjectPrefix) {
 		return ErrInvalid
 	}
 	for _, endpoint := range []string{c.ObjectURL, c.ImageURL} {

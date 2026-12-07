@@ -22,7 +22,7 @@ import (
 // TencentConfig 只包含腾讯云原生协议参数；凭据由私有YAML显式注入。
 type TencentConfig struct {
 	Bucket, Region, SecretID, SecretKey, SessionToken, BizType string
-	ObjectURL, ImageURL, CA                                    string
+	ObjectURL, ImageURL, CA, ObjectPrefix                      string
 	Timeout                                                    time.Duration
 	MaxObjectBytes                                             int64
 }
@@ -32,6 +32,7 @@ type Tencent struct {
 	client          *http.Client
 	transport       *http.Transport
 	objects, images string
+	objectPrefix    string
 	bizType         string
 	maxObjectBytes  int64
 	logger          *zap.Logger
@@ -44,7 +45,8 @@ func NewTencent(cfg TencentConfig, logger *zap.Logger) (*Tencent, error) {
 		!regexp.MustCompile(`^[a-z]{2}-[a-z]+(?:-[a-z]+)?$`).MatchString(cfg.Region) ||
 		!validTencentSecret(cfg.SecretID) || !validTencentSecret(cfg.SecretKey) ||
 		cfg.SessionToken != "" && !validTencentSecret(cfg.SessionToken) ||
-		!regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`).MatchString(cfg.BizType) {
+		!regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`).MatchString(cfg.BizType) ||
+		cfg.ObjectPrefix != "" && !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(cfg.ObjectPrefix) {
 		return nil, command.ErrInvalid
 	}
 	objects := "https://" + cfg.Bucket + ".cos." + cfg.Region + ".myqcloud.com"
@@ -88,6 +90,7 @@ func NewTencent(cfg TencentConfig, logger *zap.Logger) (*Tencent, error) {
 		transport:      transport,
 		objects:        objects,
 		images:         images,
+		objectPrefix:   cfg.ObjectPrefix,
 		bizType:        cfg.BizType,
 		maxObjectBytes: cfg.MaxObjectBytes,
 		logger:         logger,
@@ -157,7 +160,15 @@ func decodeTencentXML(raw []byte, out any) error {
 }
 
 func (t *Tencent) objectURL(key string) string {
-	return t.objects + "/" + url.PathEscape(key)
+	return t.objects + "/" + url.PathEscape(t.scopedObjectKey(key))
+}
+
+// scopedObjectKey 将通过旧规则校验的业务对象键映射到当前环境的桶内前缀。
+func (t *Tencent) scopedObjectKey(key string) string {
+	if t.objectPrefix == "" {
+		return key
+	}
+	return t.objectPrefix + "/" + key
 }
 
 func validTencentEndpoint(address string) bool {

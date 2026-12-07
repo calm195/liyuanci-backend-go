@@ -19,6 +19,7 @@ import (
 type ServerOptions struct {
 	ConfigFile         string
 	Check, CheckConfig bool
+	MediaRelay         bool
 }
 
 // RunServer 装配并运行HTTP宿主；离线检查不打开任何外部依赖。
@@ -43,6 +44,12 @@ func RunServer(ctx context.Context, options ServerOptions) (err error) {
 	// 无缓冲的标准输出可能不支持 fsync，此时没有待刷新的缓冲日志。
 	defer func() { _ = log.Sync() }()
 	defer finish(log, "server_run", time.Now(), &err)
+	if options.MediaRelay {
+		if options.Check || options.CheckConfig {
+			return errors.New("转发模式不能与检查模式同时指定")
+		}
+		return runMediaRelay(ctx, cfg, log)
+	}
 	// 先完成各运行模式的配置投影与校验，离线诊断到此阶段不访问外部依赖。
 	var businessSettings *config.Business
 	if cfg.Mode == "business" {

@@ -43,7 +43,7 @@ func (t *Tencent) ResourceURL(ctx context.Context, key, name string) (string, er
 	}
 	client := cos.NewClient(&cos.BaseURL{BucketURL: endpoint}, t.client)
 	options := &cos.ObjectGetOptions{ResponseContentDisposition: mime.FormatMediaType("attachment", map[string]string{"filename": name})}
-	signed, err := client.Object.GetPresignedURL2(ctx, http.MethodGet, key, 5*time.Minute, options)
+	signed, err := client.Object.GetPresignedURL2(ctx, http.MethodGet, t.scopedObjectKey(key), 5*time.Minute, options)
 	if err != nil {
 		return "", command.ErrUnavailable
 	}

@@ -18,6 +18,7 @@ func openObjectGateway(cfg RuntimeSettings, maxBytes int64, log *zap.Logger) (ob
 		return gateway.NewTencent(gateway.TencentConfig{
 			Bucket:         cfg.Tencent.Bucket,
 			ObjectURL:      cfg.Tencent.ObjectURL,
+			ObjectPrefix:   cfg.Tencent.ObjectPrefix,
 			ImageURL:       cfg.Tencent.ImageURL,
 			CA:             cfg.Tencent.CA,
 			Region:         cfg.Tencent.Region,

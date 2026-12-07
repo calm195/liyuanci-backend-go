@@ -157,6 +157,10 @@ make wordlists                              # API运行时显式发布词库
 
 ## 腾讯云 COS 与数据万象 CI
 
+独立体验环境复用同一个 COS 桶时，在体验 YAML 的 `business.runtime.tencent.objectprefix` 中设置独立桶内前缀，例如 `liyuanci-preview`。对象读取、写入、清理和预签名地址都使用该前缀。已有对象使用的前缀应随数据保留。启用前验证桶版本状态、前缀下的读写和删除权限，以及 CI 审核策略。
+
+同域体验站需要异步微信图片审核时，将 `business.wechatmedia.origin` 保持为 HTTPS 域名，并设置 `sourceprefix: /preview`。体验代理将 `/preview/api/v1/wechat/media/source` 映射至体验 API 的 `/api/v1/wechat/media/source`，签名的回调由正式入口旁路转发。
+
 在 Git 忽略的 `configs/development.yaml` 或 `configs/production.yaml` 中填写 `business.runtime.tencent`。字段位置和中文说明见公共配置及生产示例；不要将实际凭据填写到公共文件。
 
 ```yaml
