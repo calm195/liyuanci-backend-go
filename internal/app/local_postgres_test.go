@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -340,6 +341,31 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	if public.Body != "本地图片人工审核" || len(public.Images) != 1 || public.Images[0].ID != uploaded.ID {
 		t.Fatal("已审图文投影不完整")
 	}
+	listed := func(path, viewerToken string) (whisper.PublicPost, bool) {
+		t.Helper()
+		var page whisper.Page[whisper.PublicPost]
+		request("GET", path, viewerToken, nil, &page, 200)
+		for _, item := range page.Items {
+			if item.ID == post.ID {
+				return item, true
+			}
+		}
+		return whisper.PublicPost{}, false
+	}
+	for _, query := range []string{"", "?sort=hot&keyword=本地图片"} {
+		item, exists := listed("/whispers/posts"+query, "")
+		if !exists || item.ContentVersion != public.ContentVersion || !slices.Equal(item.Images, public.Images) {
+			t.Fatalf("列表未投影原帖当前版本的缩略图信息，query=%q", query)
+		}
+	}
+	t.Run("旧包公开列表维持原响应结构", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/api/v1/whispers/posts", nil)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		if res.Code != 200 || !strings.Contains(res.Body.String(), post.ID) || strings.Contains(res.Body.String(), "\"images\"") {
+			t.Fatal("未协商图片能力的公开列表返回异常", res.Code)
+		}
+	})
 	oldImage := strings.TrimPrefix(public.Images[0].URL, "/api/v1")
 	codePath := "/whispers/posts/" + post.ID + "/share-code?env_version=trial"
 	request("GET", codePath, "", nil, nil, 401)
@@ -381,6 +407,9 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	}
 	request("GET", oldImage, "", nil, nil, 404)
 	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
+	if _, exists := listed("/whispers/posts", ""); exists {
+		t.Fatal("待审改稿仍出现在公开列表")
+	}
 	request("GET", codePath, otherToken, nil, nil, 404)
 	request("POST", "/me/whispers/posts/"+post.ID+"/submit", token, map[string]int64{"expected_version": post.Version}, &post, 202)
 	approve("whisper_post", post.ID)
@@ -391,10 +420,16 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	request("GET", oldImage, "", nil, nil, 404)
 	newImage := strings.TrimPrefix(public.Images[0].URL, "/api/v1")
 	request("GET", newImage, "", nil, nil, 200)
+	if item, exists := listed("/whispers/posts", otherToken); !exists || !slices.Equal(item.Images, public.Images) {
+		t.Fatal("重审后列表未切换到新版图片")
+	}
 	request("GET", "/me/whispers/posts/"+post.ID, token, nil, &post, 200)
 	request("POST", "/me/whispers/posts/"+post.ID+"/withdraw", token, map[string]int64{"expected_version": post.Version}, &post, 200)
 	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
 	request("GET", newImage, "", nil, nil, 404)
+	if _, exists := listed("/whispers/posts", otherToken); exists {
+		t.Fatal("撤回的帖子仍出现在公开列表")
+	}
 	request("PUT", "/me/whispers/posts/"+post.ID, token, whisper.PostInput{ContentInput: whisper.ContentInput{Body: "本地移除图片", Identity: whisper.IdentityInput{Mode: "anonymous"}, ImageIDs: []string{}}, ExpectedVersion: post.Version}, &post, 200)
 	if len(post.Images) != 0 {
 		t.Fatal("新客户端明确清空失败")
@@ -418,6 +453,22 @@ func TestPostgresLocalBusiness(t *testing.T) {
 		return root.Where("id=?", post.ID).Take(&record).Error == nil && record.ReviewState == "rejected"
 	})
 	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
+	must(whisper.RecordImageReview(ctx, root, actor, fourth.ID, "approved"))
+	request("GET", "/me/whispers/posts/"+post.ID, token, nil, &post, 200)
+	edit.ExpectedVersion = post.Version
+	edit.ImageIDs = []string{third.ID, uploaded.ID, fourth.ID}
+	request("PUT", "/me/whispers/posts/"+post.ID, token, edit, &post, 200)
+	request("POST", "/me/whispers/posts/"+post.ID+"/submit", token, map[string]int64{"expected_version": post.Version}, &post, 202)
+	approve("whisper_post", post.ID)
+	if item, exists := listed("/whispers/posts?limit=1", otherToken); !exists || len(item.Images) != 3 {
+		t.Fatal("三图帖未在列表显示当前版本的全部图片")
+	} else {
+		for position, id := range edit.ImageIDs {
+			if item.Images[position].ID != id || item.Images[position].Position != int16(position) {
+				t.Fatal("公开列表图片顺序与发布顺序不同")
+			}
+		}
+	}
 	var capsule whisper.Capsule
 	request(
 		"POST",

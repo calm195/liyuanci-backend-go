@@ -32,6 +32,11 @@ func ownerImage(id string, position int16, state string) Image {
 	return Image{ID: id, Position: position, URL: "/api/v1/me/whispers/images/" + id, ScanState: state}
 }
 
+func publicImage(postID string, version int64, image Image) Image {
+	image.URL = "/api/v1/whispers/posts/" + postID + "/images/" + strconv.FormatInt(version, 10) + "/" + image.ID
+	return image
+}
+
 // ImageRefs 读取精确版本的关联，调用者需先验证读取该版本的权限。
 func ImageRefs(ctx context.Context, db *gorm.DB, id string, version int64) ([]entity.WhisperVersionImage, error) {
 	var out []entity.WhisperVersionImage
@@ -125,11 +130,42 @@ func ProjectedImages(ctx context.Context, db *gorm.DB, id string, version int64,
 	for _, ref := range refs {
 		v := ownerImage(ref.ImageID, ref.Position, ref.ScanState)
 		if public {
-			v.URL = "/api/v1/whispers/posts/" + id + "/images/" + strconv.FormatInt(version, 10) + "/" + ref.ImageID
+			v = publicImage(id, version, v)
 		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// 仅为当前页已通过公开可见性检查的精确版本批量投影附件。
+func projectPublicListImages(ctx context.Context, db *gorm.DB, posts []PublicPost) error {
+	if len(posts) == 0 {
+		return nil
+	}
+	targets := make([][]any, 0, len(posts))
+	byID := make(map[string]*PublicPost, len(posts))
+	for i := range posts {
+		post := &posts[i]
+		targets = append(targets, []any{post.ID, post.ContentVersion})
+		byID[post.ID] = post
+	}
+	var refs []entity.WhisperVersionImage
+	err := db.WithContext(ctx).Table("public.whisper_version_images AS r").
+		Select("r.post_id", "r.content_version", "r.image_id", "r.position").
+		Joins("JOIN public.whisper_images AS i ON i.id=r.image_id").
+		Where("(r.post_id,r.content_version) IN ?", targets).
+		Where("i.scan_state='approved' AND i.installed_at IS NOT NULL AND i.cleanup_started_at IS NULL AND i.removed_at IS NULL").
+		Order("r.post_id, r.position").
+		Scan(&refs).Error
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		post := byID[ref.PostID]
+		image := ownerImage(ref.ImageID, ref.Position, "approved")
+		post.Images = append(post.Images, publicImage(ref.PostID, ref.ContentVersion, image))
+	}
+	return nil
 }
 
 func availableImage(db *gorm.DB, id string, row *entity.WhisperImage) error {

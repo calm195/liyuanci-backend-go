@@ -86,6 +86,11 @@ func (s *Service) discoverPosts(ctx context.Context, token string, q Query, week
 			items[i].ViewCount = stats[items[i].ID].ViewCount
 			items[i].Favorited = stats[items[i].ID].Favorited
 		}
+		if !weekly && mediaProjection(ctx) {
+			if e = projectPublicListImages(ctx, db, items); e != nil {
+				return e
+			}
+		}
 		out.Items = items
 		if next.ID != "" && !weekly {
 			encoded := s.encodeCursor(cursor{Scope: scope, ID: next.ID, At: next.At, Score: next.Score})
