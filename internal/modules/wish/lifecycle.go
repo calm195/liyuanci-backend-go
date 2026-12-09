@@ -15,6 +15,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/contentreview"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -32,6 +33,19 @@ func validWishID(id string) bool {
 
 func validCommandKey(key string) bool {
 	return len(key) > 0 && len(key) <= 128 && !strings.ContainsAny(key, "\r\n")
+}
+
+// lifecycleOwner 区分新内容写入、已送审版本上架与撤回和删除。
+func lifecycleOwner(owner Eligibility, action Action, currentAllowed bool) Eligibility {
+	switch action {
+	case Withdraw, DeleteDraft:
+		owner.PublicationWaived = true
+	case Publish:
+		owner.PublicationWaived = owner.PublicationWaived || currentAllowed
+	default:
+		owner.PublicationWaived = currentAllowed
+	}
+	return owner
 }
 
 // Update 原子保存加密新版本并作废旧审核与已上架心愿的未终结申请，不自动送审。
@@ -116,11 +130,12 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 		method = "DELETE"
 	}
 	d := command.Definition{
-		Kind:         "wish." + string(change.Action),
-		Method:       method,
-		ResourcePath: path,
-		ActorKind:    "student",
-		Access:       command.Verified,
+		Kind:                                "wish." + string(change.Action),
+		PreserveStudentVerificationOnReplay: change.Action != Withdraw && change.Action != DeleteDraft,
+		Method:                              method,
+		ResourcePath:                        path,
+		ActorKind:                           "student",
+		Access:                              command.Ordinary,
 	}
 	d.Discover = func(ctx context.Context, db *gorm.DB, _ command.Subject) (command.Discovery, error) {
 		return discoverWish(ctx, db, id)
@@ -141,7 +156,8 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 		if failure != nil {
 			return failure
 		}
-		if !manageable(current.owner, current.snapshot, change.Action) {
+		// 回执仍受当前账号与资源屏障约束，发布认证只在首次写入时复核。
+		if !manageable(lifecycleOwner(current.owner, change.Action, true), current.snapshot, change.Action) {
 			return command.ErrForbidden
 		}
 		return nil
@@ -151,6 +167,14 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 		if e != nil {
 			return "", e
 		}
+		var waiver *int64
+		if change.Action == Edit || change.Action == SubmitReview || change.Action == Publish && !a.owner.PublicationWaived {
+			waiver, e = publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Wish)
+			if e != nil {
+				return "", e
+			}
+		}
+		a.owner = lifecycleOwner(a.owner, change.Action, waiver != nil)
 		var transition Transition
 		if change.Action == Edit {
 			transition, e = s.editWishDraft(ctx, tx, rid, id, change, content, a)
@@ -198,6 +222,13 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 					return "", e
 				}
 			}
+			// 只将本次送审或手动发布的放行依据保存在精确正文版本。
+			if change.Action == Publish && waiver != nil {
+				if e = tx.DB().Model(&entity.WishVersion{}).Where("wish_id=? AND content_version=?", id, a.content.ContentVersion).
+					Update("verification_waiver_version", waiver).Error; e != nil {
+					return "", e
+				}
+			}
 			if transition.EnqueueReview {
 				taskID := uuid.NewString()
 				epoch := a.row.RestrictionEpoch
@@ -229,15 +260,16 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 					id,
 					a.content.ContentVersion,
 				).Updates(map[string]any{
-					"review_task_id":           taskID,
-					"moderation_status":        "pending",
-					"public_body":              nil,
-					"public_title":             nil,
-					"public_reward_text":       nil,
-					"identity_tags":            json.RawMessage(`{}`),
-					"school_related":           nil,
-					"school_detection_state":   "pending",
-					"school_detection_version": "pending",
+					"review_task_id":              taskID,
+					"verification_waiver_version": waiver,
+					"moderation_status":           "pending",
+					"public_body":                 nil,
+					"public_title":                nil,
+					"public_reward_text":          nil,
+					"identity_tags":               json.RawMessage(`{}`),
+					"school_related":              nil,
+					"school_detection_state":      "pending",
+					"school_detection_version":    "pending",
 				}).Error; e != nil {
 					return "", e
 				}

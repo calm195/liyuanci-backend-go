@@ -69,10 +69,11 @@ type Snapshot struct {
 
 // Eligibility 是当前作者资格，不是客户端声称的权限；隐藏设置必须来自当前账号。
 type Eligibility struct {
-	Active           bool
-	Verified         bool
-	Restricted       bool
-	HideIdentityTags bool
+	Active            bool
+	Verified          bool
+	PublicationWaived bool
+	Restricted        bool
+	HideIdentityTags  bool
 }
 
 // Action 由服务端路由固定选择，不支持客户端任意状态赋值。
@@ -149,10 +150,15 @@ func ordinary(e Eligibility, s Snapshot) bool {
 	return e.Active && e.Verified && !e.Restricted && !s.Restricted && !s.PrivacyHeld
 }
 
-// manageable允许隐私屏障下替换原稿并提交新审；公开及交互仍由ordinary拒绝。
+// publicationEligible 只判断当前内容的发布资格，应愿、匹配与还愿仍使用 ordinary。
+func publicationEligible(e Eligibility, s Snapshot) bool {
+	return e.Active && (e.Verified || e.PublicationWaived) && !e.Restricted && !s.Restricted && !s.PrivacyHeld
+}
+
+// manageable 允许隐私屏障下替换原稿并提交新审。
 func manageable(e Eligibility, s Snapshot, a Action) bool {
-	return ordinary(e, s) ||
-		(s.PrivacyHeld && e.Active && e.Verified && !e.Restricted && !s.Restricted && (a == Edit || a == SubmitReview || a == DeleteDraft))
+	return publicationEligible(e, s) ||
+		(s.PrivacyHeld && e.Active && (e.Verified || e.PublicationWaived) && !e.Restricted && !s.Restricted && (a == Edit || a == SubmitReview || a == DeleteDraft))
 }
 
 func cloneSnapshot(s Snapshot) Snapshot {
@@ -290,7 +296,7 @@ func (p *Policy) Public(requestID string, now time.Time, owner Eligibility, curr
 	if now.IsZero() || !validSnapshot(current) {
 		return out, command.ErrInvalid
 	}
-	if !ordinary(owner, current) || current.State != Published || !now.Before(*current.ExpiresAt) || !reviewReady(current) {
+	if !publicationEligible(owner, current) || current.State != Published || !now.Before(*current.ExpiresAt) || !reviewReady(current) {
 		return out, command.ErrNotFound
 	}
 	out.Body = current.Review.PublicBody

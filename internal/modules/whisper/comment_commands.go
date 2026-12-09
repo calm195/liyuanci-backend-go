@@ -11,6 +11,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
 
 // SaveComment 创建即送审，改文立即隐藏旧投影并绑定当前父帖上下文。
@@ -95,6 +96,10 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 		})
 	}
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
+		waiver, e := publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Comment)
+		if e != nil {
+			return "", e
+		}
 		parent, e := s.commentContext(ctx, tx.DB(), tx.Now(), postID, tx.Actor().ID, in.ExpectedCommentsEpoch)
 		if e != nil {
 			return "", e
@@ -208,16 +213,17 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 			ctx,
 			tx.DB(),
 			&entity.WhisperCommentVersion{
-				CommentID:         id,
-				ContentVersion:    cv,
-				ContentRegistryID: reg,
-				BodyCipher:        body,
-				IdentityCipher:    identity,
-				IdentityMode:      in.Identity.Mode,
-				NicknameVersion:   in.Identity.NicknameVersion,
-				DictionaryVersion: in.Identity.DictionaryVersion,
-				ReviewTaskID:      &task,
-				CreatedAt:         tx.Now(),
+				VerificationWaiverVersion: waiver,
+				CommentID:                 id,
+				ContentVersion:            cv,
+				ContentRegistryID:         reg,
+				BodyCipher:                body,
+				IdentityCipher:            identity,
+				IdentityMode:              in.Identity.Mode,
+				NicknameVersion:           in.Identity.NicknameVersion,
+				DictionaryVersion:         in.Identity.DictionaryVersion,
+				ReviewTaskID:              &task,
+				CreatedAt:                 tx.Now(),
 			},
 		)
 	}

@@ -70,10 +70,11 @@ func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted b
 		return out, err
 	}
 	out.owner = Eligibility{
-		Active:           out.account.Lifecycle == "active",
-		Verified:         out.account.Verification == "verified",
-		Restricted:       penalties > 0,
-		HideIdentityTags: out.account.HideIdentityTags,
+		Active:            out.account.Lifecycle == "active",
+		Verified:          out.account.Verification == "verified",
+		PublicationWaived: out.content.VerificationWaiverVersion != nil,
+		Restricted:        penalties > 0,
+		HideIdentityTags:  out.account.HideIdentityTags,
 	}
 	// 检查全部历史精确版本上的有效限制，不能通过编辑生成新注册记录绕过旧限制。
 	var restrictions int64

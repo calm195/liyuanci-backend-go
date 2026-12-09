@@ -12,6 +12,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
 
 func (s *Service) commentState(ctx context.Context, db *gorm.DB, now time.Time, a commentAggregate) (string, error) {
@@ -125,7 +126,13 @@ func (s *Service) ownerComment(ctx context.Context, db *gorm.DB, now time.Time, 
 			return OwnerComment{}, e
 		}
 		if _, e = s.commentContext(ctx, db, now, *c.PostID, owner, parent.CommentsEpoch); e == nil {
-			out.AllowedActions = append(out.AllowedActions, "whisperCommentUpdate")
+			allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Comment, a.author.Verification)
+			if failure != nil {
+				return OwnerComment{}, failure
+			}
+			if allowed {
+				out.AllowedActions = append(out.AllowedActions, "whisperCommentUpdate")
+			}
 		} else if !errors.Is(e, command.ErrNotFound) && !errors.Is(e, command.ErrBlockedInteraction) {
 			return OwnerComment{}, e
 		}
@@ -194,7 +201,8 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 		identity.Label = approvedNickname
 	}
 	out = PublicComment{
-		RootCommentID: a.comment.RootCommentID, ReplyToCommentID: a.comment.ReplyToCommentID,
+		AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.author.Verification == "verified"),
+		RootCommentID:    a.comment.RootCommentID, ReplyToCommentID: a.comment.ReplyToCommentID,
 		ID:                   id,
 		Version:              a.comment.Version,
 		ContentVersion:       a.comment.ContentVersion,

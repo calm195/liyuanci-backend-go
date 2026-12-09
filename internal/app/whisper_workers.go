@@ -120,6 +120,9 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 		}
 		defer objects.Close()
 		pcfg.AvatarObjects = objects
+		if images, ok := objects.(privacy.WhisperImageObjects); ok {
+			pcfg.WhisperImageObjects = images
+		}
 		if images, ok := objects.(privacy.WishImageObjects); ok {
 			pcfg.WishImageObjects = images
 		}

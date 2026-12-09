@@ -28,7 +28,7 @@ func (p *Policy) CreateDraft(ctx context.Context, requestID string, owner Eligib
 	if ctx.Err() != nil {
 		return out, command.ErrUnavailable
 	}
-	if !owner.Active || !owner.Verified || owner.Restricted {
+	if !owner.Active || !(owner.Verified || owner.PublicationWaived) || owner.Restricted {
 		return out, command.ErrForbidden
 	}
 	content, err := p.ValidateContent(ctx, requestID, input)

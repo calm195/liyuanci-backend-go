@@ -5,7 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"image"
+	"image/png"
+	"mime/multipart"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +23,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/config"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
+	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
@@ -101,12 +106,23 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	}
 	client := redis.NewClient(&redis.Options{Addr: redisAddress})
 	defer client.Close()
-	router, closeApp, e := OpenDevelopment(ctx, "integration", dc, client, log, func(context.Context) error { return nil })
+	publicContent := &PublicContentOptions{
+		mediaCheck: func(context.Context, string, string, int, []byte) error {
+			return command.ErrMediaReviewPending
+		},
+	}
+	router, closeApp, e := OpenDevelopment(ctx, "integration", dc, client, log, func(context.Context) error { return nil }, publicContent)
 	must(e)
 	defer closeApp()
 	app, e := OpenWhispers(ctx, cfg, client, log)
 	must(e)
 	defer app.Close()
+	publicContent.AttachWhispers(app)
+	var codePage, codeScene, codeEnv string
+	app.services.service.SetShareCodes(whisperCodeFixture(func(_ context.Context, page, scene, env string) ([]byte, error) {
+		codePage, codeScene, codeEnv = page, scene, env
+		return []byte("synthetic-code"), nil
+	}))
 	must(app.Register(router))
 	request := func(method, path, token string, in, out any, status int) {
 		t.Helper()
@@ -117,6 +133,7 @@ func TestPostgresLocalBusiness(t *testing.T) {
 		req := httptest.NewRequest(method, "/api/v1"+path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", uuid.NewString())
+		req.Header.Set("X-Whisper-Media-Version", "1")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -182,15 +199,72 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	).Error)
 	request("GET", "/me", token, nil, nil, 200)
 	request("GET", "/admin/wordlists", token, nil, nil, 401)
+	uploadImage := func(token, key, media string, data []byte, expected int) whisper.Image {
+		t.Helper()
+		var imageBody bytes.Buffer
+		upload := multipart.NewWriter(&imageBody)
+		header := textproto.MIMEHeader{"Content-Disposition": {`form-data; name="file"; filename="sample.png"`}, "Content-Type": {media}}
+		part, e := upload.CreatePart(header)
+		must(e)
+		_, e = part.Write(data)
+		must(e)
+		must(upload.Close())
+		req := httptest.NewRequest("POST", "/api/v1/me/whispers/images", bytes.NewReader(imageBody.Bytes()))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Idempotency-Key", key)
+		req.Header.Set("Content-Type", upload.FormDataContentType())
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		if response.Code != expected {
+			t.Fatalf("悄悄话图片上传失败: %d %s", response.Code, response.Body.String())
+		}
+		var decoded struct{ Data whisper.Image }
+		if expected == 200 {
+			must(json.Unmarshal(response.Body.Bytes(), &decoded))
+		}
+		return decoded.Data
+	}
+	pngImage := func(width, height int) []byte {
+		t.Helper()
+		var data bytes.Buffer
+		must(png.Encode(&data, image.NewGray(image.Rect(0, 0, width, height))))
+		return data.Bytes()
+	}
+	validImage := pngImage(21, 21)
+	uploadImage(token, uuid.NewString(), "image/png", pngImage(20, 21), 400)
+	uploadImage(token, uuid.NewString(), "image/jpeg", validImage, 400)
+	uploadImage(token, uuid.NewString(), "image/png", make([]byte, whisper.ImageMaxBytes+1), 400)
+	uploadImage(token, uuid.NewString(), "image/png", pngImage(4097, 4096), 400)
+	uploadKey := uuid.NewString()
+	uploaded := uploadImage(token, uploadKey, "image/png", validImage, 200)
+	if replay := uploadImage(token, uploadKey, "image/png", validImage, 200); replay.ID != uploaded.ID {
+		t.Fatal("图片重试产生重复引用")
+	}
+	if uploaded.ScanState != "pending" {
+		t.Fatal("等待回调的上传未返回稳定草稿附件")
+	}
+	request("GET", strings.TrimPrefix(uploaded.URL, "/api/v1"), token, nil, nil, 200)
+	request("GET", strings.TrimPrefix(uploaded.URL, "/api/v1"), "", nil, nil, 401)
+	otherActor, otherToken := uuid.NewString(), uuid.NewString()
+	must(root.Create(&entity.Account{ID: otherActor, Nickname: "另一合成账号", Verification: "verified"}).Error)
+	otherHash := sha256.Sum256([]byte(otherToken))
+	must(root.Create(&entity.Session{ID: uuid.NewString(), AccountID: &otherActor, TokenHash: otherHash[:], AuthEpoch: 1, ExpiresAt: time.Now().Add(time.Hour)}).Error)
+	request("GET", strings.TrimPrefix(uploaded.URL, "/api/v1"), otherToken, nil, nil, 404)
+	request("POST", "/me/whispers/posts", otherToken,
+		whisper.ContentInput{Body: "关联其他账号的图片", Identity: whisper.IdentityInput{Mode: "anonymous"}, ImageIDs: []string{uploaded.ID}},
+		nil, 400)
 	var post whisper.OwnerPost
 	request(
 		"POST",
 		"/me/whispers/posts",
 		token,
-		whisper.ContentInput{Body: "本地原文人工审核", Identity: whisper.IdentityInput{Mode: "anonymous"}},
+		whisper.ContentInput{Body: "本地图片人工审核", Identity: whisper.IdentityInput{Mode: "anonymous"}, ImageIDs: []string{uploaded.ID}},
 		&post,
 		201,
 	)
+	if len(post.Images) != 1 || post.Images[0].ScanState != "pending" {
+		t.Fatal("待检附件未随草稿回读")
+	}
 	request(
 		"POST",
 		"/me/whispers/posts/"+post.ID+"/submit",
@@ -250,12 +324,100 @@ func TestPostgresLocalBusiness(t *testing.T) {
 			200,
 		)
 	}
+	wait(func() bool {
+		var delayed int64
+		must(root.Raw(`SELECT count(*) FROM public.work_items w JOIN public.moderation_tasks t ON t.id=w.target_id
+			JOIN public.content_registry c ON c.id=t.content_id WHERE c.kind='whisper_post' AND c.entity_id=?
+			AND w.status='pending' AND w.attempts=0 AND w.version>1 AND t.status='pending'`, post.ID).Scan(&delayed).Error)
+		return delayed > 0
+	})
+	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
+	must(whisper.RecordImageReview(ctx, root, actor, uploaded.ID, "approved"))
+	must(whisper.RecordImageReview(ctx, root, actor, uploaded.ID, "rejected"))
 	approve("whisper_post", post.ID)
 	var public whisper.PublicPost
 	request("GET", "/whispers/posts/"+post.ID, "", nil, &public, 200)
-	if public.Body != "本地原文人工审核" {
-		t.Fatal("人工审核改写了原文")
+	if public.Body != "本地图片人工审核" || len(public.Images) != 1 || public.Images[0].ID != uploaded.ID {
+		t.Fatal("已审图文投影不完整")
 	}
+	oldImage := strings.TrimPrefix(public.Images[0].URL, "/api/v1")
+	codePath := "/whispers/posts/" + post.ID + "/share-code?env_version=trial"
+	request("GET", codePath, "", nil, nil, 401)
+	var issued whisper.ShareCode
+	request("GET", codePath, otherToken, nil, &issued, 200)
+	if len(issued.Image) == 0 || issued.ContentVersion != public.ContentVersion ||
+		codePage != "pages/whispers/detail" || codeScene != strings.ReplaceAll(post.ID, "-", "") || codeEnv != "trial" {
+		t.Fatal("小程序码未绑定实际悄悄话与当前公开版本")
+	}
+	request("GET", "/me/whispers/posts/"+post.ID, token, nil, &post, 200)
+	request("GET", oldImage+"?variant=thumbnail", "", nil, nil, 200)
+	t.Run("单连接池并发读取公开缩略图", func(t *testing.T) {
+		pool, err := app.runtime.database.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousLimit := pool.Stats().MaxOpenConnections
+		pool.SetMaxOpenConns(1)
+		defer pool.SetMaxOpenConns(previousLimit)
+		bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		results := make(chan int, 2)
+		for range 2 {
+			go func() {
+				req := httptest.NewRequestWithContext(bounded, "GET", "/api/v1"+oldImage+"?variant=thumbnail", nil)
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, req)
+				results <- res.Code
+			}()
+		}
+		first, second := <-results, <-results
+		if first != 200 || second != 200 {
+			t.Fatalf("公开缩略图并发读取失败：%d、%d", first, second)
+		}
+	})
+	request("PUT", "/me/whispers/posts/"+post.ID, token, whisper.PostInput{ContentInput: whisper.ContentInput{Body: "本地重审新版", Identity: whisper.IdentityInput{Mode: "anonymous"}}, ExpectedVersion: post.Version}, &post, 200)
+	if len(post.Images) != 1 || post.Images[0].ID != uploaded.ID {
+		t.Fatal("旧客户端编辑丢失图片")
+	}
+	request("GET", oldImage, "", nil, nil, 404)
+	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
+	request("GET", codePath, otherToken, nil, nil, 404)
+	request("POST", "/me/whispers/posts/"+post.ID+"/submit", token, map[string]int64{"expected_version": post.Version}, &post, 202)
+	approve("whisper_post", post.ID)
+	request("GET", "/whispers/posts/"+post.ID, "", nil, &public, 200)
+	if public.Body != "本地重审新版" || len(public.Images) != 1 || public.Images[0].URL == "/api/v1"+oldImage {
+		t.Fatal("旧分享未回到新版或图片URL未更新")
+	}
+	request("GET", oldImage, "", nil, nil, 404)
+	newImage := strings.TrimPrefix(public.Images[0].URL, "/api/v1")
+	request("GET", newImage, "", nil, nil, 200)
+	request("GET", "/me/whispers/posts/"+post.ID, token, nil, &post, 200)
+	request("POST", "/me/whispers/posts/"+post.ID+"/withdraw", token, map[string]int64{"expected_version": post.Version}, &post, 200)
+	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
+	request("GET", newImage, "", nil, nil, 404)
+	request("PUT", "/me/whispers/posts/"+post.ID, token, whisper.PostInput{ContentInput: whisper.ContentInput{Body: "本地移除图片", Identity: whisper.IdentityInput{Mode: "anonymous"}, ImageIDs: []string{}}, ExpectedVersion: post.Version}, &post, 200)
+	if len(post.Images) != 0 {
+		t.Fatal("新客户端明确清空失败")
+	}
+	request("GET", newImage, "", nil, nil, 404)
+	second := uploadImage(token, uuid.NewString(), "image/png", validImage, 200)
+	third := uploadImage(token, uuid.NewString(), "image/png", validImage, 200)
+	fourth := uploadImage(token, uuid.NewString(), "image/png", validImage, 200)
+	edit := whisper.PostInput{ContentInput: whisper.ContentInput{Body: "合成图审核测试", Identity: whisper.IdentityInput{Mode: "anonymous"}, ImageIDs: []string{uploaded.ID, second.ID, third.ID, fourth.ID}}, ExpectedVersion: post.Version}
+	request("PUT", "/me/whispers/posts/"+post.ID, token, edit, nil, 400)
+	edit.ImageIDs = []string{third.ID, uploaded.ID, second.ID}
+	request("PUT", "/me/whispers/posts/"+post.ID, token, edit, &post, 200)
+	if len(post.Images) != 3 || post.Images[0].ID != third.ID || post.Images[2].ID != second.ID {
+		t.Fatal("三张图片未按保存顺序回显")
+	}
+	must(whisper.RecordImageReview(ctx, root, actor, third.ID, "approved"))
+	must(whisper.RecordImageReview(ctx, root, actor, second.ID, "rejected"))
+	request("POST", "/me/whispers/posts/"+post.ID+"/submit", token, map[string]int64{"expected_version": post.Version}, &post, 202)
+	wait(func() bool {
+		var record entity.WhisperPost
+		return root.Where("id=?", post.ID).Take(&record).Error == nil && record.ReviewState == "rejected"
+	})
+	request("GET", "/whispers/posts/"+post.ID, "", nil, nil, 404)
 	var capsule whisper.Capsule
 	request(
 		"POST",
@@ -322,4 +484,10 @@ func TestPostgresLocalBusiness(t *testing.T) {
 		}
 	}
 	t.Log("单DSN组合API、真实PG/Redis、岗位隔离、原文人工审核、本人胶囊及本地删除重启门禁通过；身份为合成fixture")
+}
+
+type whisperCodeFixture func(context.Context, string, string, string) ([]byte, error)
+
+func (f whisperCodeFixture) MiniappCode(ctx context.Context, page, scene, env string) ([]byte, error) {
+	return f(ctx, page, scene, env)
 }

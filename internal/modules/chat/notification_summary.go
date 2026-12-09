@@ -16,8 +16,14 @@ type NotificationSummary struct {
 	UnreadCount int64 `json:"unread_count"`
 }
 
+func recipientNotifications(db *gorm.DB, actor string) *gorm.DB {
+	return db.Model(&entity.Notification{}).Where("recipient_id=?", actor).
+		Where("NOT EXISTS(SELECT 1 FROM public.whisper_notification_refs r WHERE r.notification_id=notifications.id AND r.suppressed)").
+		Where("type<>'feedback_reply' OR EXISTS(SELECT 1 FROM public.feedback f WHERE f.id=notifications.target_ref AND f.account_id=notifications.recipient_id AND f.status='resolved')")
+}
+
 func notificationScope(db *gorm.DB, actor string, now time.Time) (*gorm.DB, error) {
-	q := db.Model(&entity.Notification{}).Where("recipient_id=? AND NOT EXISTS(SELECT 1 FROM public.whisper_notification_refs r WHERE r.notification_id=notifications.id AND r.suppressed)", actor)
+	q := recipientNotifications(db, actor)
 	if e := readChatAllowed(db, actor, now); errors.Is(e, command.ErrForbidden) {
 		q = q.Where("type IN ('penalty_notice','appeal_result','crisis_care')")
 	} else if e != nil {

@@ -275,6 +275,18 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 	publicContent := &PublicContentOptions{}
 	if len(publicOptions) != 0 {
 		publicContent = publicOptions[0]
+		if publicContent != nil {
+			publicContent.shareCodes = shareCodes
+			if _, unavailable := objects.(unavailableObjects); !unavailable {
+				publicContent.mediaObjects = objects
+				if media != nil || environment == "integration" {
+					publicContent.mediaScanner = scanner
+				}
+				if media != nil {
+					publicContent.mediaCheck = media.checkWhisper
+				}
+			}
+		}
 	}
 	router, e = newServiceRouter(ServiceDependencies{
 		PublicContent: publicContent,

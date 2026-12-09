@@ -119,6 +119,8 @@ func guardRollback(tx *gorm.DB) error {
 			predicate = "version NOT IN (1,2)"
 		case "public.display_dictionary_items":
 			predicate = "version <> 1 AND NOT (version=2 AND type='resource_feedback' AND code='valid' AND label='有效')"
+		case "public.content_publishing_policy":
+			predicate = "version <> 1 OR NOT whisper_requires_verification OR NOT wish_requires_verification OR comment_requires_verification"
 		case "public.interaction_block_policy":
 			predicate = "opaque_enabled OR switched_at IS NOT NULL"
 		case "public.module_guides":

@@ -44,37 +44,10 @@ func RegisterWishImages(r *gin.Engine, service WishImageAPI) error {
 		if !ok {
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, wish.ImageMaxBytes+(64<<10))
-		reader, e := c.Request.MultipartReader()
-		if e != nil {
-			adminError(c, command.ErrInvalid)
-			return
-		}
-		part, e := reader.NextPart()
-		if e != nil || part.FormName() != "file" || part.FileName() == "" {
-			adminError(c, command.ErrInvalid)
-			return
-		}
-		data, e := io.ReadAll(io.LimitReader(part, wish.ImageMaxBytes+1))
+		data, media, e := readImageUpload(c, wish.ImageMaxBytes)
 		defer clear(data)
-		if e != nil || len(data) == 0 || len(data) > wish.ImageMaxBytes {
-			adminError(c, command.ErrInvalid)
-			return
-		}
-		media, parameters, e := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		if e != nil || len(parameters) > 0 {
-			adminError(c, command.ErrInvalid)
-			return
-		}
-		if media == "application/octet-stream" {
-			media = http.DetectContentType(data)
-		}
-		if media != "image/jpeg" && media != "image/png" {
-			adminError(c, command.ErrInvalid)
-			return
-		}
-		if _, e = reader.NextPart(); !errors.Is(e, io.EOF) {
-			adminError(c, command.ErrInvalid)
+		if e != nil {
+			adminError(c, e)
 			return
 		}
 		out, e := service.UploadImage(c.Request.Context(), token, key, c.GetString("request_id"), media, bytes.NewReader(data))
@@ -119,4 +92,39 @@ func RegisterAdminWishImages(r *gin.Engine, read func(context.Context, string, s
 		}
 		c.Data(http.StatusOK, http.DetectContentType(data), data)
 	})
+}
+
+func readImageUpload(c *gin.Context, maxBytes int64) (_ []byte, _ string, err error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes+(64<<10))
+	reader, e := c.Request.MultipartReader()
+	if e != nil {
+		return nil, "", command.ErrInvalid
+	}
+	part, e := reader.NextPart()
+	if e != nil || part.FormName() != "file" || part.FileName() == "" {
+		return nil, "", command.ErrInvalid
+	}
+	data, e := io.ReadAll(io.LimitReader(part, maxBytes+1))
+	defer func() {
+		if err != nil {
+			clear(data)
+		}
+	}()
+	if e != nil || len(data) == 0 || int64(len(data)) > maxBytes {
+		return nil, "", command.ErrInvalid
+	}
+	media, parameters, e := mime.ParseMediaType(part.Header.Get("Content-Type"))
+	if e != nil || len(parameters) > 0 {
+		return nil, "", command.ErrInvalid
+	}
+	if media == "application/octet-stream" {
+		media = http.DetectContentType(data)
+	}
+	if media != "image/jpeg" && media != "image/png" {
+		return nil, "", command.ErrInvalid
+	}
+	if _, e = reader.NextPart(); !errors.Is(e, io.EOF) {
+		return nil, "", command.ErrInvalid
+	}
+	return data, media, nil
 }

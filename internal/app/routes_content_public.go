@@ -18,9 +18,13 @@ import (
 type PublicContentOptions struct {
 	Cache contentquery.CandidateCache
 
-	wishes   *wish.Service
-	whispers *whisper.Service
-	stories  bool
+	wishes       *wish.Service
+	whispers     *whisper.Service
+	stories      bool
+	mediaObjects whisper.ImageObjects
+	mediaScanner whisper.ImageScanner
+	mediaCheck   command.PublicImageCheck
+	shareCodes   whisper.ShareCodes
 }
 
 // AttachWhispers 将独立树洞入口的领域服务加入同一热点榜单。
@@ -30,7 +34,11 @@ func (o *PublicContentOptions) AttachWhispers(api *WhisperAPI) {
 
 func (o *PublicContentOptions) attachWhisper(service *whisper.Service) {
 	o.whispers = service
+	service.SetShareCodes(o.shareCodes)
 	service.SetCandidateCache(o.Cache)
+	if o.mediaObjects != nil {
+		service.SetImages(o.mediaObjects, o.mediaScanner, o.mediaCheck)
+	}
 	if o.wishes != nil {
 		service.SetPublicBlockSource(o.wishes.ResolveBlockSource)
 	}

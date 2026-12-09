@@ -121,6 +121,7 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 	var topics contentquery.VersionTopics
 	var snapshot whisper.CommentIdentitySnapshot
 	valid, input := false, false
+	var deferVersion int64
 	prep := w.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
 		var n int64
 		e := db.Raw(
@@ -160,6 +161,16 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 		if e != nil || !ok || r.task.Status != "pending" {
 			return e
 		}
+		if r.registry.Kind == "whisper_post" {
+			state, e := whisper.ReviewImageState(ctx, db, r.ID, r.ContentVersion)
+			if e != nil {
+				return e
+			}
+			if state == "pending" {
+				deferVersion = work.Version
+				return nil
+			}
+		}
 		rules, e = readCachedRules(db, &w.wordlists)
 		if e != nil {
 			return e
@@ -179,6 +190,16 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 			return out, durable.ErrUnavailable
 		}
 		return durable.Consumption{Missing: true}, nil
+	}
+	if prep == nil && deferVersion > 0 {
+		// 待回调不占用技术故障重试次数，旧事件只允许延后它自己的未终结工单。
+		err := w.db.WithContext(ctx).Model(&entity.WorkItem{}).
+			Where("id=? AND version=? AND status IN ('pending','retry_wait','leased')", event.CorrelationID, deferVersion).
+			Updates(map[string]any{"next_at": gorm.Expr("clock_timestamp()+interval '3 seconds'"), "version": gorm.Expr("version+1")}).Error
+		if err != nil {
+			return out, durable.ErrUnavailable
+		}
+		return durable.Consumption{Deferred: true}, nil
 	}
 	var a *WhisperAssessment
 	var scan *entity.ModerationScan
@@ -337,10 +358,28 @@ func (w *WhisperWorker) consumer(scan *entity.ModerationScan, a *WhisperAssessme
 		state := "pending"
 		taskState := "human_required"
 		var decision any
+		var reason, revision any
+		mediaState := "approved"
+		if r.registry.Kind == "whisper_post" {
+			mediaState, e = whisper.ReviewImageState(ctx, db, r.ID, r.ContentVersion)
+			if e != nil {
+				return "", e
+			}
+			if mediaState == "pending" {
+				return "", durable.ErrTemporary
+			}
+		}
 		if a.CrisisHit {
 			if _, e = captureWhisperCrisis(ctx, db, w.codec, r, tx.Now(), a.WordlistEvidence); e != nil {
 				return "", e
 			}
+		} else if mediaState != "approved" {
+			state, taskState, decision = "rejected", "rejected", "rejected"
+			reason = "有图片未通过安全检测"
+			if mediaState == "expired" {
+				reason = "有图片未能在检测时限内确认"
+			}
+			revision = "请移除或重新上传有问题的图片后再提交"
 		} else if !a.SchoolRelated && !a.OrdinaryHit && !r.task.WeChatManualReview {
 			state = "approved"
 			taskState = "approved"
@@ -350,7 +389,7 @@ func (w *WhisperWorker) consumer(scan *entity.ModerationScan, a *WhisperAssessme
 			return "", e
 		}
 		e = db.Model(&entity.ModerationTask{}).Where("id=?", r.task.ID).
-			Updates(map[string]any{"status": taskState, "decision": decision, "version": gorm.Expr("version+1")}).
+			Updates(map[string]any{"status": taskState, "decision": decision, "reason": reason, "revision_suggestion": revision, "version": gorm.Expr("version+1")}).
 			Error
 		return durable.Complete, e
 	}}, w.cfg.Consumer)
@@ -381,6 +420,12 @@ func (w *WhisperWorker) ProcessCrisisDelivery(ctx context.Context) (bool, error)
 
 // applyWhisperReview 仅消费已审核候选；胶囊只改变审核状态，不改写原文或提前解锁。
 func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Codec, r whisperSource, a WhisperAssessment, state string, humanApproved bool, now time.Time) error {
+	if state == "approved" && r.registry.Kind == "whisper_post" {
+		if err := whisper.VerifyReviewImages(ctx, db, r.ID, r.ContentVersion); err != nil {
+			return err
+		}
+	}
+
 	if e := db.Model(&entity.ContentRegistry{}).Where("id=?", r.registry.ID).
 		Update("status", map[string]string{"pending": "human_required", "approved": "approved", "rejected": "rejected"}[state]).
 		Error; e != nil {

@@ -21,7 +21,7 @@ func ApplyApprovedPublication(ctx context.Context, db *gorm.DB, id string, conte
 	if !a.row.PublishIntent || a.snapshot.State != Ready || a.row.CurrentContentVersion != contentVersion {
 		return a.snapshot.State, nil
 	}
-	if !ordinary(a.owner, a.snapshot) || !reviewReady(a.snapshot) {
+	if !publicationEligible(a.owner, a.snapshot) || !reviewReady(a.snapshot) {
 		return a.snapshot.State, nil
 	}
 	if err = validateBoundImages(ctx, db, id, contentVersion); err != nil {

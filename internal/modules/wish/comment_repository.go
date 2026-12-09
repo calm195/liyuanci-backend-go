@@ -72,7 +72,7 @@ func visibleWishComments(ctx context.Context, db *gorm.DB, now time.Time) *gorm.
 		Joins("JOIN public.wishes w ON w.id=c.wish_id AND w.current_content_version=c.parent_content_version").
 		Joins("JOIN public.wish_versions v ON v.wish_id=w.id AND v.content_version=w.current_content_version").
 		Joins("JOIN public.accounts ca ON ca.id=c.author_id AND ca.lifecycle='active'").
-		Joins("JOIN public.accounts wa ON wa.id=w.owner_id AND wa.lifecycle='active' AND wa.verification='verified'").
+		Joins("JOIN public.accounts wa ON wa.id=w.owner_id AND wa.lifecycle='active' AND (wa.verification='verified' OR v.verification_waiver_version IS NOT NULL)").
 		Where(`c.status='published' AND c.published_at IS NOT NULL AND cv.public_body IS NOT NULL
  AND w.state='published' AND w.draft_deleted_at IS NULL AND w.expires_at>? AND v.moderation_status='approved' AND v.public_body IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM public.penalties p WHERE p.account_id IN(ca.id,wa.id) AND p.revoked_at IS NULL AND p.action_kind IN('mute','ban') AND p.starts_at<=? AND (p.ends_at IS NULL OR p.ends_at>?))
@@ -115,11 +115,13 @@ func WishCommentEligible(ctx context.Context, db *gorm.DB, c entity.WishComment,
 	}
 	var n int64
 	e := db.Raw(`SELECT
- (SELECT count(*) FROM public.accounts WHERE id=? AND lifecycle='active' AND verification='verified')-
+ (SELECT count(*) FROM public.accounts wa
+    JOIN public.wish_versions v ON v.wish_id=? AND v.content_version=?
+    WHERE wa.id=? AND wa.lifecycle='active' AND (wa.verification='verified' OR v.verification_waiver_version IS NOT NULL))-
  (SELECT count(*) FROM public.penalties WHERE account_id IN(?,?) AND revoked_at IS NULL AND action_kind IN('mute','ban') AND starts_at<=? AND (ends_at IS NULL OR ends_at>?))-
  (SELECT count(*) FROM public.blocks WHERE (owner_id=? AND target_id=?) OR (owner_id=? AND target_id=?))-
  (SELECT count(*) FROM public.content_restrictions x JOIN public.content_registry r ON r.id=x.content_id WHERE x.active AND ((r.kind='wish' AND r.entity_id=?) OR (r.kind='wish_comment' AND r.entity_id=?)))-
- (SELECT count(*) FROM public.privacy_holds WHERE status='active' AND ((target_kind='wish' AND target_id=?) OR (target_kind='wish_comment' AND target_id=?)))`, w.OwnerID, w.OwnerID, c.AuthorID, now, now, c.AuthorID, w.OwnerID, w.OwnerID, c.AuthorID, w.ID, c.ID, w.ID, c.ID).Scan(&n).Error
+ (SELECT count(*) FROM public.privacy_holds WHERE status='active' AND ((target_kind='wish' AND target_id=?) OR (target_kind='wish_comment' AND target_id=?)))`, w.ID, c.ParentContentVersion, w.OwnerID, w.OwnerID, c.AuthorID, now, now, c.AuthorID, w.OwnerID, w.OwnerID, c.AuthorID, w.ID, c.ID, w.ID, c.ID).Scan(&n).Error
 	if e != nil || n != 1 {
 		return false, e
 	}

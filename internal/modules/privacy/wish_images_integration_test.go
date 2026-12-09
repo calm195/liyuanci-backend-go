@@ -32,6 +32,10 @@ func (objects *cleanupImages) RemoveWishImage(_ context.Context, key string) err
 	return nil
 }
 
+func (objects *cleanupImages) RemoveWhisperImage(ctx context.Context, key string) error {
+	return objects.RemoveWishImage(ctx, key)
+}
+
 // TestPostgresWishImageCleanup 验证真实行锁与清理状态；外部对象删除使用可控失败适配器。
 func TestPostgresWishImageCleanup(t *testing.T) {
 	dsn := testconfig.Value("wish_lifecycle_test_dsn")
@@ -120,4 +124,36 @@ func TestPostgresWishImageCleanup(t *testing.T) {
 	if remaining != 0 {
 		t.Fatal("租约到期后遗留上传未清理")
 	}
+
+	t.Run("悄悄话上传清理重试", func(t *testing.T) {
+		syntheticOwner := uuid.NewString()
+		must(root.Create(&entity.Account{ID: syntheticOwner, Nickname: "悄悄话合成图片清理"}).Error)
+		id := uuid.NewString()
+		row := entity.WhisperImage{ID: id, OwnerID: &syntheticOwner, ObjectKey: "whisper-images/" + id, ByteSize: 128,
+			Width: 32, Height: 32, ScanState: "approved", InstalledAt: &now, RemovableAfter: now.Add(-time.Hour)}
+		must(root.Create(&row).Error)
+		media := &cleanupImages{fail: true}
+		service.cfg.WhisperImageObjects = media
+		if err := service.cleanNextWhisperImage(ctx); err == nil {
+			t.Fatal("未保留外部删除失败")
+		}
+		must(root.Where("id=?", id).Take(&row).Error)
+		if row.CleanupStartedAt == nil || row.RemovedAt != nil {
+			t.Fatal("外部删除失败后对象状态错误")
+		}
+		media.fail = false
+		must(root.Model(&entity.WhisperImage{}).Where("id=?", id).Update("removable_after", now.Add(-time.Hour)).Error)
+		must(service.cleanNextWhisperImage(ctx))
+		must(root.Where("id=?", id).Take(&row).Error)
+		if row.RemovedAt == nil || len(media.keys) != 2 || media.keys[0] != row.ObjectKey || media.keys[1] != row.ObjectKey {
+			t.Fatal("外部删除重试未沿用同一对象")
+		}
+		must(root.Where("id=?", syntheticOwner).Delete(&entity.Account{}).Error)
+		must(root.Model(&entity.WhisperImage{}).Where("id=?", id).Update("removable_after", now.Add(-time.Hour)).Error)
+		must(service.cleanNextWhisperImage(ctx))
+		must(root.Model(&entity.WhisperImage{}).Where("id=?", id).Count(&remaining).Error)
+		if remaining != 0 || len(media.keys) != 2 {
+			t.Fatal("注销后的引用未清理或重复删除已确认对象")
+		}
+	})
 }

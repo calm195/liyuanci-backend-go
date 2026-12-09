@@ -35,23 +35,24 @@ func (Wish) TableName() string { return "public.wishes" }
 
 // WishVersion 映射 public.wish_versions，字段注释描述数据库持久化语义。
 type WishVersion struct {
-	TopicsCipher           json.RawMessage `gorm:"column:topics_cipher;type:jsonb;comment:按本内容版本加密的独立话题及标题来源" json:"-"`
-	PublicTopics           json.RawMessage `gorm:"column:public_topics;type:jsonb;comment:当前版本审核通过的话题原始拼写和顺序" json:"-"`
-	PublicTitleTopics      json.RawMessage `gorm:"column:public_title_topics;type:jsonb;comment:已审话题中来自标题的有序子集" json:"-"`
-	PublicTitle            *string         `gorm:"column:public_title;type:text;comment:当前版本已审标题" json:"-"`
-	PublicRewardText       *string         `gorm:"column:public_reward_text;type:text;comment:当前版本已审自定义报答" json:"-"`
-	ReviewTaskID           *string         `gorm:"column:review_task_id;type:uuid;comment:当前显式送审任务引用，旧任务不能覆盖本版本的新审核轮次" json:"-"`
-	WishID                 string          `gorm:"column:wish_id;type:uuid;primaryKey;autoIncrement:false;comment:所属心愿" json:"-"`
-	ContentVersion         int64           `gorm:"column:content_version;type:bigint;primaryKey;autoIncrement:false;comment:内容版本" json:"-"`
-	BodyCipher             json.RawMessage `gorm:"column:body_cipher;type:jsonb;not null;comment:原始心愿正文，保存信封密文而非明文" json:"-"`
-	PublicBody             *string         `gorm:"column:public_body;type:text;comment:审核脱敏正文，原始密文长度仍须服务层验证" json:"-"`
-	IdentityTags           json.RawMessage `gorm:"column:identity_tags;type:jsonb;not null;default:'{}';comment:经审核允许的最小展示标签，不得包含完整身份" json:"-"`
-	RewardMethod           string          `gorm:"column:reward_method;type:text;not null;default:'sincere_thanks';comment:报答方式" json:"-"`
-	ModerationStatus       string          `gorm:"column:moderation_status;type:text;not null;default:'pending';comment:当前内容审核状态" json:"-"`
-	WordlistVersion        *string         `gorm:"column:wordlist_version;type:uuid;comment:采用的词库发布版本引用" json:"-"`
-	SchoolRelated          *bool           `gorm:"column:school_related;type:boolean;comment:涉校判定结果，未完成时为空而非默认否" json:"-"`
-	SchoolDetectionVersion string          `gorm:"column:school_detection_version;type:text;not null;comment:涉校检测器版本" json:"-"`
-	SchoolDetectionState   string          `gorm:"column:school_detection_state;type:text;not null;default:'pending';comment:涉校判定状态" json:"-"`
+	VerificationWaiverVersion *int64          `gorm:"column:verification_waiver_version;type:bigint;comment:免认证送审采用的策略版本" json:"-"`
+	TopicsCipher              json.RawMessage `gorm:"column:topics_cipher;type:jsonb;comment:按本内容版本加密的独立话题及标题来源" json:"-"`
+	PublicTopics              json.RawMessage `gorm:"column:public_topics;type:jsonb;comment:当前版本审核通过的话题原始拼写和顺序" json:"-"`
+	PublicTitleTopics         json.RawMessage `gorm:"column:public_title_topics;type:jsonb;comment:已审话题中来自标题的有序子集" json:"-"`
+	PublicTitle               *string         `gorm:"column:public_title;type:text;comment:当前版本已审标题" json:"-"`
+	PublicRewardText          *string         `gorm:"column:public_reward_text;type:text;comment:当前版本已审自定义报答" json:"-"`
+	ReviewTaskID              *string         `gorm:"column:review_task_id;type:uuid;comment:当前显式送审任务引用，旧任务不能覆盖本版本的新审核轮次" json:"-"`
+	WishID                    string          `gorm:"column:wish_id;type:uuid;primaryKey;autoIncrement:false;comment:所属心愿" json:"-"`
+	ContentVersion            int64           `gorm:"column:content_version;type:bigint;primaryKey;autoIncrement:false;comment:内容版本" json:"-"`
+	BodyCipher                json.RawMessage `gorm:"column:body_cipher;type:jsonb;not null;comment:原始心愿正文，保存信封密文而非明文" json:"-"`
+	PublicBody                *string         `gorm:"column:public_body;type:text;comment:审核脱敏正文，原始密文长度仍须服务层验证" json:"-"`
+	IdentityTags              json.RawMessage `gorm:"column:identity_tags;type:jsonb;not null;default:'{}';comment:经审核允许的最小展示标签，不得包含完整身份" json:"-"`
+	RewardMethod              string          `gorm:"column:reward_method;type:text;not null;default:'sincere_thanks';comment:报答方式" json:"-"`
+	ModerationStatus          string          `gorm:"column:moderation_status;type:text;not null;default:'pending';comment:当前内容审核状态" json:"-"`
+	WordlistVersion           *string         `gorm:"column:wordlist_version;type:uuid;comment:采用的词库发布版本引用" json:"-"`
+	SchoolRelated             *bool           `gorm:"column:school_related;type:boolean;comment:涉校判定结果，未完成时为空而非默认否" json:"-"`
+	SchoolDetectionVersion    string          `gorm:"column:school_detection_version;type:text;not null;comment:涉校检测器版本" json:"-"`
+	SchoolDetectionState      string          `gorm:"column:school_detection_state;type:text;not null;default:'pending';comment:涉校判定状态" json:"-"`
 }
 
 // TableName 返回显式 schema 与表名，避免 search_path 影响实体定位。

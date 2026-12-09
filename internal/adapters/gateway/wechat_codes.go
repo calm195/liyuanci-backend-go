@@ -48,7 +48,7 @@ func (w *WeChat) MiniappCode(ctx context.Context, page, scene, env string) (out 
 	}()
 	_, sceneErr := hex.DecodeString(scene)
 	if len(scene) != 32 || sceneErr != nil ||
-		(page != "pages/wish-detail/index" && page != "pages/stories/index") ||
+		(page != "pages/wish-detail/index" && page != "pages/stories/index" && page != "pages/whispers/detail") ||
 		(env != "develop" && env != "trial" && env != "release") {
 		return nil, command.ErrInvalid
 	}

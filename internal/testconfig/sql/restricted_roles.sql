@@ -505,6 +505,13 @@ GRANT UPDATE(version) ON public.resource_categories,public.resource_materials TO
 GRANT SELECT,INSERT,UPDATE ON public.resource_categories,public.resource_materials TO liyuanci_admin_api;
 GRANT SELECT,INSERT,UPDATE ON public.resource_feedback TO liyuanci_api;
 GRANT SELECT,DELETE ON public.resource_feedback TO liyuanci_admin_api,liyuanci_privacy_maintenance;
+DO $$ BEGIN
+    IF to_regclass('public.feedback') IS NOT NULL THEN
+        ALTER TABLE public.feedback OWNER TO liyuanci_migrator;
+        GRANT SELECT (id,account_id,status) ON public.feedback TO liyuanci_api;
+        GRANT SELECT (id,account_id), DELETE ON public.feedback TO liyuanci_privacy_maintenance;
+    END IF;
+END $$;
 GRANT SELECT,INSERT ON public.resource_audits TO liyuanci_admin_api;
 DROP POLICY IF EXISTS resource_categories_scope ON public.resource_categories;
 CREATE POLICY resource_categories_scope ON public.resource_categories TO liyuanci_api,liyuanci_admin_api USING(true) WITH CHECK(true);
@@ -786,3 +793,30 @@ GRANT EXECUTE ON FUNCTION public.admin_wish_support_count(uuid),public.admin_whi
 ALTER TABLE public.resource_submission_qr OWNER TO liyuanci_migrator;
 GRANT SELECT ON public.resource_submission_qr TO liyuanci_api;
 GRANT SELECT, INSERT, UPDATE ON public.resource_submission_qr TO liyuanci_admin_api;
+
+-- 旧隔离权限夹具覆盖带图草稿、审核读取及注销后的对象回收。
+DO $$ BEGIN
+    IF to_regclass('public.whisper_images') IS NOT NULL THEN
+        ALTER TABLE public.whisper_images OWNER TO liyuanci_migrator;
+        ALTER TABLE public.whisper_version_images OWNER TO liyuanci_migrator;
+        GRANT SELECT ON public.whisper_images,public.whisper_version_images TO liyuanci_api,liyuanci_admin_api,liyuanci_crisis_api,liyuanci_domain_worker,liyuanci_privacy_maintenance;
+        GRANT INSERT,UPDATE ON public.whisper_images TO liyuanci_api;
+        GRANT SELECT,INSERT,DELETE ON public.whisper_version_images TO liyuanci_api;
+        GRANT UPDATE ON public.whisper_images TO liyuanci_domain_worker;
+        GRANT UPDATE,DELETE ON public.whisper_images TO liyuanci_privacy_maintenance;
+    END IF;
+END $$;
+
+-- 旧隔离权限夹具覆盖公开发布认证策略与超管变更。
+DO $$ BEGIN
+    IF to_regclass('public.content_publishing_policy') IS NOT NULL THEN
+        ALTER TABLE public.content_publishing_policy OWNER TO liyuanci_migrator;
+        ALTER TABLE public.content_publishing_policy_actions OWNER TO liyuanci_migrator;
+        GRANT SELECT ON public.content_publishing_policy TO liyuanci_api,liyuanci_admin_api,liyuanci_identity_maintenance;
+        GRANT UPDATE ON public.content_publishing_policy TO liyuanci_admin_api;
+        GRANT SELECT,INSERT ON public.content_publishing_policy_actions TO liyuanci_admin_api;
+        GRANT SELECT(verification_waiver_version) ON public.whisper_post_versions TO liyuanci_admin_api,liyuanci_crisis_api;
+        GRANT UPDATE(verification_waiver_version) ON public.whisper_post_versions TO liyuanci_api;
+        GRANT UPDATE(admitted_unverified) ON public.command_receipts TO liyuanci_api;
+    END IF;
+END $$;

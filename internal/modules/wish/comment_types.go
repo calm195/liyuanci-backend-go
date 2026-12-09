@@ -21,6 +21,7 @@ type CommentIdentity struct {
 
 // Comment 是本人状态或当前公开评论的安全投影；屏障下正文为空。
 type Comment struct {
+	AuthorUnverified     bool            `json:"author_unverified,omitempty"`
 	ID                   string          `json:"id"`
 	WishID               string          `json:"wish_id"`
 	Version              int64           `json:"version"`

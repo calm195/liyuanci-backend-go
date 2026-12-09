@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"slices"
@@ -673,6 +674,162 @@ func TestPostgresVerification(t *testing.T) {
 	if count != 3 {
 		t.Fatal("历史结果独立留迹缺失", count)
 	}
+	t.Run("身份审核明文片段查询与稳定排序", func(t *testing.T) {
+		const path = "/api/v1/admin/identity-reviews/query"
+		read := func(body, credential string, code int) verification.Page {
+			t.Helper()
+			w := request("POST", path, credential, body)
+			if w.Code != code || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("审核查询状态 %d，应为 %d：%s", w.Code, code, w.Body.String())
+			}
+			if w.Code != 200 {
+				if bytes.Contains(w.Body.Bytes(), []byte("SYNTHETIC_")) {
+					t.Fatal("审核查询失败泄露了材料")
+				}
+				return verification.Page{}
+			}
+			var envelope struct{ Data verification.Page }
+			if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(w.Body.Bytes(), []byte("asset_id")) || bytes.Contains(w.Body.Bytes(), []byte("account_id")) {
+				t.Fatal("审核查询泄露了后台引用")
+			}
+			return envelope.Data
+		}
+		thirdResult, err := student.Current(ctx, thirdToken, "identity_search_fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec("UPDATE public.identity_reviews SET created_at='2022-06-03' WHERE id=?", thirdResult.RequestID)
+		exec("UPDATE public.identity_reviews SET created_at='2022-06-01' WHERE id=?", second.RequestID)
+		pendingPage := read(`{"view":"pending","page":1,"limit":1}`, adminToken, 200)
+		if pendingPage.Total == nil || *pendingPage.Total != 3 || len(pendingPage.Items) != 1 || pendingPage.Items[0].ID != second.RequestID {
+			t.Fatalf("待审核未按首次申请时间升序：%+v", pendingPage)
+		}
+		read(`{"view":"pending","page":1,"limit":1,"name":"SYNTHETIC"}`, adminToken, 400)
+		read(`{"view":"history","page":1,"limit":1,"student_number":"01x"}`, adminToken, 400)
+		read(`{"view":"history","page":1,"limit":1}`, token, 401)
+		if _, err = admin.Decide(ctx, adminToken, "identity-search-reject", "identity_search_fixture", second.RequestID, rollbackInput); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = admin.Decide(ctx, adminToken, "identity-search-approve", "identity_search_fixture", thirdResult.RequestID,
+			verification.Decision{Decision: "approved", ExpectedVersion: thirdResult.Version}); err != nil {
+			t.Fatal(err)
+		}
+		exec("UPDATE public.identity_reviews SET created_at='2022-06-02', reviewed_at='2022-07-02' WHERE id=?", result.RequestID)
+		exec("UPDATE public.identity_reviews SET reviewed_at='2022-07-01' WHERE id=?", second.RequestID)
+		exec("UPDATE public.identity_reviews SET created_at='2022-06-02', reviewed_at=NULL WHERE id=?", thirdResult.RequestID)
+		end := []string{result.RequestID, thirdResult.RequestID}
+		slices.Sort(end)
+		for _, sample := range []struct {
+			body string
+			want []string
+		}{
+			{`{"view":"history","page":1,"limit":3}`, []string{result.RequestID, second.RequestID, thirdResult.RequestID}},
+			{`{"view":"history","page":1,"limit":3,"sort_by":"reviewed_at","sort_order":"asc"}`, []string{second.RequestID, result.RequestID, thirdResult.RequestID}},
+			{`{"view":"history","page":1,"limit":3,"sort_by":"created_at","sort_order":"asc"}`, append([]string{second.RequestID}, end...)},
+			{`{"view":"history","page":1,"limit":3,"sort_by":"created_at","sort_order":"desc"}`, append(slices.Clone(end), second.RequestID)},
+		} {
+			resultPage := read(sample.body, adminToken, 200)
+			var ids []string
+			for _, item := range resultPage.Items {
+				ids = append(ids, item.ID)
+			}
+			if resultPage.Total == nil || *resultPage.Total != 3 || !slices.Equal(ids, sample.want) {
+				t.Fatalf("时间排序或同时间次序错误：%s，得到 %v，应为 %v", sample.body, ids, sample.want)
+			}
+		}
+		match := read(`{"view":"history","page":2,"limit":1,"name":" ETIC_ ","student_number":" 0000 "}`, adminToken, 200)
+		if match.Total == nil || *match.Total != 3 || len(match.Items) != 1 || match.Items[0].ID != second.RequestID {
+			t.Fatalf("全量匹配未正确跨页：%+v", match)
+		}
+		match = read(`{"view":"history","page":9,"limit":1,"name":"_OTH","student_number":"00001","decision":"rejected"}`, adminToken, 200)
+		if match.Total == nil || *match.Total != 1 || match.Page != 1 || len(match.Items) != 1 || match.Items[0].ID != second.RequestID {
+			t.Fatalf("姓名和前导零片段与结果未求交集：%+v", match)
+		}
+		match = read(`{"view":"history","page":1,"limit":1,"name":"%","student_number":"00001"}`, adminToken, 200)
+		if match.Total == nil || *match.Total != 0 || len(match.Items) != 0 {
+			t.Fatalf("姓名含通配符未按字面匹配：%+v", match)
+		}
+		exec("REVOKE INSERT ON public.access_audits FROM liyuanci_admin_api")
+		defer exec("GRANT INSERT ON public.access_audits TO liyuanci_admin_api")
+		read(`{"view":"history","page":1,"limit":1,"student_number":"0000"}`, adminToken, 503)
+	})
+	t.Run("身份审核千条检索与锁等待", func(t *testing.T) {
+		const size = 1024
+		createdAt := time.Now().UTC().Add(-time.Hour)
+		accounts := make([]entity.Account, 0, size)
+		assets := make([]entity.Asset, 0, size)
+		reviews := make([]entity.IdentityReview, 0, size)
+		for i := 0; i < size; i++ {
+			owner, assetID, reviewID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			accounts = append(accounts, entity.Account{ID: owner, Nickname: "审核规模测试"})
+			assets = append(assets, entity.Asset{ID: assetID, OwnerID: owner, Purpose: "student_card", Status: "active",
+				ScanStatus: "approved", EncryptedObjectKey: json.RawMessage(`{"fixture":true}`), ObjectVersion: "fixture", WrappedKeyRef: "fixture"})
+			data, _ := json.Marshal(map[string]string{"name": "SYNTHETIC_QUEUE_SAMPLE", "student_number": fmt.Sprintf("209900%06d", i)})
+			envelope, err := codec.Encrypt(ctx, securedata.Binding{Purpose: "identity_review", ObjectID: reviewID, Version: 1}, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encrypted, _ := json.Marshal(envelope)
+			reviews = append(reviews, entity.IdentityReview{ID: reviewID, AccountID: owner, AssetID: assetID, Version: 1,
+				Status: "approved", CreatedAt: createdAt, ReviewedAt: &createdAt, DataCipher: encrypted})
+		}
+		if err := root.Transaction(func(tx *gorm.DB) error {
+			for _, rows := range []any{&accounts, &assets, &reviews} {
+				if err := tx.CreateInBatches(rows, 128).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		filter := verification.SearchInput{View: "history", Page: 12, Limit: 50, Name: "QUEUE_", StudentNumber: "9900"}
+		start := time.Now()
+		result, err := admin.SearchReviews(ctx, adminToken, "identity_search_parallel", filter)
+		elapsed := time.Since(start)
+		if err != nil || result.Total == nil || *result.Total != size || len(result.Items) != 50 || result.Page != 12 {
+			t.Fatalf("全量候选片段查询失败：%v，返回 %d 行", err, len(result.Items))
+		}
+		t.Logf("%d 条候选、命中 %d 条、返回 50 行，本机查询 %s", size, *result.Total, elapsed)
+		parallel := make(chan error, 2)
+		for page := 1; page <= 2; page++ {
+			input := filter
+			input.Page = page
+			go func() {
+				p, err := admin.SearchReviews(ctx, adminToken, "identity_search_concurrent", input)
+				if err == nil && (p.Total == nil || *p.Total != size || len(p.Items) != 50 || p.Page != input.Page) {
+					err = errors.New("并发页码或总数不一致")
+				}
+				parallel <- err
+			}()
+		}
+		for range 2 {
+			if err = <-parallel; err != nil {
+				t.Fatal(err)
+			}
+		}
+		blocker := root.Begin()
+		defer blocker.Rollback()
+		var locked string
+		if err = blocker.Raw("SELECT id FROM public.admin_accounts WHERE id=? FOR UPDATE", actor).Scan(&locked).Error; err != nil {
+			t.Fatal(err)
+		}
+		start = time.Now()
+		w := request("POST", "/api/v1/admin/identity-reviews/query", adminToken, `{"view":"history","page":1,"limit":50,"name":"QUEUE_"}`)
+		if w.Code != 503 || !bytes.Contains(w.Body.Bytes(), []byte("DEPENDENCY_UNAVAILABLE")) || bytes.Contains(w.Body.Bytes(), []byte("SYNTHETIC_")) {
+			t.Fatalf("锁等待超时未返回可重试响应：%d %s", w.Code, w.Body.String())
+		}
+		t.Logf("锁等待 %s 后返回 HTTP 503", time.Since(start))
+		if err = blocker.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		if result, err = admin.SearchReviews(ctx, adminToken, "identity_search_retry", filter); err != nil || result.Total == nil || *result.Total != size {
+			t.Fatal("锁释放后查询不可重试", err)
+		}
+	})
 	var rows []entity.IdentityReview
 	root.Find(&rows)
 	for _, r := range rows {

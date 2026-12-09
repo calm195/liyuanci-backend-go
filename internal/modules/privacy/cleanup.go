@@ -102,6 +102,7 @@ OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE 
 	}{
 
 		{&entity.IdentityReview{}, "account_id=?"},
+		{&entity.Feedback{}, "account_id=?"},
 		{&entity.LearningApplication{}, "applicant_id=?"},
 		{&entity.LearningOfferingComment{}, "author_id=?"},
 		{&entity.Penalty{}, "account_id=?"},
@@ -179,6 +180,7 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.MatchmakingAudit{}, "actor_id=? OR subject_ref IN ?", []any{id, g.refs}},
 		{&entity.MatchmakingOpen{}, "account_id=? OR task_id IN ?", []any{id, g.matchmakingTasks}},
 		{&entity.ResourceFeedback{}, "account_id=?", []any{id}},
+		{&entity.Feedback{}, "account_id=?", []any{id}},
 		{&entity.ResourceAudit{}, "(operation LIKE 'learning.application.%' OR operation LIKE 'learning.comment.%') AND target_id IN ?", []any{g.refs}},
 		{&entity.LearningApplication{}, "applicant_id=?", []any{id}},
 		{&entity.LearningOfferingComment{}, "author_id=?", []any{id}},
@@ -260,6 +262,9 @@ func cleanAccount(db *gorm.DB, id string) error {
 		return e
 	}
 	if e = db.Model(&entity.WishImage{}).Where("owner_id=? AND installed_at IS NOT NULL AND removed_at IS NULL", id).Update("removable_after", gorm.Expr("clock_timestamp()")).Error; e != nil {
+		return e
+	}
+	if e = db.Model(&entity.WhisperImage{}).Where("owner_id=? AND removed_at IS NULL", id).Update("removable_after", gorm.Expr("clock_timestamp()")).Error; e != nil {
 		return e
 	}
 	return deleteRows(db, &entity.Account{}, "id=? AND lifecycle='deleting'", id)
@@ -642,6 +647,9 @@ func (s *Service) Run(ctx context.Context, scope string, interval time.Duration)
 		}
 		if scope == "account" && s.cfg.WishImageObjects != nil {
 			_ = s.cleanNextWishImage(ctx)
+		}
+		if scope == "account" && s.cfg.WhisperImageObjects != nil {
+			_ = s.cleanNextWhisperImage(ctx)
 		}
 		if scope == "account" && s.cfg.ResourceObjects != nil {
 			_ = s.cleanNextResourceFile(ctx)

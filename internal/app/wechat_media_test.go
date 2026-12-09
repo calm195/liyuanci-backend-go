@@ -130,6 +130,27 @@ func TestRedisWeChatMediaCheck(t *testing.T) {
 	check(uuid.NewString(), 3, command.ErrContentReview)
 	early = "pass"
 	check(uuid.NewString(), 1, nil)
+
+	early = ""
+	owner, imageID := uuid.NewString(), uuid.NewString()
+	var states []string
+	m.whisperResult = func(_ context.Context, actor, id, state string) error {
+		if actor != owner || id != imageID {
+			t.Fatal("悄悄话回调绑定到错误的上传者或图片")
+		}
+		states = append(states, state)
+		return nil
+	}
+	if err := m.checkWhisper(ctx, owner, imageID, 3, image); !errors.Is(err, command.ErrMediaReviewPending) {
+		t.Fatalf("悄悄话未进入等待回调：%v", err)
+	}
+	if callback(trace, "risky", appID, false) != 403 || len(states) != 0 {
+		t.Fatal("签名无效的结果更新了图片记录")
+	}
+	if callback(trace, "pass", appID, true) != 200 || callback(trace, "risky", appID, true) != 200 ||
+		!slices.Equal(states, []string{"approved", "approved"}) {
+		t.Fatalf("重复回调未复用首个可信结果：%v", states)
+	}
 }
 
 func encryptedMediaEvent(t *testing.T, key []byte, token, recipient, eventAppID, trace, decision string) (url.Values, []byte) {

@@ -30,7 +30,7 @@ func loadWhisper(ctx context.Context, db *gorm.DB, taskID string) (r whisperSour
 	r.OwnerID = r.registry.AuthorID
 	switch r.registry.Kind {
 	case "whisper_post":
-		err = db.Raw(`SELECT p.id,p.owner_id,p.version,p.current_content_version AS content_version,p.lifecycle,p.review_state AS state,p.publish_intent,p.privacy_epoch,p.restriction_epoch,p.review_round AS round,v.review_task_id AS task_id,v.identity_mode,v.nickname_version
+		err = db.Raw(`SELECT p.id,p.owner_id,p.version,p.current_content_version AS content_version,p.lifecycle,p.review_state AS state,p.publish_intent,p.privacy_epoch,p.restriction_epoch,p.review_round AS round,v.review_task_id AS task_id,v.identity_mode,v.nickname_version,v.verification_waiver_version
  FROM public.whisper_posts p
  JOIN public.whisper_post_versions v ON v.post_id=p.id AND v.content_version=p.current_content_version
  WHERE p.id=?`, r.ID).Scan(&r).Error
@@ -132,7 +132,7 @@ func countCommentableWhisperParent(ctx context.Context, db *gorm.DB, r whisperSo
  JOIN public.whisper_post_versions v ON v.post_id=p.id AND v.content_version=p.current_content_version
  WHERE p.id=? AND p.lifecycle='active' AND p.publish_intent AND p.comments_open
  AND p.comments_epoch=? AND p.published_content_version=? AND p.current_content_version=?
- AND v.review_state='approved' AND a.lifecycle='active' AND a.verification='verified' AND NOT EXISTS(SELECT 1
+ AND v.review_state='approved' AND a.lifecycle='active' AND (a.verification='verified' OR v.verification_waiver_version IS NOT NULL) AND NOT EXISTS(SELECT 1
  FROM public.blocks
  WHERE (owner_id=? AND target_id=a.id) OR (owner_id=a.id AND target_id=?))
  AND NOT EXISTS(SELECT 1

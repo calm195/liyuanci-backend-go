@@ -70,6 +70,8 @@ func rank(kind ResourceKind) int {
 		return 20
 	case MatchmakingTrait:
 		return 21
+	case Feedback:
+		return 22
 	default:
 		return -1
 	}
@@ -196,6 +198,9 @@ func (t *Tx) lockResources(resources []Resource) error {
 			columns = append(columns, "version")
 		case MatchmakingTrait:
 			model = &entity.MatchmakingTrait{}
+			columns = append(columns, "version")
+		case Feedback:
+			model = &entity.Feedback{}
 			columns = append(columns, "version")
 		case ResourceCategory:
 			model = &entity.ResourceCategory{}

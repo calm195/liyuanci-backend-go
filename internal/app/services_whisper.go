@@ -10,6 +10,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/safety"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
@@ -17,6 +18,7 @@ import (
 
 // whisperServices 持有树洞与配套治理服务，借用运行资源，不关闭连接或启动扫描。
 type whisperServices struct {
+	publishingPolicy                 *publishingpolicy.Service
 	runtime                          *apiRuntime
 	service                          *whisper.Service
 	reviews, crises, student         *moderation.Service
@@ -31,6 +33,10 @@ func buildWhisperServices(ctx context.Context, runtime *apiRuntime) (out *whispe
 	cfg, log := r.cfg, r.log
 	api, review, crisis, priv, evidence := runtime.database, runtime.database, runtime.database, runtime.database, runtime.database
 	a := &whisperServices{runtime: runtime}
+	a.publishingPolicy, err = publishingpolicy.New(api, log, command.Config(cfg.Command))
+	if err != nil {
+		return nil, err
+	}
 	limiter, e := whisperrate.New(runtime.client, cfg.RateKey, log, time.Second)
 	if e != nil {
 		return nil, e

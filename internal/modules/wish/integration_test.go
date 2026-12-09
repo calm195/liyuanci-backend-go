@@ -183,7 +183,7 @@ func TestPostgresCreateDraft(t *testing.T) {
 	invalid.Body = ""
 	assertNoWrite(func() (CreatedDraft, error) { return s.Create(ctx, token, "invalid", "invalid", invalid) }, command.ErrInvalid)
 	_, unverified := student(false)
-	assertNoWrite(func() (CreatedDraft, error) { return s.Create(ctx, unverified, "unverified", "unverified", input) }, command.ErrForbidden)
+	assertNoWrite(func() (CreatedDraft, error) { return s.Create(ctx, unverified, "unverified", "unverified", input) }, command.ErrVerificationRequired)
 	assertNoWrite(func() (CreatedDraft, error) { return s.Create(ctx, "bad-token", "unknown", "unknown", input) }, command.ErrUnauthenticated)
 	keys.failed = true
 	assertNoWrite(func() (CreatedDraft, error) { return s.Create(ctx, token, "kms-fail", "kms", input) }, command.ErrUnavailable)
@@ -251,7 +251,7 @@ func TestPostgresCreateDraft(t *testing.T) {
 	exec("UPDATE public.accounts SET verification='unverified' WHERE id=?", owner)
 	assertNoWrite(func() (CreatedDraft, error) {
 		return s.Create(ctx, token, "create-key", "revoked-qualification", input)
-	}, command.ErrForbidden)
+	}, command.ErrVerificationRequired)
 	exec("UPDATE public.accounts SET verification='verified' WHERE id=?", owner)
 	if err := root.Create(&entity.Penalty{
 		ID:             uuid.NewString(),

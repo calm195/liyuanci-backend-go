@@ -77,6 +77,9 @@ func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		}
 		defer objects.Close()
 		pcfg.AvatarObjects = objects
+		if images, ok := objects.(privacy.WhisperImageObjects); ok {
+			pcfg.WhisperImageObjects = images
+		}
 		if images, ok := objects.(privacy.WishImageObjects); ok {
 			pcfg.WishImageObjects = images
 		}

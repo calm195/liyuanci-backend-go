@@ -28,9 +28,11 @@ func New(log *zap.Logger, ready Readiness) *gin.Engine {
 		if strings.HasPrefix(path, "/api/v1/") && !strings.HasPrefix(path, "/api/v1/admin/") {
 			c.Request = c.Request.WithContext(contentquery.WithTopicsCapability(c.Request.Context(), c.GetHeader("X-Content-Topics-Version") == "2"))
 			c.Request = c.Request.WithContext(contentquery.WithNoticeVersion(c.Request.Context(), c.GetHeader(header) == "2"))
+			c.Request = c.Request.WithContext(contentquery.WithAuthorVerificationBadge(c.Request.Context(), c.GetHeader(contentquery.AuthorVerificationBadgeHeader) == "1"))
 			if c.Request.Method == http.MethodGet {
 				c.Writer.Header().Add("Vary", header)
 				c.Writer.Header().Add("Vary", "X-Content-Topics-Version")
+				c.Writer.Header().Add("Vary", contentquery.AuthorVerificationBadgeHeader)
 			}
 		}
 		c.Next()

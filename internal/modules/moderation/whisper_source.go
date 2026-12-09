@@ -22,7 +22,7 @@ type whisperSource struct {
 	ID, OwnerID, State, Lifecycle, IdentityMode                    string
 	Version, ContentVersion, PrivacyEpoch, RestrictionEpoch, Round int64
 	TaskID                                                         *string
-	NicknameVersion                                                *int64
+	NicknameVersion, VerificationWaiverVersion                     *int64
 	ParentID                                                       *string
 	ParentVersion, CommentsEpoch                                   int64
 	PublishIntent                                                  bool
@@ -102,7 +102,7 @@ func whisperEligible(ctx context.Context, db *gorm.DB, r whisperSource) (bool, e
 		*r.task.RestrictionEpoch != r.RestrictionEpoch {
 		return false, nil
 	}
-	if r.registry.Kind == "whisper_post" && r.account.Verification != "verified" {
+	if r.registry.Kind == "whisper_post" && r.account.Verification != "verified" && r.VerificationWaiverVersion == nil {
 		return false, nil
 	}
 	if r.registry.Kind == "whisper_post" && !r.PublishIntent {

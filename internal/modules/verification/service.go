@@ -124,14 +124,15 @@ type material struct {
 
 // Service 不拥有依赖生命周期；学生和后台应分别使用最小权限连接池构造。
 type Service struct {
-	db      *gorm.DB
-	engine  *command.Engine
-	logger  *zap.Logger
-	codec   *securedata.Codec
-	binder  Binder
-	rules   Rules
-	objects Objects
-	cfg     Config
+	db            *gorm.DB
+	engine        *command.Engine
+	logger        *zap.Logger
+	codec         *securedata.Codec
+	binder        Binder
+	rules         Rules
+	objects       Objects
+	cfg           Config
+	fragmentSlots chan struct{}
 }
 
 // New 仅构造注入模块，不注册路由或执行迁移。
@@ -146,14 +147,15 @@ func New(db *gorm.DB, log *zap.Logger, codec *securedata.Codec, binder Binder, r
 	}
 	cfg.ReceiptKey = append([]byte(nil), cfg.ReceiptKey...)
 	return &Service{
-		db:      db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
-		engine:  engine,
-		logger:  log,
-		codec:   codec,
-		binder:  binder,
-		rules:   rules,
-		objects: objects,
-		cfg:     cfg,
+		fragmentSlots: make(chan struct{}, 2),
+		db:            db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
+		engine:        engine,
+		logger:        log,
+		codec:         codec,
+		binder:        binder,
+		rules:         rules,
+		objects:       objects,
+		cfg:           cfg,
 	}, nil
 }
 

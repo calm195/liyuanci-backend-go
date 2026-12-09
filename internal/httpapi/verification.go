@@ -125,6 +125,27 @@ func RegisterVerification(r *gin.Engine, students VerificationStudents, reviews 
 		}
 		adminResult(c, http.StatusOK, out)
 	})
+	group.POST("/admin/identity-reviews/query", func(c *gin.Context) {
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		var input verification.SearchInput
+		search, ok := reviews.(interface {
+			SearchReviews(context.Context, string, string, verification.SearchInput) (verification.Page, error)
+		})
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+		if !ok || c.Request.URL.RawQuery != "" || strictJSON(c, &input) != nil {
+			adminError(c, command.ErrInvalid)
+			return
+		}
+		out, err := search.SearchReviews(c.Request.Context(), token, c.GetString("request_id"), input)
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		adminResult(c, http.StatusOK, out)
+	})
 	group.GET("/admin/identity-reviews/:id/history", func(c *gin.Context) {
 		token, ok := bearer(c)
 		if !ok {

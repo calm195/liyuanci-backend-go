@@ -24,6 +24,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/education"
 	identitydata "github.com/calm195/liyuanci-backend-go/internal/modules/identity"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
 
 // Exchanger 只向服务层返回微信OpenID，不返回或保留供应商会话密钥；实现必须遵守context且禁止记录code/身份。
@@ -547,8 +548,14 @@ func (s *Service) project(ctx context.Context, db *gorm.DB, id string, at time.T
 	if e == nil && s.config.LearningApplications && out.Verification == "verified" && slices.Contains(out.AllowedActions, "putMeProfile") {
 		out.AllowedActions = append(out.AllowedActions, "postLearningApplications")
 	}
-	if e == nil && s.config.Wishes && out.Verification == "verified" && slices.Contains(out.AllowedActions, "putMeProfile") {
-		out.AllowedActions = append(out.AllowedActions, "postWishes")
+	if e == nil && s.config.Wishes && slices.Contains(out.AllowedActions, "putMeProfile") {
+		allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Wish, out.Verification)
+		if failure != nil {
+			return Me{}, failure
+		}
+		if allowed {
+			out.AllowedActions = append(out.AllowedActions, "postWishes")
+		}
 	}
 	if e == nil && s.config.Safety {
 		out.AllowedActions = append(

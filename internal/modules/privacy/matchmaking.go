@@ -77,7 +77,7 @@ func collectMatchmaking(db *gorm.DB, id string, g *cleanGraph) error {
 	return nil
 }
 
-// AccountRemaining 将包分配普通副本和命令关联纳入完成及恢复门禁；任何残留都不能报告已清理。
+// AccountRemaining 将账号、反馈、包分配副本及命令关联纳入完成及恢复门禁。
 func AccountRemaining(ctx context.Context, db *gorm.DB, id string) (int64, error) {
 	var total int64
 	for _, spec := range []struct {
@@ -86,6 +86,7 @@ func AccountRemaining(ctx context.Context, db *gorm.DB, id string) (int64, error
 		args  []any
 	}{
 		{&entity.Account{}, "id=?", []any{id}},
+		{&entity.Feedback{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingEnrollment{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingTraitSelection{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingMember{}, "account_id=?", []any{id}},

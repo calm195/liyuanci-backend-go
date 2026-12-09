@@ -382,6 +382,10 @@ func (s *Service) notification(ctx context.Context, db *gorm.DB, row entity.Noti
 		CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	switch row.Type {
+	case "feedback_reply":
+		kind, ref := "feedback", row.TargetRef
+		out.TargetKind, out.TargetRef = &kind, &ref
+		out.Notice = "你的反馈建议已收到回复。"
 	case "matchmaking_review", "matchmaking_published", "matchmaking_ended":
 		if s.matchmakingNotificationTarget != nil {
 			kind, ref, err := s.matchmakingNotificationTarget(ctx, db, row, now)
@@ -617,11 +621,7 @@ func (s *Service) ReadNotification(ctx context.Context, token, key, rid, id stri
 	}
 	d.Authorize = func(ctx context.Context, tx *command.Tx) error {
 		var n int64
-		if e := tx.DB().WithContext(ctx).Model(&entity.Notification{}).Where(
-			"id=? AND recipient_id=? AND NOT EXISTS(SELECT 1 FROM public.whisper_notification_refs r WHERE r.notification_id=notifications.id AND r.suppressed)",
-			id,
-			tx.Actor().ID,
-		).Count(&n).Error; e != nil {
+		if e := recipientNotifications(tx.DB().WithContext(ctx), tx.Actor().ID).Where("id=?", id).Count(&n).Error; e != nil {
 			return e
 		}
 		if n != 1 {
@@ -650,11 +650,7 @@ func (s *Service) ReadNotification(ctx context.Context, token, key, rid, id stri
 	}
 	d.Resolve = func(ctx context.Context, tx *command.Tx, ref string) error {
 		var row entity.Notification
-		if e := tx.DB().WithContext(ctx).Where(
-			"id=? AND recipient_id=? AND NOT EXISTS(SELECT 1 FROM public.whisper_notification_refs r WHERE r.notification_id=notifications.id AND r.suppressed)",
-			ref,
-			tx.Actor().ID,
-		).Take(&row).Error; e != nil {
+		if e := recipientNotifications(tx.DB().WithContext(ctx), tx.Actor().ID).Where("id=?", ref).Take(&row).Error; e != nil {
 			return e
 		}
 		var e error

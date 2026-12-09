@@ -237,7 +237,7 @@ func eligible(db *gorm.DB, row current) (bool, error) {
 		}
 		return wish.ApplicationEligible(db.Statement.Context, db, *row.application, now)
 	}
-	if row.account.Lifecycle != "active" || row.account.Verification != "verified" || row.wish.DraftDeletedAt != nil ||
+	if row.account.Lifecycle != "active" || (row.account.Verification != "verified" && row.content.VerificationWaiverVersion == nil) || row.wish.DraftDeletedAt != nil ||
 		row.wish.CurrentContentVersion != row.task.ContentVersion ||
 		row.content.ReviewTaskID == nil ||
 		*row.content.ReviewTaskID != row.task.ID ||

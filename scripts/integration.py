@@ -31,6 +31,8 @@ SUITES = {
     'wish_images_cleanup': ('./internal/modules/privacy', ('TestPostgresWishImageCleanup',)),
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
+    'feedback': ('./internal/app', ('TestPostgresFeedback',)),
+    'publishing_policy': ('./internal/app', ('TestPostgresContentPublishingPolicy',)),
     'learning_privacy': ('./internal/modules/privacy', ('TestPostgresLearningApplicationDeletion',)),
     'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP', 'TestPostgresLearningOfferingComments')),
     'matchmaking_auto_concurrency': ('./internal/modules/matchmaking', ('TestPostgresAutoPairingConcurrentApply',)),

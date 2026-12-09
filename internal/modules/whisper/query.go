@@ -12,6 +12,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
 
 func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id, owner string) (out OwnerPost, err error) {
@@ -24,15 +25,16 @@ func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id,
 	}
 	state := postState(a)
 	out = OwnerPost{
-		ID:             id,
-		Version:        a.post.Version,
-		ContentVersion: a.post.CurrentContentVersion,
-		Status:         state,
-		CreatedAt:      timestamp(a.post.CreatedAt),
-		UpdatedAt:      timestamp(a.post.UpdatedAt),
-		AllowedActions: []string{},
-		CommentsOpen:   a.post.CommentsOpen,
-		CommentsEpoch:  a.post.CommentsEpoch,
+		AuthorUnverified: state == "published" && contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verification == "verified"),
+		ID:               id,
+		Version:          a.post.Version,
+		ContentVersion:   a.post.CurrentContentVersion,
+		Status:           state,
+		CreatedAt:        timestamp(a.post.CreatedAt),
+		UpdatedAt:        timestamp(a.post.UpdatedAt),
+		AllowedActions:   []string{},
+		CommentsOpen:     a.post.CommentsOpen,
+		CommentsEpoch:    a.post.CommentsEpoch,
 	}
 	if a.post.PublishedAt != nil {
 		v := timestamp(*a.post.PublishedAt)
@@ -65,6 +67,12 @@ func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id,
 		out.Title = &title
 		out.Body = &body
 		out.IdentityInput = &identity
+		if mediaProjection(ctx) {
+			out.Images, e = ProjectedImages(ctx, db, id, a.post.CurrentContentVersion, false)
+			if e != nil {
+				return OwnerPost{}, e
+			}
+		}
 	}
 	if a.version.ReviewTaskID != nil {
 		var task entity.ModerationTask
@@ -90,10 +98,16 @@ func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id,
 	if e != nil {
 		return OwnerPost{}, e
 	}
-	if !limited && a.owner.Verification == "verified" && !slices.Contains([]string{"privacy_hold", "isolated", "restricted"}, state) {
-		out.AllowedActions = append(out.AllowedActions, "whisperPostUpdate")
-		if s.review != nil && slices.Contains([]string{"draft", "rejected", "withdrawn", "cancelled"}, state) {
-			out.AllowedActions = append(out.AllowedActions, "whisperPostSubmit")
+	if !limited && !slices.Contains([]string{"privacy_hold", "isolated", "restricted"}, state) {
+		allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Whisper, a.owner.Verification)
+		if failure != nil {
+			return OwnerPost{}, failure
+		}
+		if allowed {
+			out.AllowedActions = append(out.AllowedActions, "whisperPostUpdate")
+			if s.review != nil && slices.Contains([]string{"draft", "rejected", "withdrawn", "cancelled"}, state) {
+				out.AllowedActions = append(out.AllowedActions, "whisperPostSubmit")
+			}
 		}
 	}
 	return out, nil
@@ -104,7 +118,7 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 	if e != nil {
 		return out, e
 	}
-	if postState(a) != "published" || a.owner.Lifecycle != "active" || a.owner.Verification != "verified" ||
+	if postState(a) != "published" || a.owner.Lifecycle != "active" || (a.owner.Verification != "verified" && a.version.VerificationWaiverVersion == nil) ||
 		a.version.ReviewState != "approved" ||
 		a.version.PublicBody == nil ||
 		a.version.SchoolRelated == nil ||
@@ -143,22 +157,23 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 		return out, e
 	}
 	out = PublicPost{
-		Topics:         topics.Topics,
-		TitleTopics:    topics.TitleTopics,
-		Title:          title,
-		ID:             id,
-		Version:        a.post.Version,
-		ContentVersion: a.post.CurrentContentVersion,
-		Body:           *a.version.PublicBody,
-		Identity:       identity,
-		PublishedAt:    timestamp(*a.post.PublishedAt),
-		SchoolRelated:  contentquery.PublicSchoolRelated(ctx, *a.version.SchoolRelated, notice != nil),
-		NoticeCodes:    codes,
-		NoticeText:     notice,
-		ViewerIsAuthor: viewer.ID == a.post.OwnerID,
-		AllowedActions: []string{},
-		CommentsOpen:   a.post.CommentsOpen,
-		CommentsEpoch:  a.post.CommentsEpoch,
+		AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verification == "verified"),
+		Topics:           topics.Topics,
+		TitleTopics:      topics.TitleTopics,
+		Title:            title,
+		ID:               id,
+		Version:          a.post.Version,
+		ContentVersion:   a.post.CurrentContentVersion,
+		Body:             *a.version.PublicBody,
+		Identity:         identity,
+		PublishedAt:      timestamp(*a.post.PublishedAt),
+		SchoolRelated:    contentquery.PublicSchoolRelated(ctx, *a.version.SchoolRelated, notice != nil),
+		NoticeCodes:      codes,
+		NoticeText:       notice,
+		ViewerIsAuthor:   viewer.ID == a.post.OwnerID,
+		AllowedActions:   []string{},
+		CommentsOpen:     a.post.CommentsOpen,
+		CommentsEpoch:    a.post.CommentsEpoch,
 	}
 	return out, nil
 }
@@ -188,7 +203,13 @@ func (s *Service) publicPost(ctx context.Context, db *gorm.DB, now time.Time, id
 
 	if viewer.ID != "" && !viewer.Restricted {
 		if out.CommentsOpen {
-			out.AllowedActions = append(out.AllowedActions, "whisperCommentCreate")
+			allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Comment, viewer.Verification)
+			if failure != nil {
+				return PublicPost{}, failure
+			}
+			if allowed {
+				out.AllowedActions = append(out.AllowedActions, "whisperCommentCreate")
+			}
 		}
 		if !out.ViewerIsAuthor {
 			out.AllowedActions = append(out.AllowedActions, "whisperHugSet", "whisperReportCreate")
@@ -225,6 +246,9 @@ func (s *Service) GetPost(ctx context.Context, token, rid, id string, own bool) 
 				e = failure
 				item.ViewCount = stats[id].ViewCount
 				item.Favorited = stats[id].Favorited
+				if e == nil && mediaProjection(ctx) {
+					item.Images, e = ProjectedImages(ctx, db, id, item.ContentVersion, true)
+				}
 			}
 			out = item
 		}

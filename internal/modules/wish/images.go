@@ -15,6 +15,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
@@ -54,7 +55,7 @@ func (s *Service) SetImages(objects ImageObjects, scanner ImageScanner, avatars 
 }
 
 func imageCommand(kind string) command.Definition {
-	return command.Definition{Kind: kind, Method: "POST", ResourcePath: "/api/v1/wish-images/" + kind, ActorKind: "student", Access: command.Verified, RetainReceipt: true,
+	return command.Definition{Kind: kind, Method: "POST", ResourcePath: "/api/v1/wish-images/" + kind, ActorKind: "student", Access: command.Ordinary, RetainReceipt: true,
 		Discover: func(context.Context, *gorm.DB, command.Subject) (command.Discovery, error) {
 			return command.Discovery{}, nil
 		},
@@ -80,13 +81,6 @@ func (s *Service) UploadImage(ctx context.Context, token, key, rid, media string
 		if e != nil {
 			return e
 		}
-		var account entity.Account
-		if e = db.Select("verification").Where("id=?", actor).Take(&account).Error; e != nil {
-			return e
-		}
-		if account.Verification != "verified" {
-			return command.ErrForbidden
-		}
 		return nil
 	})
 	if err != nil {
@@ -107,7 +101,11 @@ func (s *Service) UploadImage(ctx context.Context, token, key, rid, media string
 	input := command.Input{Token: token, IdempotencyKey: key, RequestID: rid, Request: hex.EncodeToString(sum[:])}
 	var row entity.WishImage
 	definition := imageCommand("wish.image.reserve")
+	definition.PreserveStudentVerificationOnReplay = true
 	definition.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
+		if _, e := publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Wish); e != nil {
+			return "", e
+		}
 		id := uuid.NewString()
 		owner := tx.Actor().ID
 		wrapped, e := s.codec.Encrypt(ctx, securedata.Binding{Purpose: "wish_image", ObjectID: id, Version: 1}, data)

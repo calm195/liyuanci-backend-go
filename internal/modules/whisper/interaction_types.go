@@ -34,6 +34,7 @@ type OwnerComment struct {
 
 // PublicComment 不包含作者账号或可跨帖关联的内部标识。
 type PublicComment struct {
+	AuthorUnverified     bool           `json:"author_unverified,omitempty"`
 	RootCommentID        *string        `json:"root_comment_id"`
 	ReplyToCommentID     *string        `json:"reply_to_comment_id"`
 	ReplyToLabel         string         `json:"reply_to_label"`

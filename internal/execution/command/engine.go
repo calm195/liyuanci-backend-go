@@ -119,6 +119,7 @@ func requestHash(d Definition, input Input) ([]byte, error) {
 				Message,
 				ModerationTask,
 				Notification,
+				Feedback,
 				Report,
 				Penalty,
 				Appeal,
@@ -261,12 +262,13 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 				}
 				scope := d.Method + " " + d.ResourcePath
 				var receipts []struct {
-					RequestHash    []byte
-					ResultRef      string
-					ExpiresAt      time.Time
-					LifecycleBound bool
+					RequestHash        []byte
+					ResultRef          string
+					ExpiresAt          time.Time
+					LifecycleBound     bool
+					AdmittedUnverified bool
 				}
-				if failure = db.Model(&entity.CommandReceipt{}).Select("request_hash,result_ref,expires_at,lifecycle_bound").Where(
+				if failure = db.Model(&entity.CommandReceipt{}).Select("request_hash,result_ref,expires_at,lifecycle_bound,admitted_unverified").Where(
 					"actor_kind=? AND actor_id=? AND command_kind=? AND key_hash=?",
 					subject.Kind,
 					subject.ID,
@@ -277,7 +279,12 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 				}
 				// 同一主体 guard 串行化同键操作；数据库唯一键兜底，回执和业务结果同事务。
 				// 生命周期回执不因技术到期被覆盖；普通回执仍检查期限，零行表示并发状态变化。
+				// 策略开关变化不能抹去当时已放行的回执，同时保留既有认证级回执的当前身份复核。
+				unverified := d.PreserveStudentVerificationOnReplay && tx.guards[tx.actor.ID].Verification != "verified"
 				if len(receipts) == 1 && (receipts[0].LifecycleBound || receipts[0].ExpiresAt.After(tx.now)) {
+					if unverified && !receipts[0].AdmittedUnverified {
+						return ErrVerificationRequired
+					}
 					if !slices.Equal(receipts[0].RequestHash, digest) {
 						return ErrIdempotencyConflict
 					}
@@ -307,6 +314,9 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 					return failure
 				}
 				assignments := []string{"request_hash", "result_ref", "expires_at"}
+				if d.PreserveStudentVerificationOnReplay {
+					assignments = append(assignments, "admitted_unverified")
+				}
 				if d.RetainReceipt {
 					assignments = append(assignments, "lifecycle_bound")
 				}
@@ -318,14 +328,15 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 						clause.Eq{Column: clause.Column{Table: "command_receipts", Name: "lifecycle_bound"}, Value: false},
 					}},
 				}).Create(&entity.CommandReceipt{
-					LifecycleBound: d.RetainReceipt,
-					ActorKind:      subject.Kind,
-					ActorID:        subject.ID,
-					CommandKind:    scope,
-					KeyHash:        key[:],
-					RequestHash:    digest,
-					ResultRef:      ref,
-					ExpiresAt:      tx.now.Add(e.config.ReceiptTTL),
+					LifecycleBound:     d.RetainReceipt,
+					AdmittedUnverified: unverified,
+					ActorKind:          subject.Kind,
+					ActorID:            subject.ID,
+					CommandKind:        scope,
+					KeyHash:            key[:],
+					RequestHash:        digest,
+					ResultRef:          ref,
+					ExpiresAt:          tx.now.Add(e.config.ReceiptTTL),
 				})
 				if saved.Error != nil {
 					return saved.Error

@@ -129,7 +129,7 @@ func TestAuthenticationRoutes(t *testing.T) {
 	if cfg.Auth.StudentCardAssets || cfg.Auth.VerificationRequests {
 		t.Fatal("修改了调用方动作配置")
 	}
-	if len(router.Routes()) != 37 {
+	if len(router.Routes()) != 41 {
 		t.Fatalf("路由不完整：%d", len(router.Routes()))
 	}
 	for _, tc := range []struct {
@@ -141,6 +141,8 @@ func TestAuthenticationRoutes(t *testing.T) {
 		{"GET", "/readyz", 503},
 
 		{"POST", "/api/v1/auth/wechat-sessions", 400},
+		{"GET", "/api/v1/admin/content-publishing-policy", 401},
+		{"PUT", "/api/v1/admin/content-publishing-policy", 401},
 
 		{"GET", "/api/v1/me", 401},
 		{"PUT", "/api/v1/me/profile", 401},
@@ -162,6 +164,7 @@ func TestAuthenticationRoutes(t *testing.T) {
 		{"GET", "/api/v1/me/verification-request", 401},
 
 		{"GET", "/api/v1/admin/identity-reviews", 401},
+		{"POST", "/api/v1/admin/identity-reviews/query", 401},
 		{"GET", "/api/v1/admin/identity-reviews/id", 401},
 		{"GET", "/api/v1/admin/identity-reviews/id/history", 401},
 
@@ -254,7 +257,7 @@ func TestOptionalWishAssembly(t *testing.T) {
 	if cfg.Auth.Wishes {
 		t.Fatal("修改调用方配置")
 	}
-	if len(router.Routes()) != 70 {
+	if len(router.Routes()) != 74 {
 		t.Fatal("心愿路由不完整", len(router.Routes()))
 	}
 	response := httptest.NewRecorder()
@@ -307,7 +310,7 @@ func TestOptionalChatAssembly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(router.Routes()) != 79 {
+	if len(router.Routes()) != 88 {
 		t.Fatal("聊天路由不完整", len(router.Routes()))
 	}
 	for _, tc := range []struct{ method, path string }{
@@ -319,6 +322,11 @@ func TestOptionalChatAssembly(t *testing.T) {
 		{"GET", "/api/v1/me/care-cards/id"},
 		{"GET", "/api/v1/me/notifications"},
 		{"POST", "/api/v1/me/notifications/id/read"},
+		{"POST", "/api/v1/me/feedback"},
+		{"GET", "/api/v1/me/feedback/id"},
+		{"GET", "/api/v1/admin/feedback"},
+		{"GET", "/api/v1/admin/feedback/id"},
+		{"POST", "/api/v1/admin/feedback/id/resolve"},
 	} {
 		out := httptest.NewRecorder()
 		router.ServeHTTP(out, httptest.NewRequest(tc.method, tc.path, nil))
@@ -346,7 +354,7 @@ func TestStoryAssembly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(router.Routes()) != 79 {
+	if len(router.Routes()) != 83 {
 		t.Fatal("故事路由不完整", len(router.Routes()))
 	}
 	for _, tc := range []struct{ method, path string }{

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 	"time"
 
 	"gorm.io/gorm"
@@ -33,6 +34,7 @@ type WhisperReviewSummary struct {
 
 // WhisperReviewDetail 仅在精确当前普通命中案件并提交审计后返回。
 type WhisperReviewDetail struct {
+	Images []whisper.Image `json:"images,omitempty"`
 	WhisperReviewSummary
 	WordlistEvidence *WordlistEvidence `json:"wordlist_evidence,omitempty"`
 	Title            string            `json:"title,omitempty"`
@@ -269,6 +271,16 @@ func (s *Service) WhisperReview(ctx context.Context, token, rid, id string) (out
 			return e
 		}
 		out = WhisperReviewDetail{WordlistEvidence: projection.WordlistEvidence, WhisperReviewSummary: whisperSummary(r), Body: body, Title: title, ProfileNickname: projection.ProfileNickname, SchoolRelated: scan.SchoolRelated, PrivacyRecheck: r.task.PrivacyRecheck}
+		if r.registry.Kind == "whisper_post" {
+			out.Images, e = whisper.ProjectedImages(ctx, db, r.ID, r.ContentVersion, false)
+			if e != nil {
+				return e
+			}
+			for i := range out.Images {
+				image := &out.Images[i]
+				image.URL = "/api/v1/admin/whispers/reviews/" + id + "/images/" + image.ID
+			}
+		}
 		if r.task.Status == "human_required" {
 			out.AllowedActions = []string{"whisperAdminReviewDecide"}
 			var n int64

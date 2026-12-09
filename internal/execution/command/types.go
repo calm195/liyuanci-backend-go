@@ -167,6 +167,8 @@ const (
 	EvidenceCase ResourceKind = "evidence_case"
 	// Notification 在消息之后锁定通知。
 	Notification ResourceKind = "notification"
+	// Feedback 在账号之后锁定原反馈及运营处理版本。
+	Feedback ResourceKind = "feedback"
 )
 
 // Resource 是需要按层级和 UUID 锁定的技术引用。
@@ -216,6 +218,8 @@ type Input struct {
 // Discover 必须只读；Authorize 校验当前资格/对象访问，不能把首次业务状态当重放授权。
 // Apply 仅执行本事务数据库操作，无外部发送；Resolve 重查当前结果可访问性，不回放正文。
 type Definition struct {
+	// PreserveStudentVerificationOnReplay 保留既有认证级回执保护，策略放行的未认证原请求仍可安全查结果。
+	PreserveStudentVerificationOnReplay bool
 	// RetainReceipt 将最小回执保留至业务生命周期结束，技术期限不再允许重建命令。
 	RetainReceipt bool
 	// IdentityLock 在主体锁之前串行化身份绑定与检索密钥轮换。

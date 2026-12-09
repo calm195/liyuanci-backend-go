@@ -261,6 +261,8 @@ func adminError(c *gin.Context, err error) {
 		status, code = 400, "VALIDATION_FAILED"
 	case errors.Is(err, adminauth.ErrUnauthenticated):
 		status, code = 401, "UNAUTHENTICATED"
+	case errors.Is(err, command.ErrVerificationRequired):
+		status, code = 403, "VERIFICATION_REQUIRED"
 	case errors.Is(err, adminauth.ErrForbidden):
 		status, code = 403, "FORBIDDEN"
 	case errors.Is(err, command.ErrWarningWait):

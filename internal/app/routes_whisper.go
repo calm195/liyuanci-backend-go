@@ -1,12 +1,15 @@
 package app
 
 import (
+	"context"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 )
 
 // register 一次注册全部树洞操作；旧安全及注销路由已由宿主装配时复用其边界。
@@ -46,6 +49,36 @@ func (a *whisperServices) register(router *gin.Engine) (err error) {
 		},
 	} {
 		if err = register(); err != nil {
+			return
+		}
+	}
+	httpapi.RegisterWhisperImages(router, a.service, func(ctx context.Context, token, rid, task, id, variant string) ([]byte, error) {
+		check := func() error {
+			detail, e := a.reviews.WhisperReview(ctx, token, rid, task)
+			if e != nil {
+				return e
+			}
+			if !slices.ContainsFunc(detail.Images, func(image whisper.Image) bool { return image.ID == id }) {
+				return command.ErrNotFound
+			}
+			return nil
+		}
+		if e := check(); e != nil {
+			return nil, e
+		}
+		data, e := a.service.ReadReviewedImage(ctx, id, variant)
+		if e != nil {
+			return nil, e
+		}
+		if e = check(); e != nil {
+			clear(data)
+			return nil, e
+		}
+		return data, nil
+	})
+	httpapi.RegisterWhisperShareCode(router, a.service)
+	if !exists("GET", "/api/v1/content-publishing-policy") {
+		if err = httpapi.RegisterContentPublishingPolicy(router, a.publishingPolicy); err != nil {
 			return
 		}
 	}

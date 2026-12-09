@@ -11,10 +11,12 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/dictionary"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/feedback"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/matchmaking"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moduleguide"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/randomprofile"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/safety"
@@ -92,6 +94,7 @@ type ServiceConfig struct {
 // serviceSet 只持有已构造的领域服务，不拥有连接池、供应商或调度协程。
 // 字段显式列出，各职责构造器在全部成功后才交给HTTP注册边界。
 type serviceSet struct {
+	publishingPolicy                  *publishingpolicy.Service
 	matchmaking                       *matchmaking.Service
 	guide                             *moduleguide.Service
 	dictionaries                      *dictionary.Service
@@ -102,6 +105,7 @@ type serviceSet struct {
 	students, reviews                 *verification.Service
 	wishes                            *wish.Service
 	chats                             *chat.Service
+	feedback                          *feedback.Service
 	studentResources, adminResources  *resourceplaza.Service
 	studentSafety, adminSafety        *safety.Service
 	accountDeletion, evidenceDeletion *privacy.Service
@@ -159,6 +163,9 @@ func buildServices(d ServiceDependencies, cfg ServiceConfig) (out *serviceSet, e
 		return nil, err
 	}
 	if err = out.buildIdentity(d, cfg); err != nil {
+		return nil, err
+	}
+	if err = out.buildFeedback(d, cfg); err != nil {
 		return nil, err
 	}
 	if err = out.buildModeration(d, cfg); err != nil {

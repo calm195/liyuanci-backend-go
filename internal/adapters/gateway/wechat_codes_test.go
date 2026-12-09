@@ -47,7 +47,8 @@ func TestWeChatMiniappCode(t *testing.T) {
 			body = fmt.Appendf(nil, `{"access_token":"synthetic-token-%d","expires_in":7200}`, sequence)
 		case "/wxa/getwxacodeunlimit":
 			requests.Add(1)
-			if input["page"] != "pages/stories/index" || input["scene"] != scene || input["env_version"] != "trial" || input["check_path"] != false {
+			if (input["page"] != "pages/stories/index" && input["page"] != "pages/whispers/detail") ||
+				input["scene"] != scene || input["env_version"] != "trial" || input["check_path"] != false {
 				t.Error("微信码请求字段错误")
 			}
 			switch r.URL.Query().Get("access_token") {
@@ -71,9 +72,9 @@ func TestWeChatMiniappCode(t *testing.T) {
 		t.Fatal("非法页面未拒绝", err)
 	}
 	var workers sync.WaitGroup
-	for range 6 {
+	for _, page := range []string{"pages/stories/index", "pages/whispers/detail", "pages/stories/index", "pages/stories/index", "pages/stories/index", "pages/stories/index"} {
 		workers.Go(func() {
-			code, err := w.MiniappCode(t.Context(), "pages/stories/index", scene, "trial")
+			code, err := w.MiniappCode(t.Context(), page, scene, "trial")
 			if err != nil || http.DetectContentType(code) != "image/png" {
 				t.Error("未返回规范化 PNG", err)
 			}

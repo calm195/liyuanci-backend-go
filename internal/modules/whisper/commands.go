@@ -13,6 +13,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
 
 func (s *Service) definition(kind, method, path, id string, restricted bool) command.Definition {
@@ -42,15 +43,6 @@ func (s *Service) definition(kind, method, path, id string, restricted bool) com
 			}
 			if p.OwnerID != tx.Actor().ID {
 				return command.ErrNotFound
-			}
-		}
-		if !restricted {
-			g, ok := tx.Guard(tx.Actor().ID)
-			if !ok {
-				return command.ErrInternal
-			}
-			if g.Verification != "verified" {
-				return ErrVerificationRequired
 			}
 		}
 		return nil
@@ -146,7 +138,11 @@ func (s *Service) CreatePost(ctx context.Context, token, key, rid string, input 
 	}
 	id := uuid.NewString()
 	d := s.definition("whisper.post.create", "POST", "/api/v1/me/whispers/posts", "", false)
+	d.PreserveStudentVerificationOnReplay = true
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
+		if _, e := publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Whisper); e != nil {
+			return "", e
+		}
 		if e := s.validateIdentity(ctx, tx.DB(), tx.Actor().ID, input.Identity); e != nil {
 			return "", e
 		}
@@ -216,7 +212,7 @@ func (s *Service) writeVersion(ctx context.Context, tx *command.Tx, id string, v
 	if e = registry(ctx, tx.DB(), registryID, "whisper_post", id, tx.Actor().ID, version); e != nil {
 		return e
 	}
-	return insertRow(
+	if e = insertRow(
 		ctx,
 		tx.DB(),
 		&entity.WhisperPostVersion{
@@ -233,7 +229,10 @@ func (s *Service) writeVersion(ctx context.Context, tx *command.Tx, id string, v
 			ReviewState:       "draft",
 			CreatedAt:         tx.Now(),
 		},
-	)
+	); e != nil {
+		return e
+	}
+	return bindImages(ctx, tx.DB(), id, version, tx.Actor().ID, input.ImageIDs)
 }
 
 // ChangePost 在同一父帖锁下保存、送审或撤回，重放只重查当前结果。
@@ -253,7 +252,16 @@ func (s *Service) ChangePost(ctx context.Context, token, key, rid, id, action st
 		path += "/" + action
 	}
 	d := s.definition("whisper.post."+action, method, path, id, action == "withdraw")
+	d.PreserveStudentVerificationOnReplay = action != "withdraw"
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
+		var waiver *int64
+		if action != "withdraw" {
+			var failure error
+			waiver, failure = publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Whisper)
+			if failure != nil {
+				return "", failure
+			}
+		}
 		a, e := loadPost(ctx, tx.DB(), id)
 		if e != nil {
 			return "", e
@@ -321,6 +329,11 @@ func (s *Service) ChangePost(ctx context.Context, token, key, rid, id, action st
 			if e = cancelReviews(ctx, tx.DB(), id); e != nil {
 				return "", e
 			}
+			refs, e := ImageRefs(ctx, tx.DB(), id, a.post.CurrentContentVersion)
+			if e != nil {
+				return "", e
+			}
+			manualReview = manualReview || len(refs) > 0
 			taskID, e := s.submit(
 				ctx,
 				tx,
@@ -335,7 +348,7 @@ func (s *Service) ChangePost(ctx context.Context, token, key, rid, id, action st
 			if e != nil {
 				return "", e
 			}
-			if e = startVersionReview(ctx, tx.DB(), id, a.post.CurrentContentVersion, taskID); e != nil {
+			if e = startVersionReview(ctx, tx.DB(), id, a.post.CurrentContentVersion, taskID, waiver); e != nil {
 				return "", e
 			}
 			updates["review_state"] = "scanning"

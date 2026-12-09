@@ -44,6 +44,9 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 			return nil, e
 		}
 	}
+	if e = httpapi.RegisterContentPublishingPolicy(router, s.publishingPolicy); e != nil {
+		return nil, e
+	}
 	if e = httpapi.RegisterDictionaries(router, s.dictionaries); e != nil {
 		return nil, e
 	}
@@ -91,6 +94,9 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		}
 	}
 	if s.chats != nil {
+		if e = httpapi.RegisterFeedback(router, s.feedback); e != nil {
+			return nil, e
+		}
 		httpapi.RegisterNotificationSummary(router, s.chats.NotificationSummary)
 		if e = httpapi.RegisterCare(router, s.chats); e != nil {
 			return nil, e

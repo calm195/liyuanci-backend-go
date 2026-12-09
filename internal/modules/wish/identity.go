@@ -62,7 +62,7 @@ func (s *Service) publicAuthor(ctx context.Context, a aggregate, tags IdentityTa
 	}
 	if a.row.IdentityMode == "semi" {
 		alias := "心愿友" + s.displayID("wish.alias", a.row.ID, a.row.OwnerID)
-		return PublicAuthor{ID: "", Nickname: alias, DisplayID: alias, IdentityTags: tags, ProfileAvailable: false}
+		return PublicAuthor{ID: "", Nickname: alias, DisplayID: alias, IdentityTags: tags, ProfileAvailable: false, unverified: a.account.Verification != "verified"}
 	}
 	avatar := a.account.AvatarURL
 	if a.account.AvatarID != nil {
@@ -75,7 +75,7 @@ func (s *Service) publicAuthor(ctx context.Context, a aggregate, tags IdentityTa
 	if tags.Grade != nil && education.ValidGradeCode(*tags.Grade) {
 		gradeLabel = education.Label(*tags.Grade)
 	}
-	return PublicAuthor{ID: a.row.OwnerID, Nickname: a.account.Nickname, DisplayID: "LY" + s.displayID("account.display", "", a.row.OwnerID), AvatarURL: avatar, IdentityTags: tags, GradeLabel: gradeLabel, ProfileAvailable: true}
+	return PublicAuthor{ID: a.row.OwnerID, Nickname: a.account.Nickname, DisplayID: "LY" + s.displayID("account.display", "", a.row.OwnerID), AvatarURL: avatar, IdentityTags: tags, GradeLabel: gradeLabel, ProfileAvailable: true, unverified: a.account.Verification != "verified"}
 }
 
 // ReadAuthorProjection 为评论领域输出受该心愿上下文约束的作者，半匿名场景不暴露账号关联。
@@ -93,7 +93,7 @@ func (s *Service) ReadAuthorProjection(ctx context.Context, db *gorm.DB, wishID,
 	}
 	if a.row.IdentityMode == "semi" {
 		alias := "心愿友" + s.displayID("wish.alias", wishID, actorID)
-		return PublicAuthor{Nickname: alias, DisplayID: alias}, nil
+		return PublicAuthor{Nickname: alias, DisplayID: alias, unverified: actor.Verification != "verified"}, nil
 	}
 	a.row.OwnerID = actorID
 	a.account = actor

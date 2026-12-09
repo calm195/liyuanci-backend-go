@@ -14,11 +14,17 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
 // Service 不拥有客户端生命周期；不注册路由、不迁移、不默认产生审核工作。
 type Service struct {
+	shareCodes        ShareCodes
+	imageObjects      ImageObjects
+	imageScanner      ImageScanner
+	publicImage       command.PublicImageCheck
+	imageSlots        chan struct{}
 	publicText        command.PublicTextCheck
 	candidateCache    contentquery.CandidateCache
 	db                *gorm.DB
@@ -44,14 +50,15 @@ func NewService(db *gorm.DB, logger *zap.Logger, codec *securedata.Codec, catalo
 	cfg.ReceiptKey = append([]byte(nil), cfg.ReceiptKey...)
 	cfg.CursorKey = append([]byte(nil), cfg.CursorKey...)
 	return &Service{
-		db:        db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
-		logger:    logger,
-		codec:     codec,
-		engine:    engine,
-		catalog:   catalog,
-		admission: admission,
-		review:    review,
-		config:    cfg,
+		imageSlots: make(chan struct{}, 2),
+		db:         db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
+		logger:     logger,
+		codec:      codec,
+		engine:     engine,
+		catalog:    catalog,
+		admission:  admission,
+		review:     review,
+		config:     cfg,
 	}, nil
 }
 
@@ -100,6 +107,7 @@ func boundaryError(err error) error {
 		command.ErrInternal,
 		command.ErrContentViolation,
 		command.ErrContentReview,
+		command.ErrMediaReviewPending,
 		command.ErrUnavailable,
 		command.ErrRetry,
 	} {
@@ -189,8 +197,14 @@ func (s *Service) Workspace(ctx context.Context, token, rid string) (out Workspa
 				out.AllowedActions = append(out.AllowedActions, "interactionBlockCreate")
 			}
 		}
-		if !a.Restricted && a.Verification == "verified" {
-			out.AllowedActions = append(out.AllowedActions, "whisperPostCreate")
+		if !a.Restricted {
+			allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Whisper, a.Verification)
+			if failure != nil {
+				return failure
+			}
+			if allowed {
+				out.AllowedActions = append(out.AllowedActions, "whisperPostCreate")
+			}
 		}
 		return nil
 	})

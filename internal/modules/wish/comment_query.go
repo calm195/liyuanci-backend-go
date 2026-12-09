@@ -10,7 +10,38 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
+
+func wishCommentActorAllowed(ctx context.Context, db *gorm.DB, actor, owner string, now time.Time) (bool, error) {
+	var account entity.Account
+	e := db.WithContext(ctx).Select("verification").
+		Where("id=? AND lifecycle='active'", actor).
+		Where("NOT EXISTS(SELECT 1 FROM public.penalties WHERE account_id=? AND revoked_at IS NULL AND action_kind IN ('mute','ban') AND starts_at<=? AND (ends_at IS NULL OR ends_at>?))", actor, now, now).
+		Take(&account).Error
+	if errors.Is(e, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	denied, e := blocked(ctx, db, actor, owner)
+	if e != nil || denied {
+		return false, e
+	}
+	return publishingpolicy.Allowed(ctx, db, publishingpolicy.Comment, account.Verification)
+}
+
+func appendWishCommentAction(ctx context.Context, db *gorm.DB, out *Result, actor string, a aggregate, now time.Time) error {
+	if !a.row.CommentsOpen {
+		return nil
+	}
+	allowed, e := wishCommentActorAllowed(ctx, db, actor, a.row.OwnerID, now)
+	if allowed {
+		out.AllowedActions = append(out.AllowedActions, "wishCommentCreate")
+	}
+	return e
+}
 
 func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor string, own bool, now time.Time) (out Comment, err error) {
 	c, v, e := loadWishComment(ctx, db, id)
@@ -44,8 +75,14 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 		}
 		out.Body = &body
 		out.AllowedActions = []string{"wishCommentWithdraw"}
-		if w.State == "published" && w.CurrentContentVersion == c.ParentContentVersion && w.CommentsOpen {
-			out.AllowedActions = append(out.AllowedActions, "wishCommentUpdate")
+		if w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion && w.CommentsOpen {
+			allowed, failure := wishCommentActorAllowed(ctx, db, c.AuthorID, w.OwnerID, now)
+			if failure != nil {
+				return Comment{}, failure
+			}
+			if allowed {
+				out.AllowedActions = append(out.AllowedActions, "wishCommentUpdate")
+			}
 		} else if c.Status != "withdrawn" {
 			out.Status = "context_changed"
 		}
@@ -81,6 +118,7 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 		return Comment{}, e
 	}
 	out.Identity = CommentIdentity{Label: author.Nickname, IsAuthor: w.OwnerID == c.AuthorID}
+	out.AuthorUnverified = c.Status == "published" && contentquery.ShowUnverifiedAuthor(ctx, !author.unverified)
 	if c.RootCommentID == nil {
 		if e = visibleWishComments(ctx, db, now).Where("c.root_comment_id=?", id).Count(&out.ReplyCount).Error; e != nil {
 			return Comment{}, e

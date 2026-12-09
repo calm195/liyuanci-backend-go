@@ -6,6 +6,7 @@ import "github.com/calm195/liyuanci-backend-go/internal/entity"
 // 恢复日志和集成探针由各自入口管理，不能混入业务库结构校验；本清单不会创建或修改表结构。
 func businessModels() []any {
 	return []any{
+		&entity.ContentPublishingPolicy{}, &entity.ContentPublishingPolicyAction{},
 		&entity.ContentHashtag{}, &entity.ContentHashtagBackfill{},
 		&entity.ContentFavorite{}, &entity.ContentStatistic{}, &entity.ContentViewEvent{}, &entity.WishComment{}, &entity.WishCommentVersion{}, &entity.ContentCommentNotice{},
 		&entity.MatchmakingActivity{},
@@ -45,6 +46,8 @@ func businessModels() []any {
 		&entity.WhisperPost{},
 
 		&entity.WhisperPostVersion{},
+		&entity.WhisperImage{},
+		&entity.WhisperVersionImage{},
 
 		&entity.WhisperAlias{},
 
@@ -155,6 +158,7 @@ func businessModels() []any {
 		&entity.ResourceMaterial{},
 		&entity.ResourceFile{},
 		&entity.ResourceFeedback{},
+		&entity.Feedback{},
 		&entity.ResourceAudit{},
 
 		&entity.AccessAudit{},

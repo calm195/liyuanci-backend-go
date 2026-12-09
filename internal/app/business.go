@@ -121,12 +121,19 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 		return nil, e
 	}
 	whispers.setPublicTextCheck(publicText)
+	if b.gateway != nil {
+		if media != nil {
+			whispers.service.SetImages(b.gateway, imageScanner(b.gateway), media.checkWhisper)
+		} else {
+			whispers.service.SetImages(b.gateway, nil, nil)
+		}
+	}
 	cmd := command.Config(cfg.Runtime.Command)
 	pconf := a.r.privacyConfig()
 	econf := pconf
 	econf.Key = cfg.Runtime.EvidenceKey
 	contentCfg := contentSettings(contentOptions)
-	b.publicContent = &PublicContentOptions{Cache: contentcache.New(client, contentCfg.CacheTTL)}
+	b.publicContent = &PublicContentOptions{Cache: contentcache.New(client, contentCfg.CacheTTL), shareCodes: exchange}
 	rate, e := contentRate(client, a.database, cfg.SessionKey, contentCfg)
 	if e != nil {
 		return nil, e

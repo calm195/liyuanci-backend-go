@@ -64,7 +64,7 @@ func loadPost(ctx context.Context, db *gorm.DB, id string) (a aggregate, err err
 	}
 	version := db.Where("post_id=? AND content_version=?", id, a.post.CurrentContentVersion)
 	if isPublicationRead(ctx) {
-		version = version.Select("content_version,content_registry_id,identity_mode,nickname_version,review_state,review_task_id,school_related,public_title,public_identity,public_body,public_topics,public_title_topics")
+		version = version.Select("content_version,content_registry_id,identity_mode,nickname_version,review_state,review_task_id,school_related,public_title,public_identity,public_body,public_topics,public_title_topics,verification_waiver_version")
 	}
 	if e := version.Take(&a.version).Error; e != nil {
 		return a, e
@@ -209,12 +209,13 @@ func updatePost(ctx context.Context, db *gorm.DB, id string, updates map[string]
 	return db.WithContext(ctx).Model(&entity.WhisperPost{}).Where("id=?", id).Updates(updates).Error
 }
 
-func startVersionReview(ctx context.Context, db *gorm.DB, id string, version int64, taskID string) error {
+func startVersionReview(ctx context.Context, db *gorm.DB, id string, version int64, taskID string, waiver *int64) error {
 	return db.WithContext(ctx).Model(&entity.WhisperPostVersion{}).Where("post_id=? AND content_version=?", id, version).Updates(map[string]any{
-		"review_state":    "scanning",
-		"review_task_id":  taskID,
-		"public_body":     nil,
-		"public_identity": nil,
+		"review_state":                "scanning",
+		"review_task_id":              taskID,
+		"verification_waiver_version": waiver,
+		"public_body":                 nil,
+		"public_identity":             nil,
 	}).Error
 }
 

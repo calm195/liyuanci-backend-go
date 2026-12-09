@@ -18,10 +18,12 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/contentreview"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 )
 
 // Result 按当前权限选择互斥的本人或公开视图；从不回退到旧版本正文。
 type Result struct {
+	AuthorUnverified       bool       `json:"author_unverified,omitempty"`
 	StoryTopics            []string   `json:"story_topics,omitzero"`
 	InheritedTopics        []string   `json:"inherited_topics,omitzero"`
 	IsOwner                bool       `json:"is_owner"`
@@ -38,24 +40,26 @@ type Result struct {
 	Support                *Support   `json:"support,omitempty"`
 	UnreadApplicationCount int        `json:"unread_application_count,omitempty"`
 	// PeerDeleted只提供通用提示，不返回原应愿人的账号或身份。
-	PeerDeleted           bool                  `json:"peer_deleted,omitempty"`
-	StoryReviewResult     *contentreview.Result `json:"story_review_result,omitempty"`
-	ID                    string                `json:"id"`
-	Version               int64                 `json:"version"`
-	ContentVersion        int64                 `json:"content_version"`
-	State                 State                 `json:"current_state"`
-	AllowedActions        []string              `json:"allowed_actions"`
-	ApplicationInProgress bool                  `json:"application_in_progress,omitempty"`
-	ExpiresAt             *time.Time            `json:"expires_at"`
-	PrivacyReviewRequired bool                  `json:"privacy_review_required,omitempty"`
-	OwnContent            *ContentInput         `json:"own_content,omitempty"`
-	Public                *PublicContent        `json:"public,omitempty"`
-	Participant           *PublicContent        `json:"participant,omitempty"`
-	ReviewResult          *contentreview.Result `json:"review_result,omitempty"`
+	PeerDeleted                          bool                  `json:"peer_deleted,omitempty"`
+	StoryReviewResult                    *contentreview.Result `json:"story_review_result,omitempty"`
+	ID                                   string                `json:"id"`
+	Version                              int64                 `json:"version"`
+	ContentVersion                       int64                 `json:"content_version"`
+	State                                State                 `json:"current_state"`
+	AllowedActions                       []string              `json:"allowed_actions"`
+	ApplicationInProgress                bool                  `json:"application_in_progress,omitempty"`
+	ApplicationRequiresOwnerVerification bool                  `json:"application_requires_owner_verification,omitempty"`
+	ExpiresAt                            *time.Time            `json:"expires_at"`
+	PrivacyReviewRequired                bool                  `json:"privacy_review_required,omitempty"`
+	OwnContent                           *ContentInput         `json:"own_content,omitempty"`
+	Public                               *PublicContent        `json:"public,omitempty"`
+	Participant                          *PublicContent        `json:"participant,omitempty"`
+	ReviewResult                         *contentreview.Result `json:"review_result,omitempty"`
 }
 
 // PublicAuthor 仅含公开账号标识、昵称和当前允许的已审标签。
 type PublicAuthor struct {
+	unverified       bool
 	GradeLabel       string       `json:"grade_label,omitempty"`
 	DisplayID        string       `json:"display_id"`
 	AvatarURL        string       `json:"avatar_url"`
@@ -67,6 +71,7 @@ type PublicAuthor struct {
 
 // PublicContent 只组合当前已审投影和公开元数据，不包含作者私有身份或原始密文。
 type PublicContent struct {
+	AuthorUnverified bool       `json:"author_unverified,omitempty"`
 	Topics           []string   `json:"topics,omitzero"`
 	TitleTopics      []string   `json:"title_topics,omitzero"`
 	InheritedTopics  []string   `json:"inherited_topics,omitzero"`
@@ -277,16 +282,17 @@ func (s *Service) publicContent(ctx context.Context, rid string, now time.Time, 
 		return out, e
 	}
 	return PublicContent{
-		Topics:         topics.Topics,
-		TitleTopics:    topics.TitleTopics,
-		ID:             a.row.ID,
-		Body:           p.Body,
-		ContentVersion: a.row.CurrentContentVersion,
-		SchoolRelated:  contentquery.PublicSchoolRelated(ctx, *a.snapshot.Review.SchoolRelated, false),
-		NoticeCodes:    p.NoticeCodes,
-		NoticeText:     p.NoticeText,
-		Author:         s.publicAuthor(ctx, a, p.IdentityTags),
-		OwnerID:        a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen, CommentsEpoch: a.row.CommentsEpoch,
+		AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified),
+		Topics:           topics.Topics,
+		TitleTopics:      topics.TitleTopics,
+		ID:               a.row.ID,
+		Body:             p.Body,
+		ContentVersion:   a.row.CurrentContentVersion,
+		SchoolRelated:    contentquery.PublicSchoolRelated(ctx, *a.snapshot.Review.SchoolRelated, false),
+		NoticeCodes:      p.NoticeCodes,
+		NoticeText:       p.NoticeText,
+		Author:           s.publicAuthor(ctx, a, p.IdentityTags),
+		OwnerID:          a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen, CommentsEpoch: a.row.CommentsEpoch,
 		Category:     a.row.Category,
 		Campus:       a.row.Campus,
 		RewardMethod: a.content.RewardMethod,
@@ -408,8 +414,13 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			RewardMethod: &c.RewardMethod,
 			DurationDays: &c.DurationDays,
 		}
+		out.AuthorUnverified = a.snapshot.State == Published && contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified)
 	}
-	if manageable(a.owner, a.snapshot, Edit) {
+	if a.owner.Active && !a.owner.Restricted && !a.snapshot.Restricted {
+		allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Wish, a.account.Verification)
+		if failure != nil {
+			return Result{}, failure
+		}
 		for _, candidate := range []struct {
 			action Action
 			code   string
@@ -423,7 +434,7 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			_, e := s.policy.Plan(
 				rid,
 				now,
-				a.owner,
+				lifecycleOwner(a.owner, candidate.action, allowed),
 				a.snapshot,
 				0,
 				Change{
@@ -525,6 +536,10 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView b
 						return readErr
 					}
 					out.Support = &state
+					out.ApplicationRequiresOwnerVerification = !a.owner.Verified
+					if e = appendWishCommentAction(ctx, db, &out, actor, a, now); e != nil {
+						return e
+					}
 				}
 			}
 			return e
@@ -543,15 +558,16 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView b
 					return e
 				}
 				p := PublicContent{
-					Topics:         topics.Topics,
-					TitleTopics:    topics.TitleTopics,
-					ID:             id,
-					Body:           a.snapshot.Review.PublicBody,
-					ContentVersion: a.row.CurrentContentVersion,
-					SchoolRelated:  contentquery.PublicSchoolRelated(ctx, *a.snapshot.Review.SchoolRelated, false),
-					NoticeCodes:    []string{},
-					Author:         s.publicAuthor(ctx, a, IdentityTags{}),
-					OwnerID:        a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen, CommentsEpoch: a.row.CommentsEpoch,
+					AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified),
+					Topics:           topics.Topics,
+					TitleTopics:      topics.TitleTopics,
+					ID:               id,
+					Body:             a.snapshot.Review.PublicBody,
+					ContentVersion:   a.row.CurrentContentVersion,
+					SchoolRelated:    contentquery.PublicSchoolRelated(ctx, *a.snapshot.Review.SchoolRelated, false),
+					NoticeCodes:      []string{},
+					Author:           s.publicAuthor(ctx, a, IdentityTags{}),
+					OwnerID:          a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen, CommentsEpoch: a.row.CommentsEpoch,
 					Category:     a.row.Category,
 					Campus:       a.row.Campus,
 					RewardMethod: a.content.RewardMethod,
@@ -595,7 +611,11 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView b
 			ExpiresAt:      a.row.ExpiresAt,
 			Public:         &p,
 		}
+		out.ApplicationRequiresOwnerVerification = !a.owner.Verified
 		if actor != "" {
+			if e = appendWishCommentAction(ctx, db, &out, actor, a, now); e != nil {
+				return e
+			}
 			gate := applicationTarget(ctx, db, a, actor, now)
 			if gate == nil {
 				var row entity.Application
@@ -684,7 +704,7 @@ func (s *Service) Own(ctx context.Context, token, rid string, q Query) (out OwnP
 			if e != nil {
 				return e
 			}
-			if result.State == Published && !result.PrivacyReviewRequired && ordinary(a.owner, a.snapshot) {
+			if result.State == Published && !result.PrivacyReviewRequired && publicationEligible(a.owner, a.snapshot) {
 				result.UnreadApplicationCount, e = unreadApplicationCount(ctx, db, r.ID, owner, now)
 				if e != nil {
 					return e

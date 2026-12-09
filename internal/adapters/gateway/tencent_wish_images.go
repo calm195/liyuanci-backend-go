@@ -14,7 +14,17 @@ import (
 // RemoveWishImage 仅删除心愿图片独立前缀内的对象，外部删除允许安全重试。
 func (t *Tencent) RemoveWishImage(ctx context.Context, key string) (err error) {
 	defer t.complete("cos_wish_image_remove", time.Now(), &err)
-	id, ok := strings.CutPrefix(key, "wish-images/")
+	return t.removeContentImage(ctx, key, "wish-images/")
+}
+
+// RemoveWhisperImage 移除属于悄悄话的私有图片对象。
+func (t *Tencent) RemoveWhisperImage(ctx context.Context, key string) (err error) {
+	defer t.complete("cos_whisper_image_remove", time.Now(), &err)
+	return t.removeContentImage(ctx, key, "whisper-images/")
+}
+
+func (t *Tencent) removeContentImage(ctx context.Context, key, prefix string) (err error) {
+	id, ok := strings.CutPrefix(key, prefix)
 	parsed, e := uuid.Parse(id)
 	if !ok || e != nil || parsed.String() != id {
 		return command.ErrInvalid

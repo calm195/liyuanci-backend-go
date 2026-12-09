@@ -17,6 +17,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/contentreview"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -84,6 +85,10 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 		checks = append(checks, command.Expectation{Name: "expected_version", Target: command.Resource{Kind: command.WishComment, ID: id}, Value: in.ExpectedVersion})
 	}
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
+		waiver, e := publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Comment)
+		if e != nil {
+			return "", e
+		}
 		db := tx.DB().WithContext(ctx)
 		var w entity.Wish
 		if e := db.Where("id=?", wishID).Take(&w).Error; e != nil {
@@ -161,7 +166,10 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 		if e = db.Create(&task).Error; e != nil {
 			return "", e
 		}
-		if e = db.Create(&entity.WishCommentVersion{CommentID: c.ID, ContentVersion: c.ContentVersion, ContentRegistryID: task.ContentID, BodyCipher: cipher, ReviewTaskID: task.ID, CreatedAt: tx.Now()}).Error; e != nil {
+		if e = db.Create(&entity.WishCommentVersion{
+			CommentID: c.ID, ContentVersion: c.ContentVersion, ContentRegistryID: task.ContentID,
+			BodyCipher: cipher, ReviewTaskID: task.ID, CreatedAt: tx.Now(), VerificationWaiverVersion: waiver,
+		}).Error; e != nil {
 			return "", e
 		}
 		if e = durable.Append(ctx, db, s.policy.logger, contentreview.Route(), durable.Draft{WorkID: uuid.NewString(), OperationID: uuid.NewString(), EventID: uuid.NewString(), AggregateID: task.ID, AggregateVersion: 1}); e != nil {

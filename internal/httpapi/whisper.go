@@ -40,6 +40,9 @@ func RegisterWhispers(r *gin.Engine, s WhisperService) error {
 			c.Header("Cache-Control", "no-store")
 			c.Header("Pragma", "no-cache")
 			ctx, rid := c.Request.Context(), c.GetString("request_id")
+			if c.GetHeader("X-Whisper-Media-Version") == "1" {
+				ctx = whisper.WithMediaProjection(ctx)
+			}
 			token, e := whisperBearer(c, strings.HasPrefix(op, "own") ||
 				slicesWhisper(op, "workspace", "create", "update", "submit", "withdraw", "nickname_get", "nickname_set"))
 			if e != nil {
@@ -54,7 +57,15 @@ func RegisterWhispers(r *gin.Engine, s WhisperService) error {
 			}
 			switch op {
 			case "config":
-				out, e = s.Configuration(ctx, rid)
+				var configuration whisper.ModuleConfig
+				configuration, e = s.Configuration(ctx, rid)
+				out = configuration
+				if enabled, ok := s.(interface{ ImagesEnabled() bool }); ok && enabled.ImagesEnabled() && c.GetHeader("X-Whisper-Media-Version") == "1" {
+					out = struct {
+						whisper.ModuleConfig
+						MediaEnabled bool `json:"media_enabled"`
+					}{configuration, true}
+				}
 			case "help":
 				out, e = s.Help(ctx, rid)
 			case "workspace":
@@ -291,9 +302,9 @@ func whisperText(value string, min, max int) bool {
 func decodeWhisperPost(data []byte, action string) (out whisper.PostInput, err error) {
 	keys := []string{"expected_version"}
 	if action == "create" {
-		keys = []string{"body", "identity", "title", "topics", "title_topics"}
+		keys = []string{"body", "identity", "title", "topics", "title_topics", "image_ids"}
 	} else if action == "update" {
-		keys = append(keys, "body", "identity", "title", "topics", "title_topics")
+		keys = append(keys, "body", "identity", "title", "topics", "title_topics", "image_ids")
 	}
 	fields, e := wishObject(data, keys)
 	if e != nil {
@@ -301,6 +312,11 @@ func decodeWhisperPost(data []byte, action string) (out whisper.PostInput, err e
 	}
 	if !strictWhisperUnicode(data) {
 		return out, command.ErrInvalid
+	}
+	if raw, ok := fields["image_ids"]; ok {
+		if json.Unmarshal(raw, &out.ImageIDs) != nil || out.ImageIDs == nil || len(out.ImageIDs) > 3 {
+			return out, command.ErrInvalid
+		}
 	}
 	if !validTopicFields(fields) {
 		return out, command.ErrInvalid

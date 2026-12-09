@@ -46,10 +46,12 @@ var allowedInternalImports = map[string][]string{
 		"modules/blockpolicy",
 		"modules/chat",
 		"modules/contentinteraction",
+		"modules/feedback",
 		"modules/identity",
 		"modules/moderation",
 		"modules/matchmaking",
 		"modules/moduleguide",
+		"modules/publishingpolicy",
 		"modules/dictionary",
 		"modules/privacy",
 		"modules/randomprofile",
@@ -78,9 +80,11 @@ var allowedInternalImports = map[string][]string{
 		"modules/adminauth",
 		"modules/chat",
 		"modules/contentinteraction",
+		"modules/feedback",
 		"modules/moderation",
 		"modules/matchmaking",
 		"modules/moduleguide",
+		"modules/publishingpolicy",
 		"modules/dictionary",
 		"modules/privacy",
 		"modules/randomprofile",
@@ -94,8 +98,9 @@ var allowedInternalImports = map[string][]string{
 	},
 	"migration": {"entity"},
 	// 模块说明独立维护版本与发布快照，复用权威命令授权和实体。
-	"modules/moduleguide": {"entity", "execution/command"},
-	"modules/dictionary":  {"entity", "execution/command"},
+	"modules/moduleguide":      {"entity", "execution/command"},
+	"modules/publishingpolicy": {"entity", "execution/command"},
+	"modules/dictionary":       {"entity", "execution/command"},
 	// 随机资料复用命令授权和统一图片规范化，只保存可公开展示的素材。
 	"modules/randomprofile": {"entity", "execution/command", "platform/imageinput"},
 	// 包分配通过注入词库检查复用审核规则，资料仅以信封密文保存。
@@ -106,6 +111,7 @@ var allowedInternalImports = map[string][]string{
 	"modules/chat":               {"entity", "execution/command", "execution/durable", "modules/contentreview", "platform/securedata"},
 	"modules/contentreview":      {"execution/durable"},
 	"modules/contentinteraction": {"contentquery", "entity", "execution/command"},
+	"modules/feedback":           {"entity", "execution/command", "platform/securedata"},
 	"modules/identity":           {"entity", "platform/securedata"},
 	// 审核复核来源内容，调用处罚效果与树洞通知协作函数。
 	"modules/moderation": {
@@ -138,7 +144,7 @@ var allowedInternalImports = map[string][]string{
 		"platform/securedata",
 	},
 	// 登录复用身份检索和黑名单协议策略。
-	"modules/studentauth": {"modules/education", "entity", "execution/command", "modules/blockpolicy", "modules/identity", "platform/imageinput"},
+	"modules/studentauth": {"modules/education", "entity", "execution/command", "modules/blockpolicy", "modules/identity", "modules/publishingpolicy", "platform/imageinput"},
 	// 学生卡工作处理复核当前学生会话。
 	"modules/studentcard": {"entity", "execution/command", "execution/durable", "modules/studentauth", "platform/imageinput", "platform/securedata"},
 	// 资格认证使用统一身份绑定与检索锁。
@@ -150,10 +156,12 @@ var allowedInternalImports = map[string][]string{
 		"execution/command",
 		"execution/durable",
 		"modules/blockpolicy",
+		"modules/publishingpolicy",
 		"modules/safety",
+		"platform/imageinput",
 		"platform/securedata",
 	},
-	"modules/wish":        {"contentquery", "entity", "execution/command", "execution/durable", "modules/contentreview", "modules/education", "platform/securedata", "platform/imageinput"},
+	"modules/wish":        {"contentquery", "entity", "execution/command", "execution/durable", "modules/contentreview", "modules/education", "modules/publishingpolicy", "platform/securedata", "platform/imageinput"},
 	"platform":            {"config", "execution/command"},
 	"platform/imageinput": {},
 	"platform/securedata": {},

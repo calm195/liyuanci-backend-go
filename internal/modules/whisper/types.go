@@ -33,6 +33,7 @@ type CommentIdentitySnapshot struct {
 
 // ContentInput 保留原文空白，只限制码点与纯空白。
 type ContentInput struct {
+	ImageIDs    []string      `json:"image_ids,omitzero"`
 	Topics      []string      `json:"topics,omitzero"`
 	TitleTopics []string      `json:"title_topics,omitzero"`
 	Title       string        `json:"title,omitempty"`
@@ -62,22 +63,24 @@ type ReviewResult struct {
 
 // OwnerPost 与公开投影独立，屏障优先遮蔽原稿。
 type OwnerPost struct {
-	Topics         []string       `json:"topics,omitzero"`
-	TitleTopics    []string       `json:"title_topics,omitzero"`
-	Title          *string        `json:"title"`
-	ID             string         `json:"id"`
-	Version        int64          `json:"version"`
-	ContentVersion int64          `json:"content_version"`
-	Status         string         `json:"status"`
-	Body           *string        `json:"body"`
-	IdentityInput  *IdentityInput `json:"identity_input"`
-	ReviewResult   *ReviewResult  `json:"review_result"`
-	CreatedAt      string         `json:"created_at"`
-	UpdatedAt      string         `json:"updated_at"`
-	PublishedAt    *string        `json:"published_at"`
-	AllowedActions []string       `json:"allowed_actions"`
-	CommentsOpen   bool           `json:"comments_open"`
-	CommentsEpoch  int64          `json:"comments_epoch"`
+	AuthorUnverified bool           `json:"author_unverified,omitempty"`
+	Images           []Image        `json:"images,omitzero"`
+	Topics           []string       `json:"topics,omitzero"`
+	TitleTopics      []string       `json:"title_topics,omitzero"`
+	Title            *string        `json:"title"`
+	ID               string         `json:"id"`
+	Version          int64          `json:"version"`
+	ContentVersion   int64          `json:"content_version"`
+	Status           string         `json:"status"`
+	Body             *string        `json:"body"`
+	IdentityInput    *IdentityInput `json:"identity_input"`
+	ReviewResult     *ReviewResult  `json:"review_result"`
+	CreatedAt        string         `json:"created_at"`
+	UpdatedAt        string         `json:"updated_at"`
+	PublishedAt      *string        `json:"published_at"`
+	AllowedActions   []string       `json:"allowed_actions"`
+	CommentsOpen     bool           `json:"comments_open"`
+	CommentsEpoch    int64          `json:"comments_epoch"`
 }
 
 // PublicIdentity 不包含账号、别名行或昵称版本的可反查引用。
@@ -96,28 +99,30 @@ type HugState struct {
 
 // PublicPost 只返回当前已批准版本及同步安全投影。
 type PublicPost struct {
-	Topics         []string       `json:"topics,omitzero"`
-	TitleTopics    []string       `json:"title_topics,omitzero"`
-	ViewCount      int64          `json:"view_count"`
-	Favorited      bool           `json:"favorited"`
-	HeatScore      int64          `json:"-"`
-	Title          string         `json:"title"`
-	ID             string         `json:"id"`
-	Version        int64          `json:"version"`
-	ContentVersion int64          `json:"content_version"`
-	Body           string         `json:"body"`
-	Identity       PublicIdentity `json:"identity"`
-	PublishedAt    string         `json:"published_at"`
-	SchoolRelated  bool           `json:"school_related"`
-	NoticeCodes    []string       `json:"notice_codes"`
-	NoticeText     *string        `json:"notice_text"`
-	ViewerIsAuthor bool           `json:"viewer_is_author"`
-	AllowedActions []string       `json:"allowed_actions"`
-	CommentsOpen   bool           `json:"comments_open"`
-	CommentsEpoch  int64          `json:"comments_epoch"`
-	CommentCount   int64          `json:"comment_count"`
-	HugCount       int64          `json:"hug_count"`
-	MyHug          *HugState      `json:"my_hug"`
+	AuthorUnverified bool           `json:"author_unverified,omitempty"`
+	Images           []Image        `json:"images,omitzero"`
+	Topics           []string       `json:"topics,omitzero"`
+	TitleTopics      []string       `json:"title_topics,omitzero"`
+	ViewCount        int64          `json:"view_count"`
+	Favorited        bool           `json:"favorited"`
+	HeatScore        int64          `json:"-"`
+	Title            string         `json:"title"`
+	ID               string         `json:"id"`
+	Version          int64          `json:"version"`
+	ContentVersion   int64          `json:"content_version"`
+	Body             string         `json:"body"`
+	Identity         PublicIdentity `json:"identity"`
+	PublishedAt      string         `json:"published_at"`
+	SchoolRelated    bool           `json:"school_related"`
+	NoticeCodes      []string       `json:"notice_codes"`
+	NoticeText       *string        `json:"notice_text"`
+	ViewerIsAuthor   bool           `json:"viewer_is_author"`
+	AllowedActions   []string       `json:"allowed_actions"`
+	CommentsOpen     bool           `json:"comments_open"`
+	CommentsEpoch    int64          `json:"comments_epoch"`
+	CommentCount     int64          `json:"comment_count"`
+	HugCount         int64          `json:"hug_count"`
+	MyHug            *HugState      `json:"my_hug"`
 }
 
 // Page 保留有界扫描后可能为空且仍有游标的页面。

@@ -18,6 +18,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -138,7 +139,8 @@ func (s *Service) Create(ctx context.Context, token, key, requestID string, inpu
 	id, registryID := uuid.NewString(), uuid.NewString()
 	d := command.Definition{
 		Kind: "wish.create", Method: "POST", ResourcePath: "/api/v1/wishes",
-		ActorKind: "student", Access: command.Verified,
+		PreserveStudentVerificationOnReplay: true,
+		ActorKind:                           "student", Access: command.Ordinary,
 	}
 	d.Discover = func(context.Context, *gorm.DB, command.Subject) (command.Discovery, error) {
 		return command.Discovery{}, nil
@@ -149,8 +151,12 @@ func (s *Service) Create(ctx context.Context, token, key, requestID string, inpu
 		if !ok {
 			return "", command.ErrInternal
 		}
+		waiver, failure := publishingpolicy.Admit(ctx, tx.DB(), publishingpolicy.Wish, guard.Verification)
+		if failure != nil {
+			return "", failure
+		}
 		plan, failure := s.policy.CreateDraft(ctx, requestID, Eligibility{
-			Active: guard.Lifecycle == "active", Verified: guard.Verification == "verified",
+			Active: guard.Lifecycle == "active", Verified: guard.Verification == "verified", PublicationWaived: waiver != nil,
 		}, input)
 		if failure != nil {
 			return "", failure
