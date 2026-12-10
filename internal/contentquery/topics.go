@@ -22,10 +22,16 @@ type VersionTopics struct {
 }
 
 type topicCapabilityKey struct{}
+type hiddenResponseTopicsKey struct{}
 
 // WithTopicsCapability 标记本次请求能否接收独立话题字段。
 func WithTopicsCapability(ctx context.Context, supported bool) context.Context {
 	return context.WithValue(ctx, topicCapabilityKey{}, supported)
+}
+
+// WithHiddenResponseTopics 暂时隐藏当前请求的独立话题投影，保留存储与索引。
+func WithHiddenResponseTopics(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hiddenResponseTopicsKey{}, true)
 }
 
 // TopicsEnabled 针对公开客户端按协议选择展示，内部调用默认读取完整投影。
@@ -202,6 +208,9 @@ func DecodePublicTopics(topics, titleTopics json.RawMessage) (out VersionTopics,
 func ResponseTopics(ctx context.Context, raw, titleRaw json.RawMessage) (VersionTopics, error) {
 	if !TopicsEnabled(ctx) {
 		return VersionTopics{}, nil
+	}
+	if hidden, _ := ctx.Value(hiddenResponseTopicsKey{}).(bool); hidden {
+		return VersionTopics{Topics: []string{}, TitleTopics: []string{}}, nil
 	}
 	return DecodePublicTopics(raw, titleRaw)
 }

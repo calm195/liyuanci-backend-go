@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 )
@@ -32,6 +33,10 @@ type WhisperService interface {
 
 // RegisterWhispers 显式注册文字能力；审核、危机及隐私装配完成之前不得用于生产启用。
 func RegisterWhispers(r *gin.Engine, s WhisperService) error {
+	return registerWhispers(r, s, hidePublicWhisperTopics)
+}
+
+func registerWhispers(r *gin.Engine, s WhisperService, hidePublicTopics bool) error {
 	if r == nil || s == nil {
 		return command.ErrInvalid
 	}
@@ -40,6 +45,9 @@ func RegisterWhispers(r *gin.Engine, s WhisperService) error {
 			c.Header("Cache-Control", "no-store")
 			c.Header("Pragma", "no-cache")
 			ctx, rid := c.Request.Context(), c.GetString("request_id")
+			if hidePublicTopics && (op == "public_list" || op == "public_get") {
+				ctx = contentquery.WithHiddenResponseTopics(ctx)
+			}
 			if c.GetHeader("X-Whisper-Media-Version") == "1" {
 				ctx = whisper.WithMediaProjection(ctx)
 			}
