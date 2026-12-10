@@ -1,5 +1,5 @@
 [Slice]
-MemoryHigh=384M
-MemoryMax=512M
+MemoryHigh=512M
+MemoryMax=640M
 MemorySwapMax=0
 CPUQuota=50%
