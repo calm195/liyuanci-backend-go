@@ -15,6 +15,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
+	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
 type avatarFixture struct {
@@ -65,7 +66,7 @@ func avatarPNG(t *testing.T, c color.Color) []byte {
 	if err := png.Encode(&data, pixels); err != nil {
 		t.Fatal(err)
 	}
-	return data.Bytes()
+	return testconfig.ImageUploadFixture(data.Bytes())
 }
 
 func testAvatarCommands(t *testing.T, service *studentauth.Service, fixture *avatarFixture, user studentauth.Session) {
@@ -83,7 +84,7 @@ func testAvatarCommands(t *testing.T, service *studentauth.Service, fixture *ava
 	if err := png.Encode(&tiny, image.NewRGBA(image.Rect(0, 0, 20, 20))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := upload("avatar-tiny", user.Me.Version, tiny.Bytes()); !errors.Is(err, command.ErrInvalid) || fixture.puts.Load() != 0 {
+	if _, err := upload("avatar-tiny", user.Me.Version, testconfig.ImageUploadFixture(tiny.Bytes())); !errors.Is(err, command.ErrInvalid) || fixture.puts.Load() != 0 {
 		t.Fatal("过小头像未拒绝", err)
 	}
 
@@ -138,7 +139,7 @@ func testAvatarCommands(t *testing.T, service *studentauth.Service, fixture *ava
 	if err := png.Encode(&large, image.NewRGBA(image.Rect(0, 0, 800, 400))); err != nil {
 		t.Fatal(err)
 	}
-	updated, err = upload("avatar-large", updated.Version, large.Bytes())
+	updated, err = upload("avatar-large", updated.Version, testconfig.ImageUploadFixture(large.Bytes()))
 	if err != nil || fixture.width.Load() != 256 || fixture.height.Load() != 128 {
 		t.Fatal("头像未按展示尺寸保存", err, fixture.width.Load(), fixture.height.Load())
 	}

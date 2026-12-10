@@ -17,6 +17,8 @@ func TestResourceFileValidation(t *testing.T) {
 		{"假.pdf", "<html>", false}, {"../课程.txt", "内容", false},
 		{"课程\n.txt", "内容", false}, {"空.txt", "", false},
 		{"二进制.txt", "\xff\x00", false},
+		{"下限.png", "\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", 2040), false},
+		{"合法.PNG", "\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", 2041), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := validateFile(tc.name, []byte(tc.data))

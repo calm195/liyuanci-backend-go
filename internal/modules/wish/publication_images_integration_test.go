@@ -21,17 +21,22 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
 type wishImageMemory struct {
-	mu    sync.Mutex
-	data  map[string][]byte
-	opens int
+	mu          sync.Mutex
+	data        map[string][]byte
+	opens       int
+	failPreview bool
 }
 
 func (m *wishImageMemory) PutOnce(_ context.Context, key string, data []byte) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failPreview && strings.HasSuffix(key, "/preview") {
+		return "", command.ErrUnavailable
+	}
 	if old, ok := m.data[key]; ok && !bytes.Equal(old, data) {
 		return "", command.ErrConflict
 	}
@@ -81,22 +86,67 @@ func TestPostgresWishImages(t *testing.T) {
 			t.Fatal(e)
 		}
 		key := uuid.NewString()
+		var failedImageID string
 		if i == 0 {
+			source := testconfig.ImageUploadFixture(b.Bytes())
 			checkResult = command.ErrMediaReviewPending
-			if _, e := s.UploadImage(ctx, f.token, key, "image-pending", "image/png", bytes.NewReader(b.Bytes())); !errors.Is(e, command.ErrMediaReviewPending) || len(objects.data) != 0 {
-				t.Fatal("待微信回调的配图被安装", e)
+			pendingKey := uuid.NewString()
+			image, e := s.UploadImage(ctx, f.token, pendingKey, "image-pending", "image/png", bytes.NewReader(source))
+			if e != nil || image.ID == "" || image.ScanState != "pending" || len(objects.data) != 3 {
+				t.Fatal("待微信回调的配图没有真实对象和待审回执", image, e)
+			}
+			draft := draftInput()
+			draft.ImageIDs = []string{image.ID}
+			created, e := s.Create(ctx, f.token, uuid.NewString(), "pending-image-draft", draft)
+			if e != nil {
+				t.Fatal("待审照片应可保存到草稿", e)
+			}
+			if e = validateBoundImages(ctx, f.root, created.ID, created.ContentVersion); !errors.Is(e, command.ErrConflict) {
+				t.Fatal("待审照片必须禁止公开", e)
+			}
+			if state, e := s.ImageReviewStatus(ctx, f.token, "pending-image-status", image.ID); state != "pending" || e != nil {
+				t.Fatal("作者未取得待审状态", state, e)
+			}
+			if _, e = s.ImageReviewStatus(ctx, "", "anonymous-image-status", image.ID); !errors.Is(e, command.ErrNotFound) {
+				t.Fatal("匿名访问不应知道待审状态", e)
+			}
+			if e = RecordImageReview(ctx, f.root, f.owner, image.ID, "approved"); e != nil {
+				t.Fatal(e)
+			}
+			if state, e := s.ImageReviewStatus(ctx, f.token, "approved-image-status", image.ID); state != "approved" || e != nil {
+				t.Fatal("审核回调后未读到通过状态", state, e)
+			}
+			if e = validateBoundImages(ctx, f.root, created.ID, created.ContentVersion); e != nil {
+				t.Fatal("审核通过的原版本应可以进入发布", e)
 			}
 			checkResult = command.ErrContentViolation
-			if _, e := s.UploadImage(ctx, f.token, uuid.NewString(), "image-rejected", "image/png", bytes.NewReader(b.Bytes())); !errors.Is(e, command.ErrContentViolation) || len(objects.data) != 0 {
-				t.Fatal("违规配图被安装", e)
+			rejected, e := s.UploadImage(ctx, f.token, uuid.NewString(), "image-rejected", "image/png", bytes.NewReader(source))
+			if rejected.ScanState != "rejected" || e != nil {
+				t.Fatal("上传回执没有拒绝状态", rejected, e)
+			}
+			if _, e = s.ReadImage(ctx, f.token, "rejected-image-preview", rejected.ID, ""); !errors.Is(e, command.ErrNotFound) {
+				t.Fatal("已拒绝的照片不应再提供预览", e)
 			}
 			checkResult = nil
+			objects.failPreview = true
+			if _, e := s.UploadImage(ctx, f.token, key, "image-partial", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(b.Bytes()))); !errors.Is(e, command.ErrUnavailable) {
+				t.Fatal("部分规格写入失败应拒绝完成上传", e)
+			}
+			var partial entity.WishImage
+			if e := f.root.Where("owner_id=? AND scan_state='pending' AND installed_at IS NULL", f.owner).Take(&partial).Error; e != nil || partial.InstalledAt != nil || partial.ObjectVersion != "" || len(partial.UploadCipher) != 0 {
+				t.Fatalf("部分写入不应发布对象引用或保存旧密文：%v", e)
+			}
+			failedImageID = partial.ID
+			objects.failPreview = false
 		}
-		uploaded, e := s.UploadImage(ctx, f.token, key, "image-test", "image/png", bytes.NewReader(b.Bytes()))
+		uploaded, e := s.UploadImage(ctx, f.token, key, "image-test", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(b.Bytes())))
 		if e != nil {
 			t.Fatal(e)
 		}
-		replay, e := s.UploadImage(ctx, f.token, key, "image-replay", "image/png", bytes.NewReader(b.Bytes()))
+		if failedImageID != "" && uploaded.ID != failedImageID {
+			t.Fatal("重试没有复用部分写入的预约", failedImageID, uploaded.ID)
+		}
+		replay, e := s.UploadImage(ctx, f.token, key, "image-replay", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(b.Bytes())))
 		if e != nil || replay.ID != uploaded.ID {
 			t.Fatal("上传幂等失败", replay, e)
 		}
@@ -193,8 +243,8 @@ func TestPostgresWishImages(t *testing.T) {
 		}
 		clear(display)
 	}
-	if objects.opens != 1 {
-		t.Fatal("同图原图和展示图重复回源", objects.opens)
+	if objects.opens != 3 {
+		t.Fatal("三种规格应分别回源，同一规格重读应复用", objects.opens)
 	}
 	if _, err := s.ReadImageVariant(ctx, "", "invalid-display", ids[0], created.ID, "unbounded"); !errors.Is(err, command.ErrInvalid) {
 		t.Fatal("未知展示规格被接受", err)
@@ -326,7 +376,7 @@ func verifyImageRefreshRollback(t *testing.T) {
 	if e := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 32, 32))); e != nil {
 		t.Fatal(e)
 	}
-	uploaded, e := s.UploadImage(ctx, f.token, uuid.NewString(), "refresh-image", "image/png", &pngData)
+	uploaded, e := s.UploadImage(ctx, f.token, uuid.NewString(), "refresh-image", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(pngData.Bytes())))
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -83,6 +83,8 @@ business:
     tencent:
       # 完整填写后显式启用；未配置时正式图片扫描失败关闭。
       enabled: false
+      # 开启前为 media-staging/（含环境前缀）配置一日过期规则并放行客户端域名。
+      directuploads: false
       # 专用私有桶完整名称（含APPID）；必须从未开启版本控制，禁止开启或暂停。
       bucket: ''
       # 桶所在地域，例如ap-shanghai。

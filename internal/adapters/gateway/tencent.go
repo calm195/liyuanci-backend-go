@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync"
 	"time"
 
 	cos "github.com/tencentyun/cos-go-sdk-v5"
@@ -29,13 +30,17 @@ type TencentConfig struct {
 
 // Tencent 提供不可覆盖密文对象与同步图片审核，连接池由装配层统一关闭。
 type Tencent struct {
-	client          *http.Client
-	transport       *http.Transport
-	objects, images string
-	objectPrefix    string
-	bizType         string
-	maxObjectBytes  int64
-	logger          *zap.Logger
+	client               *http.Client
+	transport            *http.Transport
+	objects, images      string
+	publicObjects        string
+	bucket               string
+	lifecycleMu          sync.Mutex
+	stagingVerifiedUntil time.Time
+	objectPrefix         string
+	bizType              string
+	maxObjectBytes       int64
+	logger               *zap.Logger
 }
 
 // NewTencent 默认使用腾讯云HTTPS域名，专用代理端点同样要求HTTPS并拒绝重定向。
@@ -49,7 +54,8 @@ func NewTencent(cfg TencentConfig, logger *zap.Logger) (*Tencent, error) {
 		cfg.ObjectPrefix != "" && !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(cfg.ObjectPrefix) {
 		return nil, command.ErrInvalid
 	}
-	objects := "https://" + cfg.Bucket + ".cos." + cfg.Region + ".myqcloud.com"
+	publicObjects := "https://" + cfg.Bucket + ".cos." + cfg.Region + ".myqcloud.com"
+	objects := publicObjects
 	images := "https://" + cfg.Bucket + ".ci." + cfg.Region + ".myqcloud.com"
 	for _, endpoint := range []string{cfg.ObjectURL, cfg.ImageURL} {
 		if endpoint != "" && !validTencentEndpoint(endpoint) {
@@ -89,6 +95,8 @@ func NewTencent(cfg TencentConfig, logger *zap.Logger) (*Tencent, error) {
 		client:         client,
 		transport:      transport,
 		objects:        objects,
+		publicObjects:  publicObjects,
+		bucket:         cfg.Bucket,
 		images:         images,
 		objectPrefix:   cfg.ObjectPrefix,
 		bizType:        cfg.BizType,

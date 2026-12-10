@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm/clause"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
@@ -21,6 +24,8 @@ type avatarUpload struct {
 	ExpectedVersion int64  `json:"expected_version,omitempty"`
 	Digest          string `json:"digest"`
 }
+
+func avatarObjectKey(id string) string { return "random-profile-images/" + id }
 
 // CreateAvatar 创建一项通过安全扫描后即启用的素材。
 func (s *Service) CreateAvatar(ctx context.Context, token, key, rid, name, mime string, src io.Reader) (Avatar, error) {
@@ -48,7 +53,7 @@ func (s *Service) upload(ctx context.Context, token, key, rid, id string, input 
 	if err := s.adminRead(ctx, token, nil); err != nil {
 		return Avatar{}, err
 	}
-	data, validation, err := imageinput.Normalize(src, mime, MaxAvatarBytes, maxAvatarPixels)
+	data, validation, err := imageinput.NormalizeUpload(src, mime, MaxAvatarBytes, maxAvatarPixels)
 	defer clear(data)
 	if err != nil || validation.Width <= 20 || validation.Height <= 20 {
 		return Avatar{}, command.ErrInvalid
@@ -81,9 +86,31 @@ func (s *Service) upload(ctx context.Context, token, key, rid, id string, input 
 		if scanErr != nil {
 			return mutation{}, scanErr
 		}
-		image := entity.RandomProfileImage{ID: uuid.NewString(), PNG: display}
-		if err := db.Create(&image).Error; err != nil {
+		// 同键请求的对象键可重复计算。COS 已写入而事务未提交时，重试仍使用同一不可变对象。
+		displaySum := sha256.Sum256(display)
+		encoded, err := json.Marshal([]string{
+			"random-profile-image", tx.Actor().ID, path, key, input.Name,
+			strconv.FormatInt(input.ExpectedVersion, 10), hex.EncodeToString(displaySum[:]),
+		})
+		if err != nil {
 			return mutation{}, err
+		}
+		imageID := uuid.NewSHA1(uuid.NameSpaceOID, encoded).String()
+		clear(encoded)
+		objectKey := avatarObjectKey(imageID)
+		version, err := s.objects.PutOnce(db.Statement.Context, objectKey, display)
+		if err != nil || strings.TrimPrefix(version, "sha256:") != hex.EncodeToString(displaySum[:]) {
+			return mutation{}, command.ErrUnavailable
+		}
+		image := entity.RandomProfileImage{ID: imageID, ObjectKey: objectKey, ObjectVersion: version}
+		created := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&image)
+		if created.Error != nil {
+			return mutation{}, created.Error
+		}
+		if created.RowsAffected == 0 {
+			if err := db.Select("id").Where("id=? AND object_key=? AND object_version=?", imageID, objectKey, version).Take(&image).Error; err != nil {
+				return mutation{}, err
+			}
 		}
 		row.ImageID, row.UpdatedAt = image.ID, tx.Now()
 		if err := db.Save(&row).Error; err != nil {

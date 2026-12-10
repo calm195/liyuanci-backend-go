@@ -131,3 +131,39 @@ make integration INTEGRATION_SUITE=whisper_text
 迁移完成后，首次上传前投稿入口返回版本 0 与空图片地址。运营审核员或超级管理员可在管理端的资料页面上传 PNG 或 JPEG。原图与规范化后的 PNG 均限 2 MiB，解码上限为 400 万像素。上传成功后，小程序重新读取 `GET /api/v1/resource-submission-qr` 即可获取当前版本的图片地址。替换后，旧地址返回 404。
 
 发布包含用户头像和心愿配图的正式小程序时，在目标环境运行 `make check-config CONFIG=configs/production.yaml`，再核对私有配置中的 `business.wechatmedia.origin`、`token`、`encodingaeskey` 与微信公众平台安全模式推送设置。离线检查允许整体关闭图片检测；启用图片功能后，还需用正式 AppID 验收实际取图、审核回调及原请求键读取结果。
+
+
+## 旧图只读盘点
+
+构建后对指定环境 YAML 执行：
+
+```sh
+python3 scripts/manage.py inventory-images --config configs/development.yaml
+```
+
+命令将 JSON 输出到标准输出。报告包含心愿和悄悄话图片的安装、审核、回收及上传预约状态、正文版本引用数，以及当前仍保存在 PostgreSQL 的随机头像素材和投稿二维码数量。数据库查询使用只读事务，COS 只执行 GET 并核验已安装对象的存储 SHA-256 摘要。报告仅提供核对用的图片标识和技术状态。已安装对象存在缺失、摘要异常或无法验证时，先输出报告再返回非零退出码；在途或已进入回收的记录单独列出。盘点结果用于确定转换范围，转换所需的解密和明文字节校验在后续独立步骤执行。
+
+## 业务图片存储切换
+
+部署使用新图片格式的 API 和 worker 前，先对目标环境完成只读盘点，并在同一环境应用 `0051` 数据库迁移。该迁移只扩展表结构。随机头像的四张初始化素材也进入转换范围。学生卡继续使用原有加密对象和读取权限。
+
+在维护窗口暂停相关上传、会改变图片归属或引用的操作及回收任务。确保在途上传完成或过期，审核回调已排空或可在切换后续办。旧版授权读图在准备阶段可以继续服务。为避免旧版回收任务遗漏新私有副本，停写从准备阶段持续到切换验证完成，实际窗口需要包含准备和二次回读时间。已失效的旧上传预约使用重新选图和新上传标识继续操作。
+
+使用同一份目标 YAML 和同一个私有清单路径依次执行下列操作。`--quiesced` 表示操作者已完成停写和任务收口。清单目录需要预先存在，应由具备操作权限的人员保管。
+
+```sh
+python3 scripts/manage.py prepare-image-conversion --config "$media_target_config" --manifest "$media_manifest" --quiesced
+python3 scripts/manage.py switch-image-conversion --config "$media_target_config" --manifest "$media_manifest" --quiesced
+```
+
+`prepare-image-conversion` 对源图片逐张核验，在私有 COS 写入新对象并回读校验。使用本机对象存储的开发或隔离环境可以用已配置的对象目录演练。准备步骤保留原引用，结果确定的同一清单可续跑。准备后，暂挂受影响的读图流量再执行 `switch-image-conversion`。切换用事务整体更新引用；对象核验失败、活跃任务或应迁集合变化时，整批中止。随后启动新版进程，验证公开图片、本人草稿、授权审核、旧地址撤权和学生卡，再恢复回调消费及图片写入。
+
+开放写入前需要回退时，维持停写，先运行 `rollback-image-conversion` 恢复原引用，再恢复旧 API 和 worker，并验证读图及审核回调。取消本次转换或已完成回退后，可在停写期间以同样参数执行 `discard-image-conversion`，清理经核对无引用的新副本。回退前需保留旧 COS 对象及数据库历史 PNG。开启新格式写入后，若图片集合或现行引用变化，原清单回退会中止。需要降级时应先另行处理新增对象和删除、换图或撤权记录。
+
+### 启用 COS 直传
+
+旧图完成转换和切换后，在隔离环境验证直传。新开关 `business.runtime.tencent.directuploads` 默认为 `false`。先核对目标私有桶从未开启版本控制，配置只覆盖 `media-staging/` 的启用规则，按最后修改时间满 1 天过期。使用环境对象前缀时，规则也包含该前缀，例如 `preview/media-staging/`。用于直传的子账号需能查询版本和生命周期配置，并能写入与读取该前缀。管理端源站需要 COS 跨域 POST 权限，小程序需要 COS 官方桶域名的 `uploadFile` 合法域名。 [COS 生命周期配置](https://cloud.tencent.com/document/product/436/17029) · [COS POST Object](https://cloud.tencent.com/document/product/436/14690)
+
+在服务端开启直传，然后用 `VITE_MEDIA_DIRECT_UPLOAD=true` 构建配套管理端和小程序。心愿、悄悄话、个人头像、随机头像、投稿二维码和资料附件先获取限时表单，将文件上传到私有临时对象，再用同一幂等键确认。表单限定对象键、精确字节数、私有 ACL 和禁止覆盖，5 分钟内可上传。确认票据有效期 30 分钟，绑定原会话、幂等键及请求。业务接口仍回读校验、审核并确认正式对象。学生卡沿用加密上传。
+
+公开头像和授权资料附件沿用 5 分钟 COS 签名读地址。心愿、悄悄话、审核图片及投稿二维码继续通过业务接口鉴权和读取。心愿、悄悄话大图元数据只在当前访问权限有效时返回版本摘要。切换直传能力时可先关闭客户端构建开关，再关闭后端开关。仍在使用已开启直传的客户端会在预约接口返回 404 时改用原上传接口，已发签名表单按各自有效期失效，已上传的临时对象随生命周期回收。

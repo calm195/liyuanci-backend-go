@@ -16,6 +16,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
+	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
 type imageLogSessions struct{}
@@ -46,13 +47,16 @@ func TestImageValidationLogs(t *testing.T) {
 		reader              func() io.Reader
 		maxBytes, maxPixels int64
 	}{
-		{"原始大小", "image/png", "input_bytes_exceeded", func() io.Reader { return bytes.NewReader(pngData.Bytes()) }, 1, 10},
-		{"像素上限", "image/png", "pixels_exceeded", func() io.Reader { return bytes.NewReader(pngData.Bytes()) }, 4096, 1},
-		{"声明类型", "image/jpeg", "media_type_mismatch", func() io.Reader { return bytes.NewReader(pngData.Bytes()) }, 4096, 10},
-		{"不支持类型", "image/gif", "invalid_source_or_media_type", func() io.Reader { return bytes.NewReader(pngData.Bytes()) }, 4096, 10},
+		{"原始大小", "image/png", "input_bytes_exceeded", func() io.Reader { return bytes.NewReader(testconfig.ImageUploadFixture(pngData.Bytes())) }, 1, 10},
+		{"原图过小", "image/png", "input_bytes_below_minimum", func() io.Reader { return bytes.NewReader(pngData.Bytes()) }, 4096, 10},
+		{"像素上限", "image/png", "pixels_exceeded", func() io.Reader { return bytes.NewReader(testconfig.ImageUploadFixture(pngData.Bytes())) }, 4096, 1},
+		{"声明类型", "image/jpeg", "media_type_mismatch", func() io.Reader { return bytes.NewReader(testconfig.ImageUploadFixture(pngData.Bytes())) }, 4096, 10},
+		{"不支持类型", "image/gif", "invalid_source_or_media_type", func() io.Reader { return bytes.NewReader(testconfig.ImageUploadFixture(pngData.Bytes())) }, 4096, 10},
 		{"读取失败", "image/png", "read_failed", func() io.Reader { return failedImageReader{} }, 4096, 10},
-		{"头部损坏", "image/png", "header_decode_failed", func() io.Reader { return bytes.NewReader([]byte("synthetic private image")) }, 4096, 10},
-		{"像素损坏", "image/png", "image_decode_failed", func() io.Reader { return bytes.NewReader(pngData.Bytes()[:33]) }, 4096, 10},
+		{"头部损坏", "image/png", "header_decode_failed", func() io.Reader {
+			return bytes.NewReader(testconfig.ImageUploadFixture([]byte("synthetic private image")))
+		}, 4096, 10},
+		{"像素损坏", "image/png", "image_decode_failed", func() io.Reader { return bytes.NewReader(testconfig.ImageUploadFixture(pngData.Bytes()[:33])) }, 4096, 10},
 		{"编码后大小", "image/jpeg", "normalized_bytes_exceeded", func() io.Reader { return bytes.NewReader(jpegData) }, int64(len(jpegData)), 1 << 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

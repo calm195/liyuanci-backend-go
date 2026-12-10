@@ -23,7 +23,7 @@ type imageFlight struct {
 	canceled bool
 }
 
-// imageCache 只保留密文，按字节数、条目数和绝对期限限制内存；不缓存可见性和会话授权。
+// imageCache 保留经完整性校验的不可变对象数据，按字节数、条目数和期限限制内存；授权结果单独复核。
 type imageCache struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element

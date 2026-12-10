@@ -7,8 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
+	"image/jpeg"
 	"image/png"
+	"math/rand"
+	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"slices"
 	"testing"
 	"time"
@@ -26,11 +32,21 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
 type publishingFixtureAdapter struct{}
+
+type publishingFixtureImageScanner struct{ t *testing.T }
+
+func (s publishingFixtureImageScanner) Scan(_ context.Context, data []byte, media string) (bool, error) {
+	if detected := http.DetectContentType(data); media != detected {
+		s.t.Fatalf("审核图片实际格式 %s，应使用该格式而非 %s", detected, media)
+	}
+	return true, nil
+}
 
 func (publishingFixtureAdapter) Load(context.Context) (whisper.CatalogSnapshot, error) {
 	return whisper.CatalogSnapshot{}, nil
@@ -151,8 +167,13 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 	})
 	must(err)
 	objects := &local.Objects{Root: t.TempDir(), Logger: log}
-	wishes.SetImages(objects, local.Scanner{Logger: log}, nil)
-	whispers.SetImages(objects, local.Scanner{Logger: log}, nil)
+	wishes.SetImages(objects, publishingFixtureImageScanner{t}, nil)
+	whispers.SetImages(objects, publishingFixtureImageScanner{t}, nil)
+	content := &PublicContentOptions{}
+	content.attachWhisper(whispers)
+	must(content.register(router, wishes, false))
+	must(httpapi.RegisterWishImages(router, wishes))
+	httpapi.RegisterWhisperImages(router, whispers, nil)
 	var picture bytes.Buffer
 	must(png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 40, 40))))
 	wishInput := wish.ContentInput{Category: "help", Campus: "wushan", Body: "希望一起读书"}
@@ -161,7 +182,7 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 	expect(err, command.ErrVerificationRequired)
 	_, err = whispers.CreatePost(ctx, author, uuid.NewString(), "", postInput)
 	expect(err, command.ErrVerificationRequired)
-	_, err = wishes.UploadImage(ctx, author, "image-denied", "", "image/png", bytes.NewReader(picture.Bytes()))
+	_, err = wishes.UploadImage(ctx, author, "image-denied", "", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(picture.Bytes())))
 	expect(err, command.ErrVerificationRequired)
 
 	open := invoke("PUT", adminPath, admin, "open", save(1, false, false), 200)
@@ -169,10 +190,171 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 		t.Fatalf("放开发布策略不符：%+v", open)
 	}
 	invoke("PUT", adminPath, otherAdmin, "stale", save(1, true, true), 409)
-	wishImage, err := wishes.UploadImage(ctx, author, "wish-image", "", "image/png", bytes.NewReader(picture.Bytes()))
+	wishImage, err := wishes.UploadImage(ctx, author, "wish-image", "", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(picture.Bytes())))
 	must(err)
-	postImage, err := whispers.UploadImage(ctx, author, uuid.NewString(), "", "image/png", bytes.NewReader(picture.Bytes()))
+	postImage, err := whispers.UploadImage(ctx, author, uuid.NewString(), "", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(picture.Bytes())))
 	must(err)
+	t.Run("并发上传高像素 JPEG 和透明 PNG", func(t *testing.T) {
+		const width, height = 4096, 3072
+		random := rand.New(rand.NewSource(89))
+		jpg := image.NewYCbCr(image.Rect(0, 0, width, height), image.YCbCrSubsampleRatio420)
+		_, _ = random.Read(jpg.Y[:width*1024])
+		for i := range jpg.Cb {
+			jpg.Cb[i], jpg.Cr[i] = 128, 128
+		}
+		transparent := image.NewNRGBA(image.Rect(0, 0, height, width))
+		_, _ = random.Read(transparent.Pix[:height*200*4])
+		var jpegData, pngData bytes.Buffer
+		must(jpeg.Encode(&jpegData, jpg, &jpeg.Options{Quality: 85}))
+		must(png.Encode(&pngData, transparent))
+		for _, data := range [][]byte{jpegData.Bytes(), pngData.Bytes()} {
+			if size := len(data); size < 2<<20 || size > 4<<20 {
+				t.Fatalf("测试图片大小不在 2–4 MiB 内：%d", size)
+			}
+		}
+		upload := func(path, token, key, media string, data []byte) *httptest.ResponseRecorder {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			part, e := writer.CreatePart(textproto.MIMEHeader{
+				"Content-Disposition": {`form-data; name="file"; filename="fixture"`},
+				"Content-Type":        {media},
+			})
+			if e != nil {
+				panic(e)
+			}
+			_, _ = part.Write(data)
+			_ = writer.Close()
+			request := httptest.NewRequest(http.MethodPost, path, &body)
+			request.Header.Set("Content-Type", writer.FormDataContentType())
+			request.Header.Set("Authorization", "Bearer "+token)
+			request.Header.Set("Idempotency-Key", key)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			return response
+		}
+		const wishPath, whisperPath = "/api/v1/wish-images", "/api/v1/me/whispers/images"
+		wishKey, whisperKey := uuid.NewString(), uuid.NewString()
+		wishResult, whisperResult := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+		go func() { wishResult <- upload(wishPath, reader, wishKey, "image/jpeg", jpegData.Bytes()) }()
+		go func() { whisperResult <- upload(whisperPath, verified, whisperKey, "image/png", pngData.Bytes()) }()
+		responseID := func(response *httptest.ResponseRecorder) string {
+			t.Helper()
+			var envelope struct{ Data struct{ ID string } }
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || envelope.Data.ID == "" {
+				t.Fatalf("上传未收到有效回执：%d %s", response.Code, response.Body.String())
+			}
+			return envelope.Data.ID
+		}
+		health := httptest.NewRecorder()
+		router.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		if health.Code != http.StatusOK {
+			t.Fatalf("并发上传时健康检查返回 %d", health.Code)
+		}
+		wishID, whisperID := responseID(<-wishResult), responseID(<-whisperResult)
+		if responseID(upload(wishPath, reader, wishKey, "image/jpeg", jpegData.Bytes())) != wishID ||
+			responseID(upload(whisperPath, verified, whisperKey, "image/png", pngData.Bytes())) != whisperID {
+			t.Fatal("并发上传的同键重试生成了不同图片")
+		}
+		jpegPreview, e := wishes.ReadImageVariant(ctx, reader, "", wishID, "", "preview")
+		must(e)
+		config, e := jpeg.DecodeConfig(bytes.NewReader(jpegPreview))
+		must(e)
+		if config.Width != 1600 || config.Height != 1200 {
+			t.Fatalf("JPEG 展示图比例变化：%+v", config)
+		}
+		pngPreview, e := whispers.ReadImage(ctx, verified, "", whisperID, "", 0, "preview")
+		must(e)
+		image, e := png.Decode(bytes.NewReader(pngPreview))
+		must(e)
+		if image.Bounds().Dy() != 1600 || image.Bounds().Dx() != 1200 {
+			t.Fatalf("PNG 展示图比例变化：%v", image.Bounds())
+		}
+		if _, _, _, alpha := image.At(100, 300).RGBA(); alpha != 0 {
+			t.Fatal("PNG 展示图没有保留透明像素")
+		}
+	})
+	t.Run("JPEG 配图兼容旧 PNG 对象与上传回执", func(t *testing.T) {
+		var encoded bytes.Buffer
+		pixels := image.NewRGBA(image.Rect(0, 0, 40, 40))
+		for y := 0; y < 40; y++ {
+			for x := 0; x < 40; x++ {
+				pixels.SetRGBA(x, y, color.RGBA{R: uint8(x * 6), G: uint8(y * 6), A: 255})
+			}
+		}
+		if err := jpeg.Encode(&encoded, pixels, nil); err != nil {
+			t.Fatal(err)
+		}
+		jpegBytes := testconfig.ImageUploadFixture(encoded.Bytes())
+		legacy, _, err := imageinput.NormalizeUpload(bytes.NewReader(jpegBytes), "image/jpeg", 4<<20, imageinput.ContentMaxPixels)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		type uploadFunc func(key, media string, data []byte) (string, error)
+		type readFunc func(id, variant string) ([]byte, error)
+		check := func(t *testing.T, upload uploadFunc, read readFunc) {
+			t.Helper()
+			key := uuid.NewString()
+			legacyID, err := upload(key, "image/png", testconfig.ImageUploadFixture(legacy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replayID, err := upload(key, "image/jpeg", jpegBytes)
+			if err != nil || replayID != legacyID {
+				t.Fatalf("旧 JPEG 上传回执未复用 PNG 对象：%s %v", replayID, err)
+			}
+			key = uuid.NewString()
+			jpegID, err := upload(key, "image/jpeg", jpegBytes)
+			if err != nil || jpegID == legacyID {
+				t.Fatalf("新 JPEG 未写入独立对象：%s %v", jpegID, err)
+			}
+			replayID, err = upload(key, "image/jpeg", jpegBytes)
+			if err != nil || replayID != jpegID {
+				t.Fatalf("新 JPEG 幂等回执未复用：%s %v", replayID, err)
+			}
+			for id, media := range map[string]string{legacyID: "image/png", jpegID: "image/jpeg"} {
+				for _, variant := range []string{"", "thumbnail", "preview"} {
+					data, err := read(id, variant)
+					if err != nil || variant == "" && http.DetectContentType(data) != media {
+						t.Fatalf("配图读取失败 %s %q：%v", media, variant, err)
+					}
+				}
+			}
+		}
+		t.Run("心愿", func(t *testing.T) {
+			check(t, func(key, media string, data []byte) (string, error) {
+				out, err := wishes.UploadImage(ctx, author, key, "", media, bytes.NewReader(data))
+				return out.ID, err
+			}, func(id, variant string) ([]byte, error) {
+				return wishes.ReadImageVariant(ctx, author, "", id, "", variant)
+			})
+		})
+		t.Run("悄悄话", func(t *testing.T) {
+			check(t, func(key, media string, data []byte) (string, error) {
+				out, err := whispers.UploadImage(ctx, author, key, "", media, bytes.NewReader(data))
+				return out.ID, err
+			}, func(id, variant string) ([]byte, error) {
+				return whispers.ReadImage(ctx, author, "", id, "", 0, variant)
+			})
+		})
+	})
+	inventory, err := loadImageInventory(ctx, db)
+	must(err)
+	for _, id := range []string{wishImage.ID, postImage.ID} {
+		if !slices.ContainsFunc(inventory.Images, func(row imageInventoryRow) bool {
+			return row.ID == id && row.State == "installed" && row.ScanState == "approved" && row.ObjectVersion != ""
+		}) {
+			t.Fatal("只读盘点未找到已安装图片", id)
+		}
+	}
+	wishes.SetPublicImageCheck(func(context.Context, string, string, int, []byte) error {
+		return command.ErrMediaReviewPending
+	})
+	wishImage, err = wishes.UploadImage(ctx, author, "wish-image-async", "", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(picture.Bytes())))
+	must(err)
+	if wishImage.ScanState != "pending" {
+		t.Fatal("待审上传应即时返回可保存的图片回执")
+	}
 	wishInput.ImageIDs = []string{wishImage.ID}
 	postInput.ImageIDs = []string{postImage.ID}
 	wishDraft, err := wishes.Create(ctx, author, "wish-draft", "", wishInput)
@@ -194,7 +376,7 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 	if replay, failure := wishes.Create(ctx, author, "wish-draft", "", wishInput); failure != nil || replay.ID != wishDraft.ID {
 		t.Fatalf("恢复限制后未能读取原草稿回执：%+v %v", replay, failure)
 	}
-	if _, err = wishes.UploadImage(ctx, author, "wish-image", "", "image/png", bytes.NewReader(picture.Bytes())); err != nil {
+	if _, err = wishes.UploadImage(ctx, author, "wish-image", "", "image/png", bytes.NewReader(testconfig.ImageUploadFixture(picture.Bytes()))); err != nil {
 		t.Fatal("旧图片回执应可继续读取", err)
 	}
 	_, err = wishes.Create(ctx, author, "new-draft", "", wishInput)
@@ -229,6 +411,21 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 			t.Fatalf("异步审核未完成：%+v %v", out, e)
 		}
 	}
+	waiting, err := wishWorker.ProcessNext(ctx)
+	must(err)
+	if !waiting.Deferred || waiting.Applied {
+		t.Fatalf("图片回调前心愿审核应等候：%+v", waiting)
+	}
+	var wishWork entity.WorkItem
+	must(db.Table("public.work_items AS w").Select("w.*").
+		Joins("JOIN public.moderation_tasks t ON t.id=w.target_id").
+		Joins("JOIN public.content_registry c ON c.id=t.content_id").
+		Where("c.kind='wish' AND c.entity_id=?", wishPending.ID).Take(&wishWork).Error)
+	if wishWork.Attempts != 0 {
+		t.Fatalf("等候图片审核消耗了技术重试：%+v", wishWork)
+	}
+	must(wish.RecordImageReview(ctx, db, authorID, wishImage.ID, "approved"))
+	must(db.Model(&wishWork).Update("next_at", time.Now()).Error)
 	apply(wishWorker.ProcessNext)
 	apply(whisperWorker.ProcessNext)
 	var postTask entity.ModerationTask

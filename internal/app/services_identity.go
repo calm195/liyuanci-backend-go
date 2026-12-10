@@ -47,7 +47,7 @@ func (s *serviceSet) buildIdentity(d ServiceDependencies, cfg ServiceConfig) err
 		return e
 	}
 	s.auth.SetPublicTextCheck(d.PublicText)
-	s.randomProfiles, e = randomprofile.New(d.StudentDB, d.Logger, cfg.Auth.Command, d.Scanner,
+	s.randomProfiles, e = randomprofile.New(d.StudentDB, d.Logger, cfg.Auth.Command, d.Objects, d.Scanner,
 		func(ctx context.Context, token, requestID string) error {
 			me, err := s.auth.Current(ctx, token, requestID)
 			if err != nil {

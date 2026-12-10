@@ -11,6 +11,7 @@ import (
 	gormlog "gorm.io/gorm/logger"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -24,12 +25,13 @@ var (
 
 // Config 显式指定事务期限和独立游标密钥，不含默认生产凭据。
 type Config struct {
-	Command            command.Config
-	Key                []byte
-	Objects            FileObjects
-	CheckLearningText  func(context.Context, *gorm.DB, string, string) error
-	CheckLearningRules func(context.Context, *gorm.DB, string) error
-	CheckCommentText   func(context.Context, *gorm.DB, string, string) error
+	Command             command.Config
+	Key                 []byte
+	Objects             FileObjects
+	SubmissionQRObjects imageinput.PNGObjects
+	CheckLearningText   func(context.Context, *gorm.DB, string, string) error
+	CheckLearningRules  func(context.Context, *gorm.DB, string) error
+	CheckCommentText    func(context.Context, *gorm.DB, string, string) error
 }
 
 // Service 借用应用数据库和加密器，每次操作复核会话及岗位；不拥有依赖生命周期。
@@ -109,4 +111,9 @@ func (s *Service) SetLearningTextCheck(check func(context.Context, *gorm.DB, str
 	s.cfg.CheckLearningText = check
 	s.cfg.CheckLearningRules = rules
 	s.cfg.CheckCommentText = comments
+}
+
+// SetSubmissionQRObjects 在独立树洞入口注册路由前装配投稿二维码对象存储。
+func (s *Service) SetSubmissionQRObjects(objects imageinput.PNGObjects) {
+	s.cfg.SubmissionQRObjects = objects
 }

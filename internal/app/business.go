@@ -138,6 +138,18 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 	if e != nil {
 		return nil, e
 	}
+	var directUploads *httpapi.MediaUploads
+	if cfg.Runtime.Tencent.DirectUploads {
+		store, ok := b.gateway.(httpapi.MediaUploadStore)
+		if !ok {
+			return nil, command.ErrInvalid
+		}
+		quota, err := authrate.NewScoped(client, "media-upload:", time.Minute, 18)
+		if err != nil {
+			return nil, err
+		}
+		directUploads = &httpapi.MediaUploads{Store: store, Key: cfg.Runtime.ReceiptKey, Allow: quota.Allow}
+	}
 	router, e := newServiceRouter(ServiceDependencies{
 
 		PublicContent:      b.publicContent,
@@ -154,8 +166,9 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 		Exchange:        exchange,
 		ShareCodes:      exchange,
 		PublicText:      publicText,
-		PublicImage:     media.check,
+		PublicImage:     media.checkWish,
 		Media:           media,
+		MediaUploads:    directUploads,
 		Identity:        store,
 		Limiter:         limiter,
 		Codec:           a.r.codec,

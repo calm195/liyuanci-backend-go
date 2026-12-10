@@ -30,7 +30,7 @@ type imageValidation struct {
 
 // normalizeImage 复用通用图片规范化并保留学生卡已有错误与日志分类。
 func normalizeImage(source io.Reader, mime string, maxBytes, maxPixels int64) ([]byte, imageValidation, error) {
-	data, result, err := imageinput.Normalize(source, mime, maxBytes, maxPixels)
+	data, result, err := imageinput.NormalizeUpload(source, mime, maxBytes, maxPixels)
 	validation := imageValidation{
 		result: result.Result, inputBytes: result.InputBytes, inputTruncated: result.InputTruncated,
 		normalizedBytes: result.NormalizedBytes, width: result.Width, height: result.Height,

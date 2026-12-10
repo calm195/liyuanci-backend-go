@@ -14,6 +14,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/adminauth"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // AdminService 注入独立后台身份服务，处理器只负责协议验证和稳定状态映射。
@@ -257,6 +258,18 @@ func adminError(c *gin.Context, err error) {
 		status, code = 422, "CONTENT_VIOLATION"
 	case errors.Is(err, command.ErrContentReview):
 		status, code = 422, "CONTENT_REVIEW_REQUIRED"
+	case errors.Is(err, imageinput.ErrImageInputTooSmall):
+		status, code = 400, "CONTENT_IMAGE_TOO_SMALL"
+	case errors.Is(err, imageinput.ErrImageInputTooLarge):
+		status, code = 400, "CONTENT_IMAGE_TOO_LARGE"
+	case errors.Is(err, imageinput.ErrImageNormalizedTooLarge):
+		status, code = 400, "CONTENT_IMAGE_NORMALIZED_TOO_LARGE"
+	case errors.Is(err, imageinput.ErrImagePixelsExceeded):
+		status, code = 400, "CONTENT_IMAGE_PIXELS_EXCEEDED"
+	case errors.Is(err, imageinput.ErrContentImageDimensions):
+		status, code = 400, "CONTENT_IMAGE_DIMENSIONS_TOO_SMALL"
+	case errors.Is(err, imageinput.ErrContentImageFormat):
+		status, code = 400, "CONTENT_IMAGE_INVALID_FORMAT"
 	case errors.Is(err, adminauth.ErrInvalid):
 		status, code = 400, "VALIDATION_FAILED"
 	case errors.Is(err, adminauth.ErrUnauthenticated):

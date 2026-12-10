@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +25,29 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 	router := httpapi.New(d.Logger, d.Ready)
 	router.Use(middleware...)
 	router.Use(httpapi.WishIdentityCapability())
+	if d.MediaUploads != nil {
+		d.MediaUploads.Register(router, func(ctx context.Context, token, rid, scope string) error {
+			switch scope {
+			case "resource":
+				if s.adminResources == nil {
+					return command.ErrNotFound
+				}
+				_, err := s.adminResources.ReadSubmissionQR(ctx, token, rid, true)
+				return err
+			case "random_avatar":
+				return s.randomProfiles.AuthorizeAvatarUpload(ctx, token)
+			default:
+				me, err := s.auth.Current(ctx, token, rid)
+				if err != nil {
+					return err
+				}
+				if scope == "avatar" && (!s.avatars || !slices.Contains(me.AllowedActions, "putMeProfile")) {
+					return command.ErrForbidden
+				}
+				return nil
+			}
+		})
+	}
 	if d.Media != nil {
 		d.Media.register(router)
 	}

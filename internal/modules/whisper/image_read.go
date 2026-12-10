@@ -2,7 +2,6 @@ package whisper
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"slices"
 	"strconv"
@@ -14,7 +13,6 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
-	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
 type mediaProjectionKey struct{}
@@ -176,84 +174,126 @@ func availableImage(db *gorm.DB, id string, row *entity.WhisperImage) error {
 // ReadImage 公开读取严格固定当前已发布版本，本人读取不得绕过已绑定帖子的屏障。
 func (s *Service) ReadImage(ctx context.Context, token, rid, imageID, postID string, version int64, variant string) (out []byte, err error) {
 	defer s.completed("image_read", rid, time.Now(), &err)
-	if !s.config.Enabled {
-		return nil, ErrModuleUnavailable
-	}
-	var row entity.WhisperImage
-	authorize := func() error {
-		var cat CatalogSnapshot
-		if postID != "" {
-			// 目录使用同一连接池，需先读取再开启授权事务。
-			bounded, cancel := context.WithTimeout(ctx, s.config.Command.Timeout)
-			var e error
-			cat, e = s.resources(bounded)
-			cancel()
-			if e != nil {
-				return e
-			}
-		}
-		return s.transaction(ctx, func(db *gorm.DB, now time.Time) error {
-			a, e := reader(ctx, db, token, now, postID != "")
-			if e != nil {
-				return e
-			}
-			if postID == "" {
-				e = missingRow(db.Where("id=? AND installed_at IS NOT NULL AND scan_state IN ('pending','approved') AND removed_at IS NULL AND cleanup_started_at IS NULL", imageID).Take(&row).Error)
-			} else {
-				e = availableImage(db, imageID, &row)
-			}
-			if e != nil {
-				return e
-			}
-			if postID != "" {
-				p, e := s.publicPostBase(ctx, db, now, postID, a, cat)
-				if e != nil {
-					return e
-				}
-				if p.ContentVersion != version {
-					return command.ErrNotFound
-				}
-				var match int64
-				if e = db.Model(&entity.WhisperVersionImage{}).Where("post_id=? AND content_version=? AND image_id=?", postID, version, imageID).Count(&match).Error; e != nil {
-					return e
-				}
-				if match != 1 {
-					return command.ErrNotFound
-				}
-				return nil
-			}
-			if row.OwnerID == nil || *row.OwnerID != a.ID {
-				return command.ErrNotFound
-			}
-			var refs []entity.WhisperVersionImage
-			if e = db.Where("image_id=?", imageID).Order("content_version DESC").Limit(1).Find(&refs).Error; e != nil {
-				return e
-			}
-			if len(refs) == 0 {
-				return nil
-			}
-			p, e := loadPost(ctx, db, refs[0].PostID)
-			if e != nil {
-				return e
-			}
-			if refs[0].ContentVersion != p.post.CurrentContentVersion || slices.Contains([]string{"privacy_hold", "isolated", "restricted", "withdrawn"}, postState(p)) {
-				return command.ErrNotFound
-			}
-			return nil
-		})
-	}
-	if err = authorize(); err != nil {
-		return nil, err
-	}
-	out, err = s.readImageBytes(ctx, row, variant)
+	readRow, err := s.authorizeStoredImage(ctx, token, imageID, postID, version, false)
 	if err != nil {
 		return nil, err
 	}
-	if err = authorize(); err != nil {
+	out, err = s.readImageBytes(ctx, readRow, variant)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.authorizeStoredImage(ctx, token, imageID, postID, version, false)
+	if err != nil {
 		clear(out)
 		return nil, err
 	}
+	if row.ObjectKey != readRow.ObjectKey || row.ObjectVersion != readRow.ObjectVersion ||
+		row.ThumbnailVersion != readRow.ThumbnailVersion || row.PreviewVersion != readRow.PreviewVersion {
+		clear(out)
+		return nil, command.ErrNotFound
+	}
 	return out, nil
+}
+
+func (s *Service) authorizeStoredImage(ctx context.Context, token, imageID, postID string, version int64, statusOnly bool) (entity.WhisperImage, error) {
+	var row entity.WhisperImage
+	if !s.config.Enabled {
+		return row, ErrModuleUnavailable
+	}
+	var cat CatalogSnapshot
+	if postID != "" {
+		// 目录使用同一连接池，需先读取再开启授权事务。
+		bounded, cancel := context.WithTimeout(ctx, s.config.Command.Timeout)
+		var e error
+		cat, e = s.resources(bounded)
+		cancel()
+		if e != nil {
+			return row, e
+		}
+	}
+	err := s.transaction(ctx, func(db *gorm.DB, now time.Time) error {
+		a, e := reader(ctx, db, token, now, postID != "")
+		if e != nil {
+			return e
+		}
+		if postID == "" {
+			query := db.Where("id=? AND installed_at IS NOT NULL AND removed_at IS NULL AND cleanup_started_at IS NULL", imageID)
+			if !statusOnly {
+				query = query.Where("scan_state IN ('pending','approved')")
+			}
+			e = missingRow(query.Take(&row).Error)
+		} else {
+			e = availableImage(db, imageID, &row)
+		}
+		if e != nil {
+			return e
+		}
+		if postID != "" {
+			p, e := s.publicPostBase(ctx, db, now, postID, a, cat)
+			if e != nil {
+				return e
+			}
+			if p.ContentVersion != version {
+				return command.ErrNotFound
+			}
+			var match int64
+			if e = db.Model(&entity.WhisperVersionImage{}).Where("post_id=? AND content_version=? AND image_id=?", postID, version, imageID).Count(&match).Error; e != nil {
+				return e
+			}
+			if match != 1 {
+				return command.ErrNotFound
+			}
+			return nil
+		}
+		if row.OwnerID == nil || *row.OwnerID != a.ID {
+			return command.ErrNotFound
+		}
+		var refs []entity.WhisperVersionImage
+		if e = db.Where("image_id=?", imageID).Order("content_version DESC").Limit(1).Find(&refs).Error; e != nil {
+			return e
+		}
+		if len(refs) == 0 {
+			return nil
+		}
+		p, e := loadPost(ctx, db, refs[0].PostID)
+		if e != nil {
+			return e
+		}
+		if refs[0].ContentVersion != p.post.CurrentContentVersion || slices.Contains([]string{"privacy_hold", "isolated", "restricted", "withdrawn"}, postState(p)) {
+			return command.ErrNotFound
+		}
+		return nil
+	})
+	return row, err
+}
+
+// ImageReviewStatus 复用作者图片权限，只返回审核结果，不读取对象。
+func (s *Service) ImageReviewStatus(ctx context.Context, token, rid, id string) (_ string, err error) {
+	defer s.completed("image_review_status", rid, time.Now(), &err)
+	if !ValidID(id) {
+		return "", command.ErrInvalid
+	}
+	row, err := s.authorizeStoredImage(ctx, token, id, "", 0, true)
+	if err != nil {
+		return "", err
+	}
+	if row.ScanState == "pending" && row.InstalledAt != nil && !time.Now().Before(row.InstalledAt.Add(35*time.Minute)) {
+		return "rejected", nil
+	}
+	return row.ScanState, nil
+}
+
+// PreviewImageRevision 复用读图授权，返回当前预览对象摘要。
+func (s *Service) PreviewImageRevision(ctx context.Context, token, rid, imageID, postID string, version int64) (_ string, err error) {
+	defer s.completed("image_preview_revision", rid, time.Now(), &err)
+	row, err := s.authorizeStoredImage(ctx, token, imageID, postID, version, false)
+	if err != nil {
+		return "", err
+	}
+	if row.ObjectKey != imageinput.ContentObjectKey("whisper", row.ID) || row.PreviewVersion == "" {
+		return "", command.ErrUnavailable
+	}
+	return row.PreviewVersion, nil
 }
 
 // ReadReviewedImage 供应用装配层在前后分别复核审核案件及图片归属后调用。
@@ -266,7 +306,20 @@ func (s *Service) ReadReviewedImage(ctx context.Context, id, variant string) ([]
 }
 
 func (s *Service) readImageBytes(ctx context.Context, row entity.WhisperImage, variant string) ([]byte, error) {
-	if s.imageObjects == nil {
+	if s.imageObjects == nil || row.ObjectKey != imageinput.ContentObjectKey("whisper", row.ID) {
+		return nil, command.ErrUnavailable
+	}
+	version := row.ObjectVersion
+	switch variant {
+	case "thumbnail":
+		version = row.ThumbnailVersion
+	case "preview":
+		version = row.PreviewVersion
+	case "":
+	default:
+		return nil, command.ErrInvalid
+	}
+	if version == "" {
 		return nil, command.ErrUnavailable
 	}
 	select {
@@ -275,33 +328,16 @@ func (s *Service) readImageBytes(ctx context.Context, row entity.WhisperImage, v
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	reader, err := s.imageObjects.Open(ctx, row.ObjectKey, row.ObjectVersion)
+	reader, err := s.imageObjects.Open(ctx, imageinput.ContentVariantKey(row.ObjectKey, variant), version)
 	if err != nil {
 		return nil, command.ErrUnavailable
 	}
 	defer reader.Close()
-	raw, err := io.ReadAll(io.LimitReader(reader, ImageMaxBytes*2+1))
-	defer clear(raw)
-	if err != nil || len(raw) > ImageMaxBytes*2 {
-		return nil, command.ErrUnavailable
-	}
-	var envelope securedata.Envelope
-	if json.Unmarshal(raw, &envelope) != nil {
-		return nil, command.ErrUnavailable
-	}
-	data, err := s.codec.Decrypt(ctx, securedata.Binding{Purpose: "whisper_image", ObjectID: row.ID, Version: 1}, envelope)
-	if err != nil || len(data) != int(row.ByteSize) {
+	data, err := io.ReadAll(io.LimitReader(reader, ImageMaxBytes+1))
+	if err != nil || len(data) == 0 || len(data) > ImageMaxBytes ||
+		variant == "" && int64(len(data)) != row.ByteSize {
 		clear(data)
 		return nil, command.ErrUnavailable
 	}
-	if variant == "" {
-		return data, nil
-	}
-	defer clear(data)
-	edge := 720
-	if variant == "preview" {
-		edge = 1600
-	}
-	display, _, err := imageinput.Display(data, edge, false)
-	return display, err
+	return data, nil
 }

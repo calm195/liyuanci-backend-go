@@ -107,6 +107,26 @@ class ConfigurationTests(unittest.TestCase):
                 with self.subTest(action=action, kind=kind, options=options), self.assertRaises(ValueError):
                     manage.command(action, self.path, kind, **options)
 
+    def test_image_inventory_runs_explicit_read_only_action(self):
+        self.path.write_text('environment: development\n')
+        with patch.object(Path, 'is_file', return_value=True):
+            cmd = manage.command('inventory-images', self.path, 'content')
+        self.assertEqual(Path(cmd[0]).name, 'migrate')
+        self.assertEqual(cmd[1:], ['-config', str(self.path), 'inventory-images'])
+
+    def test_image_conversion_requires_explicit_manifest_and_quiescence(self):
+        self.path.write_text('environment: development\n')
+        manifest = self.root / 'conversion.json'
+        with patch.object(Path, 'is_file', return_value=True):
+            for action in manage.IMAGE_CONVERSION_ACTIONS:
+                with self.subTest(action=action):
+                    for options in ({}, {'manifest': manifest}, {'quiesced': True}):
+                        with self.assertRaises(ValueError):
+                            manage.command(action, self.path, 'content', **options)
+                    cmd = manage.command(action, self.path, 'content', manifest=manifest, quiesced=True)
+                    self.assertEqual(Path(cmd[0]).name, 'migrate')
+                    self.assertEqual(cmd[1:], ['-config', str(self.path), '-manifest', str(manifest), '-quiesced', action])
+
 
 if __name__ == '__main__':
     unittest.main()

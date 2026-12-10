@@ -16,12 +16,20 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
-// PutOnce 使用从未启用版本控制的专用桶及禁止覆盖写入；应用版本是完整密文的SHA-256。
+// PutOnce 使用从未启用版本控制的专用桶及禁止覆盖写入；应用版本是实际对象字节的 SHA-256。
 // COS开启或暂停版本控制后会忽略禁止覆盖头，因此每次写入前检查并失败关闭。
 func (t *Tencent) PutOnce(ctx context.Context, key string, data []byte) (version string, err error) {
 	defer t.complete("cos_put", time.Now(), &err)
+	if imageinput.IsStoredImageObjectKey(key) {
+		media := http.DetectContentType(data)
+		if media != "image/png" && media != "image/jpeg" {
+			return "", command.ErrInvalid
+		}
+		return t.putOnce(ctx, key, data, media, true)
+	}
 	return t.putOnce(ctx, key, data, "application/octet-stream", false)
 }
 
@@ -67,7 +75,7 @@ func (t *Tencent) putOnce(ctx context.Context, key string, data []byte, mediaTyp
 	if e != nil || responseHeaders.Get("x-cos-version-id") != "" || status != http.StatusOK && status != http.StatusConflict {
 		return "", command.ErrUnavailable
 	}
-	// 首次写入、并发冲突与丢失响应后的重试都读取并校验完整密文；不能只信任元数据或ETag。
+	// 首次写入、并发冲突与丢失响应后的重试都读取并校验完整对象字节。
 	reader, e := t.open(ctx, key, version)
 	if e != nil {
 		return "", e
@@ -90,30 +98,52 @@ func (t *Tencent) requireUnversioned(ctx context.Context) error {
 	return nil
 }
 
-// Open 只交付与应用版本摘要完全一致的密文，桶配置或对象被外部更改时不能交付其他内容。
+// Open 只交付与应用版本摘要完全一致的对象数据。
 func (t *Tencent) Open(ctx context.Context, key, version string) (reader io.ReadCloser, err error) {
 	defer t.complete("cos_open", time.Now(), &err)
 	return t.open(ctx, key, version)
 }
 
 func (t *Tencent) open(ctx context.Context, key, version string) (io.ReadCloser, error) {
-	if !validObjectKey(key) || !strings.HasPrefix(version, "sha256:") || len(version) != 71 {
+	raw, result := t.inspectObject(ctx, key, version)
+	if result == "invalid_metadata" {
 		return nil, command.ErrInvalid
+	}
+	if result != "verified" {
+		return nil, command.ErrUnavailable
+	}
+	return &privateObject{Reader: bytes.NewReader(raw), data: raw}, nil
+}
+
+// VerifyStoredObject 只读 COS 并复核已有存储摘要，供运维盘点区分对象缺失和读取异常。
+func (t *Tencent) VerifyStoredObject(ctx context.Context, key, version string) string {
+	raw, result := t.inspectObject(ctx, key, version)
+	clear(raw)
+	return result
+}
+
+func (t *Tencent) inspectObject(ctx context.Context, key, version string) ([]byte, string) {
+	if !validObjectKey(key) || !strings.HasPrefix(version, "sha256:") || len(version) != 71 {
+		return nil, "invalid_metadata"
 	}
 	if _, err := hex.DecodeString(version[7:]); err != nil {
-		return nil, command.ErrInvalid
+		return nil, "invalid_metadata"
 	}
 	status, _, raw, err := t.request(ctx, http.MethodGet, t.objectURL(key), nil, nil, t.maxObjectBytes)
+	if err == nil && status == http.StatusNotFound {
+		clear(raw)
+		return nil, "missing"
+	}
 	if err != nil || status != http.StatusOK || len(raw) == 0 {
 		clear(raw)
-		return nil, command.ErrUnavailable
+		return nil, "unavailable"
 	}
 	digest := sha256.Sum256(raw)
 	if "sha256:"+hex.EncodeToString(digest[:]) != version {
 		clear(raw)
-		return nil, command.ErrUnavailable
+		return nil, "digest_mismatch"
 	}
-	return &privateObject{Reader: bytes.NewReader(raw), data: raw}, nil
+	return raw, "verified"
 }
 
 func validObjectKey(key string) bool {

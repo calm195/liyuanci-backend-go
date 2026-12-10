@@ -3,65 +3,66 @@ package wish
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"testing"
 
-	"go.uber.org/zap"
+	"github.com/google/uuid"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
-	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
+	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
-// TestImageVariantsKeepOnlyCiphertext 验证展示图可还原、缓存不保存明文且对象版本改变后不会返回旧图。
-func TestImageVariantsKeepOnlyCiphertext(t *testing.T) {
+// TestImageVariantsReadPrivateObjects 核对独立规格及其缓存版本。
+func TestImageVariantsReadPrivateObjects(t *testing.T) {
 	ctx := context.Background()
-	codec, _ := securedata.New(&testKeys{}, zap.NewNop())
 	objects := &wishImageMemory{data: make(map[string][]byte)}
 	service := &Service{
-		codec:            codec,
 		imageObjects:     objects,
 		imageReads:       newImageCache(),
-		imageRenderSlots: make(chan struct{}, 2),
+		imageObjectSlots: make(chan struct{}, 2),
 	}
-	row := entity.WishImage{ID: "synthetic", ObjectKey: "wish-images/synthetic"}
+	id := uuid.NewString()
 	var original bytes.Buffer
-	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 800, 400))); err != nil {
+	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 1800, 900))); err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := codec.Encrypt(ctx, securedata.Binding{Purpose: "wish_image", ObjectID: row.ID, Version: 1}, original.Bytes())
+	row := entity.WishImage{ID: id, ObjectKey: imageinput.ContentObjectKey("wish", id), ByteSize: int64(original.Len())}
+	stored, err := imageinput.StoreContentImage(ctx, objects, row.ObjectKey, original.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(envelope)
-	row.ObjectVersion, err = objects.PutOnce(ctx, row.ObjectKey, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		data, err := service.readImageVariant(ctx, row, "thumbnail")
+	row.ObjectVersion, row.ThumbnailVersion, row.PreviewVersion = stored.Original, stored.Thumbnail, stored.Preview
+	for _, tc := range []struct {
+		variant string
+		width   int
+	}{
+		{"thumbnail", 720}, {"preview", 1600}, {"", 1800}, {"thumbnail", 720},
+	} {
+		data, err := service.readImageVariant(ctx, row, tc.variant)
 		if err != nil {
 			t.Fatal(err)
 		}
 		config, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || config.Width != 720 || config.Height != 360 {
+		if err != nil || config.Width != tc.width || config.Height != tc.width/2 {
 			t.Fatal(config, err)
+		}
+		if tc.variant == "" && !bytes.Equal(data, original.Bytes()) {
+			t.Fatal("原图对象未保持规范化字节")
 		}
 		clear(data)
 	}
-	if objects.opens != 1 {
-		t.Fatal("缓存未复用", objects.opens)
+	if objects.opens != 3 {
+		t.Fatal("应分别读取三种对象，并复用重复的规格", objects.opens)
 	}
-	for _, element := range service.imageReads.entries {
-		data := element.Value.(imageCacheEntry).data
-		var stored securedata.Envelope
-		if json.Unmarshal(data, &stored) != nil || stored.Algorithm != "AES-256-GCM/v1" || bytes.Contains(data, original.Bytes()) {
-			t.Fatal("缓存中存在非信封数据")
-		}
+	row.ThumbnailVersion = "changed"
+	if _, err := service.readImageVariant(ctx, row, "thumbnail"); !errors.Is(err, command.ErrUnavailable) {
+		t.Fatal("新版本错误复用旧图", err)
 	}
-	row.ObjectVersion = "changed"
-	if _, err := service.readImageVariant(ctx, row, "thumbnail"); err == nil {
-		t.Fatal("新版本错误复用旧图")
+	row.ObjectKey = "wish-images/" + id
+	if _, err := service.readImageVariant(ctx, row, ""); !errors.Is(err, command.ErrUnavailable) || objects.opens != 4 {
+		t.Fatal("旧对象键不应进入在线读取", err, objects.opens)
 	}
 }

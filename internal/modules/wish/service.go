@@ -19,6 +19,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -46,8 +47,9 @@ type Service struct {
 	imageScanner     ImageScanner
 	avatarReader     AvatarReader
 	imageSlots       chan struct{}
+	imageBudget      *imageinput.ContentImageBudget
 	imageReads       *imageCache
-	imageRenderSlots chan struct{}
+	imageObjectSlots chan struct{}
 	candidateCache   contentquery.CandidateCache
 	shareCodes       ShareCodes
 	db               *gorm.DB
@@ -73,8 +75,9 @@ func NewService(db *gorm.DB, logger *zap.Logger, codec *securedata.Codec, grades
 	}
 	return &Service{
 		imageSlots:       make(chan struct{}, 2),
+		imageBudget:      imageinput.NewContentImageBudget(),
 		imageReads:       newImageCache(),
-		imageRenderSlots: make(chan struct{}, 2),
+		imageObjectSlots: make(chan struct{}, 2),
 		db:               db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
 		config:           cfg,
 		engine:           engine,

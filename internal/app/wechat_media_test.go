@@ -11,6 +11,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -60,7 +63,15 @@ func TestRedisWeChatMediaCheck(t *testing.T) {
 	}
 	router := gin.New()
 	m.register(router)
-	image := []byte("synthetic-image")
+	var jpegSample, pngSample bytes.Buffer
+	pixels := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	if err := jpeg.Encode(&jpegSample, pixels, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&pngSample, pixels); err != nil {
+		t.Fatal(err)
+	}
+	sample, media := jpegSample.Bytes(), "image/jpeg"
 	request := func(method, path string, body []byte) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(body)))
@@ -85,8 +96,14 @@ func TestRedisWeChatMediaCheck(t *testing.T) {
 		}
 		trace, source = uuid.NewString(), u.RequestURI()
 		got := request(http.MethodGet, source, nil)
-		if got.Code != 200 || !bytes.Equal(got.Body.Bytes(), image) || got.Header().Get("Cache-Control") != "no-store" {
+		if got.Code != 200 || !bytes.Equal(got.Body.Bytes(), sample) ||
+			got.Header().Get("Cache-Control") != "no-store" || got.Header().Get("Content-Type") != media {
 			t.Fatal("微信不能读取本次规范化的图片", got.Code)
+		}
+		head := request(http.MethodHead, source, nil)
+		if head.Code != 200 || head.Header().Get("Content-Type") != media ||
+			head.Header().Get("Content-Length") != strconv.Itoa(len(sample)) || head.Body.Len() != 0 {
+			t.Fatal("微信 HEAD 未返回正确的图片格式及长度", head.Code)
 		}
 		if early != "" && callback(trace, early, appID, true) != 200 {
 			t.Fatal("提交回执前的回调未接收")
@@ -95,7 +112,7 @@ func TestRedisWeChatMediaCheck(t *testing.T) {
 	}
 	check := func(id string, scene int, want error) {
 		t.Helper()
-		if err := m.check(ctx, "actor", id, scene, image); !errors.Is(err, want) {
+		if err := m.check(ctx, "actor", id, scene, sample); !errors.Is(err, want) {
 			t.Fatalf("图片门禁结果 = %v，需要 %v", err, want)
 		}
 	}
@@ -141,7 +158,8 @@ func TestRedisWeChatMediaCheck(t *testing.T) {
 		states = append(states, state)
 		return nil
 	}
-	if err := m.checkWhisper(ctx, owner, imageID, 3, image); !errors.Is(err, command.ErrMediaReviewPending) {
+	sample, media = pngSample.Bytes(), "image/png"
+	if err := m.checkWhisper(ctx, owner, imageID, 3, sample); !errors.Is(err, command.ErrMediaReviewPending) {
 		t.Fatalf("悄悄话未进入等待回调：%v", err)
 	}
 	if callback(trace, "risky", appID, false) != 403 || len(states) != 0 {
@@ -150,6 +168,26 @@ func TestRedisWeChatMediaCheck(t *testing.T) {
 	if callback(trace, "pass", appID, true) != 200 || callback(trace, "risky", appID, true) != 200 ||
 		!slices.Equal(states, []string{"approved", "approved"}) {
 		t.Fatalf("重复回调未复用首个可信结果：%v", states)
+	}
+	wishImageID := uuid.NewString()
+	var wishStates []string
+	m.wishResult = func(_ context.Context, actor, id, state string) error {
+		if actor != owner || id != wishImageID {
+			t.Fatal("心愿回调写入了错误的上传者或图片")
+		}
+		wishStates = append(wishStates, state)
+		return nil
+	}
+	if err := m.check(ctx, owner, wishImageID, 3, sample); !errors.Is(err, command.ErrMediaReviewPending) {
+		t.Fatal("未能复现旧版心愿的待审核预约", err)
+	}
+	priorCalls := calls
+	if err := m.checkWish(ctx, owner, wishImageID, 3, sample); !errors.Is(err, command.ErrMediaReviewPending) || calls != priorCalls {
+		t.Fatal("新版未沿用旧版预约的审核任务", err)
+	}
+	if callback(trace, "review", appID, true) != 200 || callback(trace, "pass", appID, true) != 200 ||
+		!slices.Equal(wishStates, []string{"rejected", "rejected"}) || len(states) != 2 {
+		t.Fatalf("心愿待复核结果、重复回调或命名空间隔离异常：心愿 %v，悄悄话 %v", wishStates, states)
 	}
 }
 

@@ -33,6 +33,7 @@ SUITES = {
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
     'feedback': ('./internal/app', ('TestPostgresFeedback',)),
     'publishing_policy': ('./internal/app', ('TestPostgresContentPublishingPolicy',)),
+    'image_conversion': ('./internal/app', ('TestPostgresImageConversion',)),
     'learning_privacy': ('./internal/modules/privacy', ('TestPostgresLearningApplicationDeletion',)),
     'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP', 'TestPostgresLearningOfferingComments')),
     'matchmaking_auto_concurrency': ('./internal/modules/matchmaking', ('TestPostgresAutoPairingConcurrentApply',)),

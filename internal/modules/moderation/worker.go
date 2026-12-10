@@ -276,6 +276,9 @@ func (w *Worker) Consume(ctx context.Context, event durable.Event) (out durable.
 		out.Missing = true
 		return out, nil
 	}
+	if prep == nil && prepared.deferVersion > 0 {
+		return deferForImageReview(ctx, w.db, event.CorrelationID, prepared.deferVersion)
+	}
 	// 父心愿隐私新稿尚未审批时，故事保持持久待处理，不消耗重试或取消新稿。
 	if prep == nil && source.story != nil && source.task.PrivacyRecheck {
 		holds, e := wish.ReadStoryHolds(ctx, w.db, source.wish.ID)
@@ -301,12 +304,24 @@ func (w *Worker) Consume(ctx context.Context, event durable.Event) (out durable.
 
 // scanPreparation 保存只读快照及两个独立门槛：事件匹配、内容可供分析。
 type scanPreparation struct {
-	source   current
-	snapshot rules
-	input    wish.Content
-	topics   contentquery.VersionTopics
-	valid    bool
-	hasInput bool
+	source       current
+	snapshot     rules
+	input        wish.Content
+	topics       contentquery.VersionTopics
+	valid        bool
+	hasInput     bool
+	deferVersion int64
+}
+
+// deferForImageReview 延后当前版本的工单，等待图片回调期间不消耗故障重试次数。
+func deferForImageReview(ctx context.Context, db *gorm.DB, id string, version int64) (durable.Consumption, error) {
+	err := db.WithContext(ctx).Model(&entity.WorkItem{}).
+		Where("id=? AND version=? AND status IN ('pending','retry_wait','leased')", id, version).
+		Updates(map[string]any{"next_at": gorm.Expr("clock_timestamp()+interval '3 seconds'"), "version": gorm.Expr("version+1")}).Error
+	if err != nil {
+		return durable.Consumption{}, durable.ErrUnavailable
+	}
+	return durable.Consumption{Deferred: true}, nil
 }
 
 // prepareScan 在只读一致性快照中复核事件和任务，读取词库并解密不可变内容。
@@ -361,6 +376,16 @@ func (w *Worker) prepareScan(ctx context.Context, event durable.Event) (out scan
 		}
 		if !ok || out.source.task.Status != "pending" {
 			return nil
+		}
+		if out.source.registry.Kind == "wish" {
+			state, e := wish.ReviewImageState(ctx, db, out.source.wish.ID, out.source.task.ContentVersion)
+			if e != nil {
+				return e
+			}
+			if state == "pending" {
+				out.deferVersion = work.Version
+				return nil
+			}
 		}
 		out.snapshot, e = readCachedRules(db, &w.wordlists)
 		if e != nil {
@@ -515,17 +540,38 @@ func (w *Worker) applyScan(ctx context.Context, tx *command.Tx, work durable.Wor
 	if scan == nil || a == nil {
 		return "", durable.ErrConfiguration
 	}
+	mediaState := "approved"
+	if row.registry.Kind == "wish" {
+		mediaState, e = wish.ReviewImageState(ctx, db, row.wish.ID, row.task.ContentVersion)
+		if e != nil {
+			return "", e
+		}
+		if mediaState == "pending" {
+			return "", durable.ErrTemporary
+		}
+	}
 	if e = db.Create(scan).Error; e != nil {
 		return "", e
 	}
 	// 危机优先隔离；仅无危机、涉校和普通命中的候选可自动批准。
 	status := "human_required"
 	decision := any(nil)
+	var reason, revision any
 	if e := writeScanDetection(ctx, db, row, scan, a); e != nil {
 		return "", e
 	}
 	if a.CrisisHit {
 		if _, e = captureCrisis(ctx, db, w.codec, row, tx.Now(), a.wordlistEvidence); e != nil {
+			return "", e
+		}
+	} else if mediaState != "approved" {
+		status, decision = "rejected", "rejected"
+		reason = "有图片未通过安全检测"
+		if mediaState == "expired" {
+			reason = "有图片未能在检测时限内确认"
+		}
+		revision = "请移除或重新上传有问题的图片后再提交"
+		if e = setReview(db, w.codec, row, status, nil, []byte(`{}`)); e != nil {
 			return "", e
 		}
 	} else if !a.SchoolRelated && !a.OrdinaryHit && !row.task.WeChatManualReview {
@@ -544,9 +590,11 @@ func (w *Worker) applyScan(ctx context.Context, tx *command.Tx, work durable.Wor
 	if e = db.Model(&entity.ModerationTask{}).
 		Where("id=?", row.task.ID).
 		Updates(map[string]any{
-			"status":   status,
-			"decision": decision,
-			"version":  gorm.Expr("version+1"),
+			"status":              status,
+			"decision":            decision,
+			"reason":              reason,
+			"revision_suggestion": revision,
+			"version":             gorm.Expr("version+1"),
 		}).Error; e != nil {
 		return "", e
 	}

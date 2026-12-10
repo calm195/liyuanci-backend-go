@@ -223,7 +223,10 @@ http {
 		must(err)
 		pixels := image.NewRGBA(image.Rect(0, 0, 32, 32))
 		pixels.Set(0, 0, color.RGBA{R: 255, A: 255})
-		must(png.Encode(part, pixels))
+		var encoded bytes.Buffer
+		must(png.Encode(&encoded, pixels))
+		_, err = part.Write(testconfig.ImageUploadFixture(encoded.Bytes()))
+		must(err)
 		must(form.Close())
 		key := uuid.NewString()
 		data := do("POST", address, "/api/v1/me/avatar", form.FormDataContentType(), session.Token, key, body.Bytes(), 409)

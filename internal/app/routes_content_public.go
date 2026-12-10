@@ -12,6 +12,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/adminauth"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // PublicContentOptions 装配公开候选缓存和周榜，所有模块必须在 HTTP 开始监听前完成注入。
@@ -24,6 +25,7 @@ type PublicContentOptions struct {
 	mediaObjects whisper.ImageObjects
 	mediaScanner whisper.ImageScanner
 	mediaCheck   command.PublicImageCheck
+	imageBudget  *imageinput.ContentImageBudget
 	shareCodes   whisper.ShareCodes
 }
 
@@ -42,12 +44,18 @@ func (o *PublicContentOptions) attachWhisper(service *whisper.Service) {
 	if o.wishes != nil {
 		service.SetPublicBlockSource(o.wishes.ResolveBlockSource)
 	}
+	if o.imageBudget != nil {
+		service.SetImageBudget(o.imageBudget)
+	}
 }
 
 func (o *PublicContentOptions) register(router *gin.Engine, wishes *wish.Service, stories bool) error {
 	o.wishes = wishes
+	o.imageBudget = imageinput.NewContentImageBudget()
+	wishes.SetImageBudget(o.imageBudget)
 	if o.whispers != nil {
 		o.whispers.SetPublicBlockSource(wishes.ResolveBlockSource)
+		o.whispers.SetImageBudget(o.imageBudget)
 	}
 	o.stories = stories
 	wishes.SetCandidateCache(o.Cache)

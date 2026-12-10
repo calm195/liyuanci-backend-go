@@ -19,6 +19,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // FileMaxBytes 是资料文件上传的统一大小上限。
@@ -59,7 +60,7 @@ func validateFile(name string, data []byte) (string, error) {
 		}
 		return "text/plain; charset=utf-8", nil
 	case ".png", ".jpg", ".jpeg":
-		if detected != "image/png" && detected != "image/jpeg" {
+		if len(data) < imageinput.MinUploadBytes || (detected != "image/png" && detected != "image/jpeg") {
 			return "", command.ErrInvalid
 		}
 		return detected, nil

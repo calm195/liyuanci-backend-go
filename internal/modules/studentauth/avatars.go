@@ -154,7 +154,7 @@ func (s *Service) UploadAvatar(ctx context.Context, token, key, requestID string
 	default:
 		return out, ErrRateLimited
 	}
-	data, validation, err := imageinput.Normalize(source, mediaType, AvatarMaxBytes, avatarMaxPixels)
+	data, validation, err := imageinput.NormalizeUpload(source, mediaType, AvatarMaxBytes, avatarMaxPixels)
 	defer clear(data)
 	// 腾讯图片审核要求宽高均大于20像素；提前拒绝，避免把不支持的图片误报为结果未知。
 	if err != nil || validation.Width <= 20 || validation.Height <= 20 {

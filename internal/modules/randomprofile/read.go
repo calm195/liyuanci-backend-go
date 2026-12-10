@@ -13,6 +13,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // 素材写入统一持有同一事务锁，保证跨池约束和读取快照一致。
@@ -98,6 +99,11 @@ func (s *Service) adminRead(ctx context.Context, token string, run func(*gorm.DB
 		return run(db)
 	})
 	return readError(err)
+}
+
+// AuthorizeAvatarUpload 与运营头像写入共享同一后台鉴权。
+func (s *Service) AuthorizeAvatarUpload(ctx context.Context, token string) error {
+	return s.adminRead(ctx, token, nil)
 }
 
 func readError(err error) error {
@@ -261,12 +267,16 @@ func (s *Service) Image(ctx context.Context, id, rid string) (_ []byte, err erro
 	ctx, cancel := context.WithTimeout(ctx, s.config.Timeout)
 	defer cancel()
 	var row entity.RandomProfileImage
-	err = s.db.WithContext(ctx).Where("id=?", id).Take(&row).Error
+	err = s.db.WithContext(ctx).Select("object_key", "object_version").Where("id=?", id).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, command.ErrNotFound
 	}
+	if err != nil || row.ObjectKey != avatarObjectKey(id) {
+		return nil, command.ErrUnavailable
+	}
+	data, err := imageinput.ReadStoredPNG(ctx, s.objects, row.ObjectKey, row.ObjectVersion, MaxAvatarBytes)
 	if err != nil {
 		return nil, command.ErrUnavailable
 	}
-	return row.PNG, nil
+	return data, nil
 }

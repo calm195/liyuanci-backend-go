@@ -23,6 +23,7 @@ var allowedInternalImports = map[string][]string{
 		"modules/privacy",
 		"modules/whisper",
 		"modules/wish",
+		"platform/imageinput", // 本机转换工具只回收已核验的新图片对象键。
 		"platform/securedata",
 	},
 	"adapters/redis/authrate":     {"execution/command"},
@@ -63,6 +64,7 @@ var allowedInternalImports = map[string][]string{
 		"modules/whisper",
 		"modules/wish",
 		"platform",
+		"platform/imageinput", // 旧图转换复用正式图片对象写入和展示规格。
 		"platform/securedata",
 		"platform/yamlconfig",
 	},
@@ -95,6 +97,7 @@ var allowedInternalImports = map[string][]string{
 		"modules/verification",
 		"modules/whisper",
 		"modules/wish",
+		"platform/imageinput", // multipart 与服务层共享上传文件字节下限。
 	},
 	"migration": {"entity"},
 	// 模块说明独立维护版本与发布快照，复用权威命令授权和实体。

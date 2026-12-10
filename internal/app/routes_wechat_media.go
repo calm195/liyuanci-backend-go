@@ -65,12 +65,17 @@ func (m *wechatMedia) serveSource(c *gin.Context) {
 		}
 		return
 	}
-	c.Header("Content-Type", "image/png")
+	media := http.DetectContentType(data)
+	if media != "image/jpeg" && media != "image/png" {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	c.Header("Content-Type", media)
 	c.Header("Content-Length", strconv.Itoa(len(data)))
 	c.Header("X-Content-Type-Options", "nosniff")
 	if c.Request.Method == http.MethodHead {
 		c.Status(http.StatusOK)
 		return
 	}
-	c.Data(http.StatusOK, "image/png", data)
+	c.Data(http.StatusOK, media, data)
 }

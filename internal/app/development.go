@@ -205,7 +205,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 		if e != nil {
 			return nil, closeAll, e
 		}
-		publicImage = media.check
+		publicImage = media.checkWish
 	}
 	objects, scanner, closeMedia, e := developmentMedia(environment, cfg, logger)
 	if e != nil {

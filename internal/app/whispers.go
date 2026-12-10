@@ -20,6 +20,19 @@ func OpenWhispers(ctx context.Context, cfg RuntimeSettings, client redis.Univers
 	if err != nil {
 		return nil, err
 	}
+	objects, err := openObjectGateway(cfg, 4<<20, log)
+	if err != nil {
+		_ = runtime.close()
+		return nil, err
+	}
+	if objects != nil {
+		runtime.r.closes = append(runtime.r.closes, func() error {
+			objects.Close()
+			return nil
+		})
+		services.studentResources.SetSubmissionQRObjects(objects)
+		services.adminResources.SetSubmissionQRObjects(objects)
+	}
 	return &WhisperAPI{runtime: runtime, services: services}, nil
 }
 

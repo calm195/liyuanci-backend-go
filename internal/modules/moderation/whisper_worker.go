@@ -192,14 +192,7 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 		return durable.Consumption{Missing: true}, nil
 	}
 	if prep == nil && deferVersion > 0 {
-		// 待回调不占用技术故障重试次数，旧事件只允许延后它自己的未终结工单。
-		err := w.db.WithContext(ctx).Model(&entity.WorkItem{}).
-			Where("id=? AND version=? AND status IN ('pending','retry_wait','leased')", event.CorrelationID, deferVersion).
-			Updates(map[string]any{"next_at": gorm.Expr("clock_timestamp()+interval '3 seconds'"), "version": gorm.Expr("version+1")}).Error
-		if err != nil {
-			return out, durable.ErrUnavailable
-		}
-		return durable.Consumption{Deferred: true}, nil
+		return deferForImageReview(ctx, w.db, event.CorrelationID, deferVersion)
 	}
 	var a *WhisperAssessment
 	var scan *entity.ModerationScan

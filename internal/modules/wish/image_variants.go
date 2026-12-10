@@ -2,68 +2,54 @@ package wish
 
 import (
 	"context"
-	"encoding/json"
+	"io"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
-	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
 func validImageVariant(variant string) bool {
 	return variant == "" || variant == "thumbnail" || variant == "preview"
 }
 
-func imageCacheKey(row entity.WishImage, variant string) string {
-	key, _ := json.Marshal([]string{row.ID, row.ObjectKey, row.ObjectVersion, variant})
-	return string(key)
-}
-
 func (s *Service) readImageVariant(ctx context.Context, row entity.WishImage, variant string) ([]byte, error) {
-	if variant == "" {
-		return s.readImageObject(ctx, row)
+	if s.imageObjects == nil || row.ObjectKey != imageinput.ContentObjectKey("wish", row.ID) {
+		return nil, command.ErrUnavailable
 	}
-	key := imageCacheKey(row, variant)
-	binding := securedata.Binding{Purpose: "wish_image_display", ObjectID: key, Version: 1}
-	raw, err := s.imageReads.load(ctx, key, func() ([]byte, error) {
-		// 限制并发解码的大图数量，避免滚动列表使服务端内存和CPU无界增长。
+	version := row.ObjectVersion
+	switch variant {
+	case "thumbnail":
+		version = row.ThumbnailVersion
+	case "preview":
+		version = row.PreviewVersion
+	case "":
+	default:
+		return nil, command.ErrInvalid
+	}
+	if version == "" {
+		return nil, command.ErrUnavailable
+	}
+	key := imageinput.ContentVariantKey(row.ObjectKey, variant)
+	// 只合并同一对象摘要的读取，内容权限由调用方在读取前后独立复核。
+	return s.imageReads.load(ctx, key+"\x00"+version, func() ([]byte, error) {
 		select {
-		case s.imageRenderSlots <- struct{}{}:
-			defer func() { <-s.imageRenderSlots }()
+		case s.imageObjectSlots <- struct{}{}:
+			defer func() { <-s.imageObjectSlots }()
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		original, err := s.readImageObject(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		defer clear(original)
-		edge := 720
-		if variant == "preview" {
-			edge = 1600
-		}
-		data, _, err := imageinput.Display(original, edge, false)
+		reader, err := s.imageObjects.Open(ctx, key, version)
 		if err != nil {
 			return nil, command.ErrUnavailable
 		}
-		defer clear(data)
-		envelope, err := s.codec.Encrypt(ctx, binding, data)
-		if err != nil {
+		defer reader.Close()
+		data, err := io.ReadAll(io.LimitReader(reader, ImageMaxBytes+1))
+		if err != nil || len(data) == 0 || len(data) > ImageMaxBytes ||
+			variant == "" && int64(len(data)) != row.ByteSize {
+			clear(data)
 			return nil, command.ErrUnavailable
 		}
-		return json.Marshal(envelope)
+		return data, nil
 	})
-	defer clear(raw)
-	if err != nil {
-		return nil, err
-	}
-	var envelope securedata.Envelope
-	if json.Unmarshal(raw, &envelope) != nil {
-		return nil, command.ErrUnavailable
-	}
-	data, err := s.codec.Decrypt(ctx, binding, envelope)
-	if err != nil {
-		return nil, command.ErrUnavailable
-	}
-	return data, nil
 }

@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/local"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
@@ -118,10 +119,12 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 	}
 	codec, e := securedata.New(testKeys{}, log)
 	must(e)
+	qrObjects := &submissionQRObjectsFixture{Objects: local.Objects{Root: t.TempDir(), Logger: log}}
 	cfg := resourceplaza.Config{
-		Command: command.Config{Timeout: 10 * time.Second, LockTimeout: time.Second, ReceiptTTL: time.Hour, MaxAttempts: 3},
-		Key:     bytes.Repeat([]byte{71}, 32),
-		Objects: resourceObjectsFixture{},
+		Command:             command.Config{Timeout: 10 * time.Second, LockTimeout: time.Second, ReceiptTTL: time.Hour, MaxAttempts: 3},
+		Key:                 bytes.Repeat([]byte{71}, 32),
+		Objects:             resourceObjectsFixture{},
+		SubmissionQRObjects: qrObjects,
 	}
 	var expiredVisit atomic.Bool
 	if learning {
@@ -269,7 +272,7 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 		return
 	}
 	t.Run("资料投稿二维码", func(t *testing.T) {
-		exerciseSubmissionQR(t, server, root, admin, at, st, ct, ut)
+		exerciseSubmissionQR(t, server, root, admin, qrObjects, at, st, ct, ut)
 	})
 	_ = call("GET", "/resources", nt, "", nil, 403)
 	_ = call("GET", "/admin/resources", ut, "", nil, 403)

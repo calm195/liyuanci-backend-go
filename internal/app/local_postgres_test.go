@@ -229,7 +229,7 @@ func TestPostgresLocalBusiness(t *testing.T) {
 		t.Helper()
 		var data bytes.Buffer
 		must(png.Encode(&data, image.NewGray(image.Rect(0, 0, width, height))))
-		return data.Bytes()
+		return testconfig.ImageUploadFixture(data.Bytes())
 	}
 	validImage := pngImage(21, 21)
 	uploadImage(token, uuid.NewString(), "image/png", pngImage(20, 21), 400)

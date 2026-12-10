@@ -13,12 +13,14 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // WishImageAPI 以独立授权边界上传与读取心愿图片。
 type WishImageAPI interface {
 	UploadImage(context.Context, string, string, string, string, io.Reader) (wish.Image, error)
 	ReadImageVariant(context.Context, string, string, string, string, string) ([]byte, error)
+	ImageReviewStatus(context.Context, string, string, string) (string, error)
 }
 
 // WishIdentityCapability 将新客户端能力传入领域投影，旧客户端不获得半匿名作者结构。
@@ -64,15 +66,52 @@ func RegisterWishImages(r *gin.Engine, service WishImageAPI) error {
 		if !ok {
 			return
 		}
-		data, e := service.ReadImageVariant(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"), c.Query("wish_id"), c.Query("variant"))
+		variant := c.Query("variant")
+		if !validatePreviewQuery(c, variant, true) {
+			return
+		}
+		if c.Query("metadata") == "1" {
+			reader, ok := service.(interface {
+				PreviewImageRevision(context.Context, string, string, string, string) (string, error)
+			})
+			if !ok {
+				adminError(c, command.ErrUnavailable)
+				return
+			}
+			revision, err := reader.PreviewImageRevision(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"), c.Query("wish_id"))
+			replyImageRevision(c, revision, err)
+			return
+		}
+		data, e := service.ReadImageVariant(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"), c.Query("wish_id"), variant)
 		defer clear(data)
 		if e != nil {
 			adminError(c, e)
 			return
 		}
-		c.Data(http.StatusOK, http.DetectContentType(data), data)
+		replyImageBytes(c, data)
 	})
+	registerImageReviewStatus(r, "/api/v1/wish-images/:id/status", "id", service.ImageReviewStatus)
 	return nil
+}
+
+func registerImageReviewStatus(r *gin.Engine, path, param string, read func(context.Context, string, string, string) (string, error)) {
+	r.GET(path, func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		if len(c.Request.URL.Query()) != 0 {
+			adminError(c, command.ErrInvalid)
+			return
+		}
+		state, err := read(c.Request.Context(), token, c.GetString("request_id"), c.Param(param))
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		adminResult(c, http.StatusOK, gin.H{"scan_state": state})
+	})
 }
 
 // RegisterAdminWishImages 由应用提供案件授权和图片读取协作，不允许对象ID单独授权。
@@ -110,18 +149,25 @@ func readImageUpload(c *gin.Context, maxBytes int64) (_ []byte, _ string, err er
 			clear(data)
 		}
 	}()
-	if e != nil || len(data) == 0 || int64(len(data)) > maxBytes {
+	var limit *http.MaxBytesError
+	if errors.As(e, &limit) || int64(len(data)) > maxBytes {
+		return nil, "", imageinput.ErrImageInputTooLarge
+	}
+	if e != nil {
 		return nil, "", command.ErrInvalid
+	}
+	if len(data) < imageinput.MinUploadBytes {
+		return nil, "", imageinput.ErrImageInputTooSmall
 	}
 	media, parameters, e := mime.ParseMediaType(part.Header.Get("Content-Type"))
 	if e != nil || len(parameters) > 0 {
-		return nil, "", command.ErrInvalid
+		return nil, "", imageinput.ErrContentImageFormat
 	}
 	if media == "application/octet-stream" {
 		media = http.DetectContentType(data)
 	}
 	if media != "image/jpeg" && media != "image/png" {
-		return nil, "", command.ErrInvalid
+		return nil, "", imageinput.ErrContentImageFormat
 	}
 	if _, e = reader.NextPart(); !errors.Is(e, io.EOF) {
 		return nil, "", command.ErrInvalid

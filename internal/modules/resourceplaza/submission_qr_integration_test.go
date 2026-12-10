@@ -13,16 +13,51 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/local"
+	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
+	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
+type submissionQRReadPause struct {
+	started chan struct{}
+	resume  chan struct{}
+}
+
+type submissionQRObjectsFixture struct {
+	local.Objects
+	failWrites atomic.Bool
+	pauseRead  atomic.Pointer[submissionQRReadPause]
+}
+
+func (f *submissionQRObjectsFixture) PutOnce(ctx context.Context, key string, data []byte) (string, error) {
+	if f.failWrites.Load() {
+		return "", command.ErrUnavailable
+	}
+	return f.Objects.PutOnce(ctx, key, data)
+}
+
+func (f *submissionQRObjectsFixture) Open(ctx context.Context, key, version string) (io.ReadCloser, error) {
+	if pause := f.pauseRead.Swap(nil); pause != nil {
+		close(pause.started)
+		select {
+		case <-pause.resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return f.Objects.Open(ctx, key, version)
+}
+
 // exerciseSubmissionQR 使用真实受限数据库角色、会话和公开图片接口验证替换及幂等。
-func exerciseSubmissionQR(t *testing.T, server *httptest.Server, db *gorm.DB, service *resourceplaza.Service, operator, super, crisis, student string) {
+func exerciseSubmissionQR(t *testing.T, server *httptest.Server, db *gorm.DB, service *resourceplaza.Service, objects *submissionQRObjectsFixture, operator, super, crisis, student string) {
 	t.Helper()
 	const public = "/api/v1/resource-submission-qr"
 	const admin = "/api/v1/admin/resource-submission-qr"
@@ -97,13 +132,13 @@ func exerciseSubmissionQR(t *testing.T, server *httptest.Server, db *gorm.DB, se
 	upload("0", operator, "invalid", "image/png", make([]byte, resourceplaza.SubmissionQRMaxBytes+1), 413)
 	one := meta(upload("0", operator, "first", "image/png", first.Bytes(), 200), 1)
 	meta(upload("0", operator, "first", "image/png", first.Bytes(), 200), 1)
-	upload("0", operator, "first", "image/jpeg", second.Bytes(), 409)
-	upload("0", super, "stale", "image/jpeg", second.Bytes(), 409)
+	upload("0", operator, "first", "image/jpeg", testconfig.ImageUploadFixture(second.Bytes()), 409)
+	upload("0", super, "stale", "image/jpeg", testconfig.ImageUploadFixture(second.Bytes()), 409)
 	image1 := request("GET", *one.ImageURL, "", "", "", nil, 200)
 	if _, err := png.Decode(bytes.NewReader(image1)); err != nil {
 		t.Fatal(err)
 	}
-	two := meta(upload("1", super, "replace", "image/jpeg", second.Bytes(), 200), 2)
+	two := meta(upload("1", super, "replace", "image/jpeg", testconfig.ImageUploadFixture(second.Bytes()), 200), 2)
 	latest := meta(request("GET", public, "", "", "", nil, 200), 2)
 	if *latest.ImageURL != *two.ImageURL {
 		t.Fatal("公开元数据未切换到新版本")
@@ -114,6 +149,32 @@ func exerciseSubmissionQR(t *testing.T, server *httptest.Server, db *gorm.DB, se
 		t.Fatal("更换的 JPEG 未生成新的公开 PNG", err)
 	}
 	meta(upload("0", operator, "first", "image/png", first.Bytes(), 200), 2)
+	objects.failWrites.Store(true)
+	upload("2", operator, "failed-cos", "image/png", first.Bytes(), 503)
+	objects.failWrites.Store(false)
+	meta(request("GET", public, "", "", "", nil, 200), 2)
+	var stored entity.ResourceSubmissionQR
+	if err := db.Take(&stored).Error; err != nil || stored.ObjectKey == "" || stored.ObjectVersion == "" || len(stored.PNG) != 0 {
+		t.Fatal("新二维码应从对象存储交付", err)
+	}
+	// 旧版本读取已开始，远端返回前发生替换，接口仍须拒绝交付旧图。
+	pause := &submissionQRReadPause{started: make(chan struct{}), resume: make(chan struct{})}
+	objects.pauseRead.Store(pause)
+	readDone := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		data, err := service.SubmissionQRImage(ctx, 2, "qr-test")
+		if len(data) != 0 {
+			t.Error("换版后仍返回旧二维码字节")
+		}
+		readDone <- err
+	}()
+	select {
+	case <-pause.started:
+	case <-ctx.Done():
+		t.Fatal("旧二维码未进入对象读取")
+	}
 	// 两名运营同时基于同一版本保存，只允许一个新版本和一份操作审计。
 	start := make(chan struct{})
 	results := make(chan error, 2)
@@ -126,6 +187,10 @@ func exerciseSubmissionQR(t *testing.T, server *httptest.Server, db *gorm.DB, se
 	}
 	close(start)
 	left, right := <-results, <-results
+	close(pause.resume)
+	if err := <-readDone; !errors.Is(err, command.ErrNotFound) {
+		t.Fatal("旧二维码请求没有在远端读取后复核版本", err)
+	}
 	if !((left == nil && errors.Is(right, command.ErrVersionConflict)) || (right == nil && errors.Is(left, command.ErrVersionConflict))) {
 		t.Fatalf("同版本并发保存应只有一次成功：%v / %v", left, right)
 	}

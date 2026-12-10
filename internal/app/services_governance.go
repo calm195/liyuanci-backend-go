@@ -18,6 +18,7 @@ func (s *serviceSet) buildResources(d ServiceDependencies, cfg ServiceConfig) er
 	var e error
 	if cfg.Resources != nil {
 		resourceConfig := *cfg.Resources
+		resourceConfig.SubmissionQRObjects = d.Objects
 		if resourceConfig.CheckLearningText == nil {
 			resourceConfig.CheckLearningText, resourceConfig.CheckLearningRules = learningPublicCheck(d.PublicText)
 		}

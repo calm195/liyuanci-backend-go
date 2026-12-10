@@ -5,10 +5,12 @@ import (
 	"time"
 )
 
-// RandomProfileImage 保存通过检查的不可变头像字节。
+// RandomProfileImage 保存通过检查的不可变头像对象引用。
 type RandomProfileImage struct {
-	ID  string `gorm:"column:id;type:uuid;primaryKey;comment:不可变图片随机标识" json:"-"`
-	PNG []byte `gorm:"column:png;type:bytea;not null;comment:已检查并规范化的PNG展示图" json:"-"`
+	ID            string `gorm:"column:id;type:uuid;primaryKey;comment:不可变图片随机标识" json:"-"`
+	PNG           []byte `gorm:"column:png;type:bytea;comment:切换前的PNG展示图，保留供回退" json:"-"`
+	ObjectKey     string `gorm:"column:object_key;not null;default:'';comment:私有COS头像展示对象键" json:"-"`
+	ObjectVersion string `gorm:"column:object_version;not null;default:'';comment:私有COS头像展示对象完整性摘要" json:"-"`
 }
 
 // TableName 返回随机资料图片表名。

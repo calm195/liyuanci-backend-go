@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -35,6 +36,79 @@ func testTencent(t *testing.T, handler http.HandlerFunc) *Tencent {
 	client.client.Transport.(*cos.AuthorizationTransport).Transport = server.Client().Transport
 	t.Cleanup(client.Close)
 	return client
+}
+
+func TestVerifyStoredObjectUsesOnlyGET(t *testing.T) {
+	const payload = "合成密文对象"
+	client := testTencent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("盘点发出了写入请求：%s", r.Method)
+		}
+		switch r.URL.Path {
+		case "/missing":
+			http.NotFound(w, r)
+		case "/unavailable":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			fmt.Fprint(w, payload)
+		}
+	})
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(payload)))
+	for _, tc := range []struct{ key, digest, result string }{
+		{"present", digest, "verified"},
+		{"present", "sha256:" + strings.Repeat("0", 64), "digest_mismatch"},
+		{"present", "", "invalid_metadata"},
+		{"missing", digest, "missing"},
+		{"unavailable", digest, "unavailable"},
+	} {
+		if result := client.VerifyStoredObject(context.Background(), tc.key, tc.digest); result != tc.result {
+			t.Errorf("%s 的对象校验结果为 %s，预期 %s", tc.key, result, tc.result)
+		}
+	}
+}
+
+func TestStoredContentImagesStayPrivateAndCleanAsGroup(t *testing.T) {
+	const original = "wish-images/7c478c32-3a49-4d8e-80ff-c5eb42722646/original"
+	const legacy = "wish-images/7c478c32-3a49-4d8e-80ff-c5eb42722646"
+	image := []byte("\x89PNG\r\n\x1a\nsynthetic payload")
+	var mu sync.Mutex
+	removed := map[string]int{}
+	client := testTencent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("versioning") {
+			fmt.Fprint(w, "<VersioningConfiguration/>")
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			if r.Header.Get("Content-Type") != "image/png" || r.Header.Get("X-Cos-Acl") != "private" || r.Header.Get("Cache-Control") != "private, no-store" || r.Header.Get("X-Cos-Forbid-Overwrite") != "true" {
+				t.Error("新格式图片未保留实际类型、私有 ACL 或防覆盖设置")
+			}
+		case http.MethodGet:
+			w.Write(image)
+		case http.MethodDelete:
+			mu.Lock()
+			removed[strings.TrimPrefix(r.URL.Path, "/")]++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	ctx := context.Background()
+	if _, err := client.PutOnce(ctx, original, image); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.RemovePreparedImageObject(ctx, legacy); !errors.Is(err, command.ErrInvalid) {
+		t.Fatal("转换副本回收不得删除旧对象", err)
+	}
+	if err := client.RemoveWishImage(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, key := range []string{legacy, original, legacy + "/thumbnail", legacy + "/preview"} {
+		if len(removed) != 4 || removed[key] != 1 {
+			t.Fatalf("受控回收未覆盖所有规格与旧密文：%+v", removed)
+		}
+	}
 }
 
 // TestTencentObjects 验证原生签名、禁止覆盖、并发重放、摘要版本和读取缓冲清理。

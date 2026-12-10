@@ -16,6 +16,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 const (
@@ -109,20 +110,21 @@ type Scanner interface {
 // StudentAccess 复用学生资料保存入口的会话和动作判定。
 type StudentAccess func(context.Context, string, string) error
 
-// Service 借用运行数据库、图片扫描器与学生授权边界。
+// Service 借用运行数据库、图片对象存储、扫描器与学生授权边界。
 type Service struct {
 	db      *gorm.DB
 	engine  *command.Engine
 	config  command.Config
 	logger  *zap.Logger
 	scanner Scanner
+	objects imageinput.PNGObjects
 	student StudentAccess
 	slots   chan struct{}
 }
 
 // New 构造随机资料服务，不访问外部供应商或修改数据库。
-func New(db *gorm.DB, logger *zap.Logger, cfg command.Config, scanner Scanner, student StudentAccess) (*Service, error) {
-	if scanner == nil || student == nil {
+func New(db *gorm.DB, logger *zap.Logger, cfg command.Config, objects imageinput.PNGObjects, scanner Scanner, student StudentAccess) (*Service, error) {
+	if objects == nil || scanner == nil || student == nil {
 		return nil, command.ErrInvalid
 	}
 	engine, err := command.New(db, logger, cfg)
@@ -135,6 +137,7 @@ func New(db *gorm.DB, logger *zap.Logger, cfg command.Config, scanner Scanner, s
 		config:  cfg,
 		logger:  logger,
 		scanner: scanner,
+		objects: objects,
 		student: student,
 		slots:   make(chan struct{}, 2),
 	}, nil

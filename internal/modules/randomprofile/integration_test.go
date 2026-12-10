@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/local"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/migration"
@@ -48,7 +49,7 @@ func pngBytes(t *testing.T, r uint8) []byte {
 	if err := png.Encode(&buf, pixels); err != nil {
 		t.Fatal(err)
 	}
-	return buf.Bytes()
+	return testconfig.ImageUploadFixture(buf.Bytes())
 }
 
 // TestPostgresRandomProfiles 验证由命令事务保护的随机资料配置、素材和回执。
@@ -104,9 +105,10 @@ func TestPostgresRandomProfiles(t *testing.T) {
 		return command.ErrUnauthenticated
 	}
 	safetyScanner := &scanner{}
+	objects := &local.Objects{Root: t.TempDir(), Logger: log}
 	service, err := randomprofile.New(db, log, command.Config{
 		Timeout: 10 * time.Second, LockTimeout: time.Second, ReceiptTTL: time.Hour, MaxAttempts: 3,
-	}, safetyScanner, authorizeStudent)
+	}, objects, safetyScanner, authorizeStudent)
 	must(err)
 
 	session := func(role string) string {
@@ -141,6 +143,17 @@ func TestPostgresRandomProfiles(t *testing.T) {
 	original := initial.Avatars[0]
 	makeImageID := func(avatar randomprofile.Avatar) string {
 		return strings.TrimPrefix(avatar.ImagePath, "/random-profiles/images/")
+	}
+	if _, err := service.Image(ctx, makeImageID(original), rid); !errors.Is(err, command.ErrUnavailable) {
+		t.Fatal("切换前的数据库图片未拒绝读取", err)
+	}
+	var seeds []entity.RandomProfileImage
+	must(db.Select("id", "png").Find(&seeds).Error)
+	for _, seed := range seeds {
+		key := "random-profile-images/" + seed.ID
+		version, err := objects.PutOnce(ctx, key, seed.PNG)
+		must(err)
+		must(db.Model(&entity.RandomProfileImage{}).Where("id=?", seed.ID).Updates(map[string]any{"object_key": key, "object_version": version}).Error)
 	}
 	oldImage, err := service.Image(ctx, makeImageID(original), rid)
 	must(err)
@@ -181,6 +194,11 @@ func TestPostgresRandomProfiles(t *testing.T) {
 	must(err)
 	if !newAvatar.Enabled || newAvatar.Version != 1 {
 		t.Fatalf("新上传头像未默认启用：%+v", newAvatar)
+	}
+	var stored entity.RandomProfileImage
+	must(db.Where("id=?", makeImageID(newAvatar)).Take(&stored).Error)
+	if stored.ObjectKey == "" || stored.ObjectVersion == "" || len(stored.PNG) != 0 {
+		t.Fatal("新上传头像应从对象存储交付")
 	}
 	trueValue, falseValue := true, false
 	_, err = service.EditAvatar(ctx, admin, uuid.NewString(), rid, original.ID, randomprofile.EditAvatarInput{

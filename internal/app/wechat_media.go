@@ -21,6 +21,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/identity"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -31,7 +32,7 @@ const (
 	mediaResultTTL    = 45 * time.Minute
 )
 
-// wechatMedia 协调受控取图与回调。缓存丢失时重新送检，已有上传预约仍须取得明确通过。
+// wechatMedia 协调受控取图、回调和图片审核状态落库。
 type wechatMedia struct {
 	store          redis.UniversalClient
 	origin, prefix string
@@ -40,6 +41,7 @@ type wechatMedia struct {
 	identity       func(context.Context, string) ([]byte, error)
 	active         func(context.Context, string) (bool, error)
 	whisperResult  func(context.Context, string, string, string) error
+	wishResult     func(context.Context, string, string, string) error
 	codec          *securedata.Codec
 	log            *zap.Logger
 	relayOwnership bool
@@ -55,7 +57,8 @@ type mediaSubmission struct {
 	Source string
 }
 
-type whisperMediaTarget struct {
+type mediaReviewTarget struct {
+	kind  string
 	Owner string
 	Image string
 	Job   string
@@ -83,6 +86,9 @@ func newWeChatMedia(cfg config.WeChatMedia, appID string, provider *gateway.WeCh
 		whisperResult: func(ctx context.Context, owner, id, state string) error {
 			return whisper.RecordImageReview(ctx, db, owner, id, state)
 		},
+		wishResult: func(ctx context.Context, owner, id, state string) error {
+			return wish.RecordImageReview(ctx, db, owner, id, state)
+		},
 		active: func(ctx context.Context, account string) (bool, error) {
 			var row entity.Account
 			err := db.WithContext(ctx).Select("id").Where("id=? AND lifecycle='active'", account).Take(&row).Error
@@ -100,10 +106,15 @@ func (m *wechatMedia) check(ctx context.Context, account, reservation string, sc
 }
 
 func (m *wechatMedia) checkWhisper(ctx context.Context, account, reservation string, scene int, image []byte) error {
-	return m.checkImage(ctx, account, "whisper:"+reservation, scene, image, &whisperMediaTarget{Owner: account, Image: reservation})
+	return m.checkImage(ctx, account, "whisper:"+reservation, scene, image, &mediaReviewTarget{kind: "whisper", Owner: account, Image: reservation})
 }
 
-func (m *wechatMedia) checkImage(ctx context.Context, account, reservation string, scene int, image []byte, target *whisperMediaTarget) (err error) {
+func (m *wechatMedia) checkWish(ctx context.Context, account, reservation string, scene int, image []byte) error {
+	// 复用旧心愿的任务键和回调结果，切换前已预约的图片可以用原键续办。
+	return m.checkImage(ctx, account, reservation, scene, image, &mediaReviewTarget{kind: "wish", Owner: account, Image: reservation})
+}
+
+func (m *wechatMedia) checkImage(ctx context.Context, account, reservation string, scene int, image []byte, target *mediaReviewTarget) (err error) {
 	if m == nil {
 		return command.ErrUnavailable
 	}
@@ -126,7 +137,7 @@ func (m *wechatMedia) checkImage(ctx context.Context, account, reservation strin
 		if json.Unmarshal(value, &submitted) != nil || submitted.Trace == "" || submitted.Source == "" {
 			return command.ErrUnavailable
 		}
-		if err := m.bindWhisper(ctx, submitted.Trace, target); err != nil {
+		if err := m.bindImage(ctx, submitted.Trace, target); err != nil {
 			return err
 		}
 		return m.readResult(ctx, key, submitted)
@@ -137,7 +148,7 @@ func (m *wechatMedia) checkImage(ctx context.Context, account, reservation strin
 	return m.submit(ctx, key, account, scene, image, target)
 }
 
-func (m *wechatMedia) submit(ctx context.Context, key, account string, scene int, image []byte, target *whisperMediaTarget) error {
+func (m *wechatMedia) submit(ctx context.Context, key, account string, scene int, image []byte, target *mediaReviewTarget) error {
 	openID, err := m.identity(ctx, account)
 	if err != nil {
 		return command.ErrUnavailable
@@ -239,28 +250,33 @@ func (m *wechatMedia) record(ctx context.Context, trace, decision string) error 
 		_ = m.store.Del(ctx, m.prefix+"input:"+source, index).Err()
 	}
 	if m.whisperResult != nil {
-		return m.persistWhisperResult(ctx, trace)
+		if err := m.persistImageResult(ctx, "whisper", trace, m.whisperResult); err != nil {
+			return err
+		}
+	}
+	if m.wishResult != nil {
+		return m.persistImageResult(ctx, "wish", trace, m.wishResult)
 	}
 	return nil
 }
 
-func (m *wechatMedia) bindWhisper(ctx context.Context, trace string, target *whisperMediaTarget) error {
+func (m *wechatMedia) bindImage(ctx context.Context, trace string, target *mediaReviewTarget) error {
 	if target == nil {
 		return nil
 	}
 	raw, err := json.Marshal(target)
-	if err != nil || m.store.SetNX(ctx, m.prefix+"whisper:"+trace, raw, mediaResultTTL).Err() != nil {
+	if err != nil || m.store.SetNX(ctx, m.prefix+target.kind+":"+trace, raw, mediaResultTTL).Err() != nil {
 		return command.ErrUnavailable
 	}
 	return nil
 }
 
-func (m *wechatMedia) persistWhisperResult(ctx context.Context, trace string) error {
-	raw, err := m.store.Get(ctx, m.prefix+"whisper:"+trace).Bytes()
+func (m *wechatMedia) persistImageResult(ctx context.Context, kind, trace string, record func(context.Context, string, string, string) error) error {
+	raw, err := m.store.Get(ctx, m.prefix+kind+":"+trace).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return nil
 	}
-	var target whisperMediaTarget
+	var target mediaReviewTarget
 	if err != nil || json.Unmarshal(raw, &target) != nil {
 		return command.ErrUnavailable
 	}
@@ -280,10 +296,16 @@ func (m *wechatMedia) persistWhisperResult(ctx context.Context, trace string) er
 		return command.ErrUnavailable
 	}
 	switch decision {
-	case "pass", "review":
-		return m.whisperResult(ctx, target.Owner, target.Image, "approved")
+	case "pass":
+		return record(ctx, target.Owner, target.Image, "approved")
+	case "review":
+		// 心愿继续要求图片明确通过，两类既有内容安全策略分别沿用。
+		if kind == "wish" {
+			return record(ctx, target.Owner, target.Image, "rejected")
+		}
+		return record(ctx, target.Owner, target.Image, "approved")
 	case "risky":
-		return m.whisperResult(ctx, target.Owner, target.Image, "rejected")
+		return record(ctx, target.Owner, target.Image, "rejected")
 	}
 	return nil
 }
@@ -302,7 +324,7 @@ redis.call("PEXPIRE", KEYS[2], ARGV[2])
 return 1
 `)
 
-var saveWhisperMediaJob = redis.NewScript(`
+var saveContentMediaJob = redis.NewScript(`
 if redis.call("EXISTS", KEYS[1]) ~= 0 then return 0 end
 redis.call("PSETEX", KEYS[1], ARGV[2], ARGV[1])
 redis.call("PSETEX", KEYS[2], ARGV[3], ARGV[4])
@@ -310,7 +332,7 @@ if ARGV[5] == "1" then redis.call("PSETEX", KEYS[3], ARGV[2], "1") end
 return 1
 `)
 
-func (m *wechatMedia) storeJob(ctx context.Context, key string, data []byte, trace string, target *whisperMediaTarget) (bool, error) {
+func (m *wechatMedia) storeJob(ctx context.Context, key string, data []byte, trace string, target *mediaReviewTarget) (bool, error) {
 	if target != nil {
 		raw, err := json.Marshal(target)
 		if err != nil {
@@ -320,7 +342,7 @@ func (m *wechatMedia) storeJob(ctx context.Context, key string, data []byte, tra
 		if m.relayOwnership {
 			relay = "1"
 		}
-		accepted, err := saveWhisperMediaJob.Run(ctx, m.store, []string{key, m.prefix + "whisper:" + trace, m.prefix + "owner:" + trace}, data, mediaReviewTTL.Milliseconds(), mediaResultTTL.Milliseconds(), raw, relay).Int()
+		accepted, err := saveContentMediaJob.Run(ctx, m.store, []string{key, m.prefix + target.kind + ":" + trace, m.prefix + "owner:" + trace}, data, mediaReviewTTL.Milliseconds(), mediaResultTTL.Milliseconds(), raw, relay).Int()
 		return accepted == 1, err
 	}
 	if !m.relayOwnership {

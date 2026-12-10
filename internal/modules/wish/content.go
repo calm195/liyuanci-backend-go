@@ -226,7 +226,7 @@ func (p *Policy) complete(operation, requestID string, start time.Time, err erro
 	p.finish("心愿规则计算完成", operation, requestID, start, err)
 }
 
-func (p *Policy) finish(message, operation, requestID string, start time.Time, err error) {
+func (p *Policy) finish(message, operation, requestID string, start time.Time, err error, fields ...zap.Field) {
 	result := "success"
 	if err != nil {
 		result = "failure"
@@ -237,11 +237,10 @@ func (p *Policy) finish(message, operation, requestID string, start time.Time, e
 		requestID = ""
 	}
 	// 只记录技术结果；调用方在各自拥有的计算或根事务结束后使用，不附带供应商原始错误。
-	p.logger.Info(
-		message,
+	p.logger.Info(message, append([]zap.Field{
 		zap.String("operation", operation),
 		zap.String("request_id", requestID),
 		zap.String("result", result),
 		zap.Duration("duration", time.Since(start)),
-	)
+	}, fields...)...)
 }

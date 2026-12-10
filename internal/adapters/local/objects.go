@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -117,6 +118,22 @@ func (o *Objects) RemoveStudentCard(ctx context.Context, key string) (err error)
 	if err != nil || id.String() != key {
 		return command.ErrInvalid
 	}
+	return o.removePrivateObject(key)
+}
+
+// RemovePreparedImageObject 只允许回收离线转换命令生成的单个新格式对象。
+func (o *Objects) RemovePreparedImageObject(ctx context.Context, key string) (err error) {
+	defer completed(o.Logger, "prepared_image_remove", time.Now(), &err)
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if !imageinput.IsStoredImageObjectKey(key) {
+		return command.ErrInvalid
+	}
+	return o.removePrivateObject(key)
+}
+
+func (o *Objects) removePrivateObject(key string) error {
 	if e := os.Remove(o.path(key)); e != nil && !os.IsNotExist(e) {
 		return command.ErrUnavailable
 	}
@@ -128,7 +145,7 @@ func (o *Objects) RemoveStudentCard(ctx context.Context, key string) (err error)
 	return dir.Sync()
 }
 
-// PutOnce 用临时文件、同步和原子硬链接发布密文；同键不同内容拒绝覆盖。
+// PutOnce 用临时文件、同步和原子硬链接发布对象数据；同键不同内容拒绝覆盖。
 func (o *Objects) PutOnce(ctx context.Context, key string, data []byte) (version string, err error) {
 	defer completed(o.Logger, "object_put", time.Now(), &err)
 	if err = ctx.Err(); err != nil {
@@ -177,7 +194,7 @@ func (o *Objects) PutOnce(ctx context.Context, key string, data []byte) (version
 	return version, nil
 }
 
-// Open 只打开摘要匹配的不可变密文版本；返回文件由调用方关闭。
+// Open 只打开摘要匹配的不可变对象版本；返回文件由调用方关闭。
 func (o *Objects) Open(ctx context.Context, key, version string) (out io.ReadCloser, err error) {
 	defer completed(o.Logger, "object_open", time.Now(), &err)
 	if err = ctx.Err(); err != nil {
@@ -190,7 +207,7 @@ func (o *Objects) Open(ctx context.Context, key, version string) (out io.ReadClo
 	if err != nil {
 		return nil, command.ErrUnavailable
 	}
-	// 只把匹配的不可变密文版本交给领域层；领域层仍负责上限与认证解密。
+	// 只把摘要匹配的对象交给领域层；领域层继续执行各自的读取预算和处理规则。
 	digest := sha256.New()
 	if _, err = io.Copy(digest, file); err != nil {
 		file.Close()

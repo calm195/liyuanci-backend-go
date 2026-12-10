@@ -15,6 +15,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -25,6 +26,7 @@ type Service struct {
 	imageScanner      ImageScanner
 	publicImage       command.PublicImageCheck
 	imageSlots        chan struct{}
+	imageBudget       *imageinput.ContentImageBudget
 	publicText        command.PublicTextCheck
 	candidateCache    contentquery.CandidateCache
 	db                *gorm.DB
@@ -50,19 +52,20 @@ func NewService(db *gorm.DB, logger *zap.Logger, codec *securedata.Codec, catalo
 	cfg.ReceiptKey = append([]byte(nil), cfg.ReceiptKey...)
 	cfg.CursorKey = append([]byte(nil), cfg.CursorKey...)
 	return &Service{
-		imageSlots: make(chan struct{}, 2),
-		db:         db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
-		logger:     logger,
-		codec:      codec,
-		engine:     engine,
-		catalog:    catalog,
-		admission:  admission,
-		review:     review,
-		config:     cfg,
+		imageSlots:  make(chan struct{}, 2),
+		imageBudget: imageinput.NewContentImageBudget(),
+		db:          db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
+		logger:      logger,
+		codec:       codec,
+		engine:      engine,
+		catalog:     catalog,
+		admission:   admission,
+		review:      review,
+		config:      cfg,
 	}, nil
 }
 
-func (s *Service) completed(operation, rid string, start time.Time, err *error) {
+func (s *Service) completed(operation, rid string, start time.Time, err *error, timings ...*imageinput.ContentImageTimings) {
 	if recover() != nil {
 		*err = command.ErrInternal
 	}
@@ -71,13 +74,16 @@ func (s *Service) completed(operation, rid string, start time.Time, err *error) 
 	if *err != nil {
 		result = "failure"
 	}
-	s.logger.Info(
-		"树洞操作完成",
+	fields := []zap.Field{
 		zap.String("operation", operation),
 		zap.String("request_id", rid),
 		zap.String("result", result),
 		zap.Duration("duration", time.Since(start)),
-	)
+	}
+	if len(timings) > 0 {
+		fields = append(fields, timings[0].Fields()...)
+	}
+	s.logger.Info("树洞操作完成", fields...)
 }
 
 func boundaryError(err error) error {
@@ -110,6 +116,12 @@ func boundaryError(err error) error {
 		command.ErrMediaReviewPending,
 		command.ErrUnavailable,
 		command.ErrRetry,
+		imageinput.ErrImageInputTooSmall,
+		imageinput.ErrImageInputTooLarge,
+		imageinput.ErrImageNormalizedTooLarge,
+		imageinput.ErrImagePixelsExceeded,
+		imageinput.ErrContentImageDimensions,
+		imageinput.ErrContentImageFormat,
 	} {
 		if errors.Is(err, known) {
 			return known

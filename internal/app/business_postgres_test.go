@@ -399,7 +399,10 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 		"Content-Type":        {"image/png"},
 	})
 	must(e)
-	must(png.Encode(part, image.NewRGBA(image.Rect(0, 0, 4, 4))))
+	var picture bytes.Buffer
+	must(png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 4, 4))))
+	_, e = part.Write(testconfig.ImageUploadFixture(picture.Bytes()))
+	must(e)
 	must(multipartWriter.Close())
 	upload, e := http.NewRequest("POST", "http://"+address+"/api/v1/me/student-card-assets", &form)
 	must(e)

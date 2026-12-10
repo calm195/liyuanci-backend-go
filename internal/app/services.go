@@ -56,6 +56,7 @@ type ServiceDependencies struct {
 	PublicText         command.PublicTextCheck
 	PublicImage        command.PublicImageCheck
 	Media              *wechatMedia
+	MediaUploads       *httpapi.MediaUploads
 	StudentDB          *gorm.DB
 	ReviewDB           *gorm.DB
 	Logger             *zap.Logger

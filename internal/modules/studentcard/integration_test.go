@@ -159,7 +159,7 @@ func picture(t *testing.T, c color.Color) []byte {
 	if e := png.Encode(&b, im); e != nil {
 		t.Fatal(e)
 	}
-	return b.Bytes()
+	return testconfig.ImageUploadFixture(b.Bytes())
 }
 
 // T011/REQ-002、015、018：PG/Redis/HTTP真实，微信、KMS、私有对象和扫描均显式合成；不使用真实学生卡。
@@ -416,7 +416,7 @@ FROM public.assets WHERE id=? RETURNING id`, initial.AssetID).Scan(&legacyID).Er
 	if e := jpeg.Encode(&jpegImage, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); e != nil {
 		t.Fatal(e)
 	}
-	jpegAsset, e := api.Upload(ctx, first.Token, "jpeg-card", "card_jpeg", "image/jpeg", bytes.NewReader(jpegImage.Bytes()))
+	jpegAsset, e := api.Upload(ctx, first.Token, "jpeg-card", "card_jpeg", "image/jpeg", bytes.NewReader(testconfig.ImageUploadFixture(jpegImage.Bytes())))
 	if e != nil {
 		t.Fatal("JPEG上传失败", e)
 	}

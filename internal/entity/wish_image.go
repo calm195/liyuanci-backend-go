@@ -5,12 +5,14 @@ import (
 	"time"
 )
 
-// WishImage 保存图片加密对象及上传清理状态。
+// WishImage 保存私有图片对象及上传清理状态。
 type WishImage struct {
 	ID               string          `gorm:"column:id;type:uuid;primaryKey;autoIncrement:false;comment:图片随机标识" json:"-"`
 	OwnerID          *string         `gorm:"column:owner_id;type:uuid;comment:上传账号，注销后清空并保留对象清理引用" json:"-"`
 	ObjectKey        string          `gorm:"column:object_key;not null;comment:独立心愿图片命名空间对象键" json:"-"`
-	ObjectVersion    string          `gorm:"column:object_version;not null;default:'';comment:私有密文对象完整性版本" json:"-"`
+	ObjectVersion    string          `gorm:"column:object_version;not null;default:'';comment:原图对象字节的完整性摘要" json:"-"`
+	ThumbnailVersion string          `gorm:"column:thumbnail_version;not null;default:'';comment:缩略图对象字节的完整性摘要" json:"-"`
+	PreviewVersion   string          `gorm:"column:preview_version;not null;default:'';comment:预览图对象字节的完整性摘要" json:"-"`
 	ByteSize         int64           `gorm:"column:byte_size;not null;comment:规范化PNG明文字节数" json:"-"`
 	Width            int             `gorm:"column:width;not null;comment:规范化图片像素宽度" json:"-"`
 	Height           int             `gorm:"column:height;not null;comment:规范化图片像素高度" json:"-"`

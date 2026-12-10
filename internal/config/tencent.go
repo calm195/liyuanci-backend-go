@@ -7,7 +7,7 @@ import (
 
 // Tencent 保存COS与CI的私有YAML参数；本包仅验证，不依赖供应商或业务包。
 type Tencent struct {
-	Enabled                                                    bool
+	Enabled, DirectUploads                                     bool
 	Bucket, Region, SecretID, SecretKey, SessionToken, BizType string
 	ObjectURL, ImageURL, CA, ObjectPrefix                      string
 }

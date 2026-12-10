@@ -12,9 +12,11 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 )
 
+const whisperImageUploadPath = "/api/v1/me/whispers/images"
+
 // RegisterWhisperImages 注册带授权的上传和精确版本图片读取。
 func RegisterWhisperImages(r *gin.Engine, s *whisper.Service, review func(context.Context, string, string, string, string, string) ([]byte, error)) {
-	r.POST("/api/v1/me/whispers/images", func(c *gin.Context) {
+	r.POST(whisperImageUploadPath, func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		token, ok := bearer(c)
 		if !ok {
@@ -37,6 +39,7 @@ func RegisterWhisperImages(r *gin.Engine, s *whisper.Service, review func(contex
 		}
 		adminResult(c, http.StatusOK, out)
 	})
+	registerImageReviewStatus(r, "/api/v1/me/whispers/images/:image_id/status", "image_id", s.ImageReviewStatus)
 	for _, route := range []struct {
 		path string
 		mode string
@@ -55,8 +58,17 @@ func RegisterWhisperImages(r *gin.Engine, s *whisper.Service, review func(contex
 			}
 			image, post, task, variant := c.Param("image_id"), c.Param("post_id"), c.Param("id"), c.Query("variant")
 			q := c.Request.URL.Query()
-			if !whisper.ValidID(image) || len(q) > 1 || len(q["variant"]) != len(q) || !slicesWhisper(variant, "", "thumbnail", "preview") {
+			if !whisper.ValidID(image) || len(q["variant"]) > 1 || !slicesWhisper(variant, "", "thumbnail", "preview") {
 				adminError(c, command.ErrInvalid)
+				return
+			}
+			for key := range q {
+				if key != "variant" && key != "metadata" && key != "preview_revision" {
+					adminError(c, command.ErrInvalid)
+					return
+				}
+			}
+			if !validatePreviewQuery(c, variant, route.mode != "review") {
 				return
 			}
 			ctx, rid := c.Request.Context(), c.GetString("request_id")
@@ -76,6 +88,11 @@ func RegisterWhisperImages(r *gin.Engine, s *whisper.Service, review func(contex
 						return
 					}
 				}
+				if q.Get("metadata") == "1" {
+					revision, e := s.PreviewImageRevision(ctx, token, rid, image, post, version)
+					replyImageRevision(c, revision, e)
+					return
+				}
 				data, err = s.ReadImage(ctx, token, rid, image, post, version, variant)
 			}
 			defer clear(data)
@@ -83,7 +100,7 @@ func RegisterWhisperImages(r *gin.Engine, s *whisper.Service, review func(contex
 				adminError(c, err)
 				return
 			}
-			c.Data(http.StatusOK, http.DetectContentType(data), data)
+			replyImageBytes(c, data)
 		})
 	}
 }
