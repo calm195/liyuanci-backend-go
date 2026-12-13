@@ -32,6 +32,7 @@ func businessModels() []any {
 		&entity.RandomProfileWord{},
 		&entity.RandomProfileAction{},
 		&entity.Account{},
+		&entity.AnonymousCodeWatermark{},
 
 		&entity.AccountAvatar{},
 
@@ -89,6 +90,7 @@ func businessModels() []any {
 		&entity.Appeal{},
 
 		&entity.Wish{},
+		&entity.ContentVisibilityAction{},
 
 		&entity.WishVersion{},
 		&entity.WishImage{},
@@ -155,6 +157,21 @@ func businessModels() []any {
 		&entity.LearningStyleIntent{},
 		&entity.ResourceCategory{},
 		&entity.ResourceSubmissionQR{},
+		&entity.CommunityGuide{},
+		&entity.CommunityGuideAttempt{},
+		&entity.CommunityGuideImage{},
+		&entity.CommunityGuideLike{},
+		&entity.CommunityGuideComment{},
+		&entity.CommunityGuideRecommendationSetting{},
+		&entity.CommunityGuideAction{},
+		&entity.CollectionEvent{},
+		&entity.CommunityBannerAsset{},
+		&entity.CommunityBannerAssetImage{},
+		&entity.CommunityHomeBanner{},
+		&entity.CommunityHomeHero{},
+		&entity.CollectionSubmission{},
+		&entity.CollectionSubmissionAction{},
+		&entity.CollectionConfigurationAction{},
 		&entity.ResourceMaterial{},
 		&entity.ResourceFile{},
 		&entity.ResourceFeedback{},

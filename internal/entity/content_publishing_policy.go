@@ -7,6 +7,7 @@ import (
 
 // ContentPublishingPolicy 映射可重复切换的全局发布认证策略。
 type ContentPublishingPolicy struct {
+	GuideRequiresVerification   bool  `gorm:"column:guide_requires_verification;comment:攻略认证限制" json:"-"`
 	ID                          int16 `gorm:"column:id;primaryKey;autoIncrement:false;comment:唯一行或审计引用" json:"-"`
 	Version                     int64 `gorm:"column:version;comment:策略版本" json:"-"`
 	WhisperRequiresVerification bool  `gorm:"column:whisper_requires_verification;comment:悄悄话认证限制" json:"-"`

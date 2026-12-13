@@ -6,6 +6,8 @@ import (
 
 // WhisperPost 映射 public.whisper_posts，传输层不得直接序列化实体。
 type WhisperPost struct {
+	OperationalHidden       bool       `gorm:"column:operational_hidden;type:boolean;not null;default:false;comment:运营是否隐藏公共正文" json:"-"`
+	VisibilityRevision      int64      `gorm:"column:visibility_revision;type:bigint;not null;default:0;comment:运营可见性并发版本" json:"-"`
 	ID                      string     `gorm:"column:id;type:uuid;primaryKey;autoIncrement:false;not null;comment:随机帖子标识" json:"-"`
 	OwnerID                 string     `gorm:"column:owner_id;type:uuid;not null;comment:内部作者账号，不向公共投影输出" json:"-"`
 	Version                 int64      `gorm:"column:version;type:bigint;not null;default:1;comment:资源乐观版本" json:"-"`

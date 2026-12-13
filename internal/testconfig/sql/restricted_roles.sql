@@ -820,3 +820,52 @@ DO $$ BEGIN
         GRANT UPDATE(admitted_unverified) ON public.command_receipts TO liyuanci_api;
     END IF;
 END $$;
+
+-- 迁移身份应能持排他锁检查并回退全部社区结构；这里只转换测试库属主。
+DO $$
+DECLARE
+    relation text;
+BEGIN
+    FOREACH relation IN ARRAY ARRAY[
+        'content_visibility_actions',
+        'collection_events', 'community_home_banners', 'collection_submissions',
+        'community_banner_assets', 'community_banner_asset_images', 'community_home_heroes',
+        'collection_submission_actions', 'collection_configuration_actions',
+        'community_guides', 'community_guide_attempts', 'community_guide_images',
+        'community_guide_likes', 'community_guide_comments',
+        'community_guide_recommendation_settings', 'community_guide_actions',
+        'anonymous_code_watermark'
+    ] LOOP
+        IF to_regclass(format('public.%I', relation)) IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE public.%I OWNER TO liyuanci_migrator', relation);
+        END IF;
+    END LOOP;
+END $$;
+
+-- 隔离权限测试使用最小权限账号清理新增攻略和活动收件关系。
+GRANT SELECT, DELETE ON public.community_guides, public.community_guide_attempts,
+    public.community_guide_images, public.community_guide_likes, public.community_guide_comments,
+    public.community_guide_actions, public.collection_submissions
+    TO liyuanci_privacy_maintenance;
+GRANT UPDATE (version) ON public.community_guides TO liyuanci_privacy_maintenance;
+GRANT UPDATE (author_id, status, body, reason, decided_by, hidden, version)
+    ON public.community_guide_comments TO liyuanci_privacy_maintenance;
+
+-- 隔离角色复验运营可见性、心愿精确改稿和匿名恢复，不扩展其他表的权限。
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.command_receipts'::regclass AND attname='result_version_ref' AND NOT attisdropped) THEN
+        GRANT UPDATE(result_version_ref, result_version) ON public.command_receipts TO liyuanci_admin_api;
+    END IF;
+    IF to_regclass('public.content_visibility_actions') IS NOT NULL THEN
+        GRANT SELECT,INSERT ON public.content_visibility_actions TO liyuanci_admin_api;
+        GRANT UPDATE(operational_hidden,visibility_revision) ON public.wishes,public.whisper_posts TO liyuanci_admin_api;
+        GRANT SELECT(operational_hidden,visibility_revision) ON public.whisper_posts TO liyuanci_admin_api;
+        GRANT SELECT(operational_hidden) ON public.whisper_posts TO liyuanci_crisis_api;
+    END IF;
+    IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.wishes'::regclass AND attname='revision_content_version' AND NOT attisdropped) THEN
+        GRANT UPDATE(current_content_version,revision_content_version,agreement_since_version,comments_epoch) ON public.wishes TO liyuanci_admin_api;
+    END IF;
+    IF to_regclass('public.anonymous_code_watermark') IS NOT NULL THEN
+        GRANT SELECT,UPDATE(generation) ON public.anonymous_code_watermark TO liyuanci_api;
+    END IF;
+END $$;

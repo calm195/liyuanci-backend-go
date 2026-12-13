@@ -1,0 +1,10 @@
+DELETE FROM public.content_favorites WHERE target_kind='guide';
+ALTER TABLE public.content_favorites DROP CONSTRAINT content_favorites_target_kind_check, ADD CONSTRAINT content_favorites_target_kind_check CHECK(target_kind IN ('wish','whisper_post','resource'));
+ALTER TABLE public.content_publishing_policy DROP COLUMN guide_requires_verification;
+DROP TABLE public.community_guide_actions;
+DROP TABLE public.community_guide_recommendation_settings;
+DROP TABLE public.community_guide_comments;
+DROP TABLE public.community_guide_likes;
+DROP TABLE public.community_guide_images;
+DROP TABLE public.community_guide_attempts;
+DROP TABLE public.community_guides;

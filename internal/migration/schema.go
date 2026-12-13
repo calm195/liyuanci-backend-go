@@ -120,7 +120,17 @@ func guardRollback(tx *gorm.DB) error {
 		case "public.display_dictionary_items":
 			predicate = "version <> 1 AND NOT (version=2 AND type='resource_feedback' AND code='valid' AND label='有效')"
 		case "public.content_publishing_policy":
-			predicate = "version <> 1 OR NOT whisper_requires_verification OR NOT wish_requires_verification OR comment_requires_verification"
+			predicate = "version <> 1 OR NOT whisper_requires_verification OR NOT wish_requires_verification OR comment_requires_verification OR COALESCE((to_jsonb(content_publishing_policy)->>'guide_requires_verification')::boolean,false)"
+		case "public.community_guide_recommendation_settings":
+			predicate = "id<>1 OR version<>1 OR display_count<>3"
+		case "public.community_banner_assets":
+			predicate = "version<>1 OR deleted OR id NOT IN ('59a00000-0000-4000-8000-000000000001','59a00000-0000-4000-8000-000000000002','59a00000-0000-4000-8000-000000000003')"
+		case "public.community_banner_asset_images":
+			predicate = "object_key IS NOT NULL OR id NOT IN ('pavilion','koi','home-hero-original')"
+		case "public.community_home_heroes":
+			predicate = "version<>1 OR image_asset_id IS NOT NULL"
+		case "public.anonymous_code_watermark":
+			predicate = "id<>1 OR generation<>0"
 		case "public.interaction_block_policy":
 			predicate = "opaque_enabled OR switched_at IS NOT NULL"
 		case "public.module_guides":

@@ -7,27 +7,31 @@ import (
 
 // Wish 映射 public.wishes，字段注释描述数据库持久化语义。
 type Wish struct {
-	FirstPublishedAt      *time.Time `gorm:"column:first_published_at;type:timestamptz;comment:新规则首次公开时间，存量未知保持空" json:"-"`
-	PublishIntent         bool       `gorm:"column:publish_intent;not null;default:false;comment:当前版本审核后自动上架的明确意愿" json:"-"`
-	IdentityMode          string     `gorm:"column:identity_mode;not null;default:named;comment:公开身份模式，首次公开后固定" json:"-"`
-	CommentsOpen          bool       `gorm:"column:comments_open;not null;default:true;comment:是否允许新评论及审核公开" json:"-"`
-	CommentsEpoch         int64      `gorm:"column:comments_epoch;not null;default:1;comment:评论上下文代次，改稿或撤回后递增" json:"-"`
-	PeerDeleted           bool       `gorm:"column:peer_deleted;not null;default:false;comment:原应愿人注销后的通用提示，不保留原账号或身份" json:"-"`
-	CurrentStoryVersion   int64      `gorm:"column:current_story_version;not null;default:0;comment:当前故事内容版本" json:"-"`
-	DraftDeletedAt        *time.Time `gorm:"column:draft_deleted_at;type:timestamptz;comment:草稿删除生效时间，保留技术引用但不再允许读取或复活" json:"-"`
-	DurationDays          int16      `gorm:"column:duration_days;type:smallint;not null;default:7;comment:有效期整数天数，默认七天" json:"-"`
-	ID                    string     `gorm:"column:id;type:uuid;primaryKey;autoIncrement:false;comment:随机对象标识" json:"-"`
-	OwnerID               string     `gorm:"column:owner_id;type:uuid;not null;comment:许愿人" json:"-"`
-	State                 string     `gorm:"column:state;type:text;not null;default:'draft';comment:心愿业务状态" json:"-"`
-	CurrentContentVersion int64      `gorm:"column:current_content_version;type:bigint;not null;comment:当前内容版本，与聚合版本分离" json:"-"`
-	Version               int64      `gorm:"column:version;type:bigint;not null;default:1;comment:聚合版本，用于期望版本校验" json:"-"`
-	Category              string     `gorm:"column:category;type:text;not null;comment:批准契约中的心愿分类" json:"-"`
-	Campus                string     `gorm:"column:campus;type:text;not null;comment:批准契约中的校区范围" json:"-"`
-	ExpiresAt             *time.Time `gorm:"column:expires_at;type:timestamptz;comment:当前权威到期时间，查询必须实时复核" json:"-"`
-	RefreshOnPublish      bool       `gorm:"column:refresh_on_publish;type:boolean;not null;default:false;comment:下次上架是否按规则刷新到期时间" json:"-"`
-	PublishedAt           *time.Time `gorm:"column:published_at;type:timestamptz;comment:最近上架时间，用于游标排序" json:"-"`
-	RestrictionEpoch      int64      `gorm:"column:restriction_epoch;type:bigint;not null;default:1;comment:内容交互限制代次" json:"-"`
-	CreatedAt             time.Time  `gorm:"column:created_at;type:timestamptz;not null;default:CURRENT_TIMESTAMP;autoCreateTime:false;autoUpdateTime:false;comment:创建时间，以带时区时间保存" json:"-"`
+	RevisionContentVersion *int64     `gorm:"column:revision_content_version;type:bigint;comment:有应愿心愿待处理的独立改稿版本" json:"-"`
+	AgreementSinceVersion  *int64     `gorm:"column:agreement_since_version;type:bigint;comment:现有约定仍接受的最早正文版本" json:"-"`
+	OperationalHidden      bool       `gorm:"column:operational_hidden;type:boolean;not null;default:false;comment:运营是否隐藏公共正文" json:"-"`
+	VisibilityRevision     int64      `gorm:"column:visibility_revision;type:bigint;not null;default:0;comment:运营可见性并发版本" json:"-"`
+	FirstPublishedAt       *time.Time `gorm:"column:first_published_at;type:timestamptz;comment:新规则首次公开时间，存量未知保持空" json:"-"`
+	PublishIntent          bool       `gorm:"column:publish_intent;not null;default:false;comment:当前版本审核后自动上架的明确意愿" json:"-"`
+	IdentityMode           string     `gorm:"column:identity_mode;not null;default:named;comment:公开身份模式，首次公开后固定" json:"-"`
+	CommentsOpen           bool       `gorm:"column:comments_open;not null;default:true;comment:是否允许新评论及审核公开" json:"-"`
+	CommentsEpoch          int64      `gorm:"column:comments_epoch;not null;default:1;comment:评论上下文代次，改稿或撤回后递增" json:"-"`
+	PeerDeleted            bool       `gorm:"column:peer_deleted;not null;default:false;comment:原应愿人注销后的通用提示，不保留原账号或身份" json:"-"`
+	CurrentStoryVersion    int64      `gorm:"column:current_story_version;not null;default:0;comment:当前故事内容版本" json:"-"`
+	DraftDeletedAt         *time.Time `gorm:"column:draft_deleted_at;type:timestamptz;comment:草稿删除生效时间，保留技术引用但不再允许读取或复活" json:"-"`
+	DurationDays           int16      `gorm:"column:duration_days;type:smallint;not null;default:7;comment:有效期整数天数，默认七天" json:"-"`
+	ID                     string     `gorm:"column:id;type:uuid;primaryKey;autoIncrement:false;comment:随机对象标识" json:"-"`
+	OwnerID                string     `gorm:"column:owner_id;type:uuid;not null;comment:许愿人" json:"-"`
+	State                  string     `gorm:"column:state;type:text;not null;default:'draft';comment:心愿业务状态" json:"-"`
+	CurrentContentVersion  int64      `gorm:"column:current_content_version;type:bigint;not null;comment:当前内容版本，与聚合版本分离" json:"-"`
+	Version                int64      `gorm:"column:version;type:bigint;not null;default:1;comment:聚合版本，用于期望版本校验" json:"-"`
+	Category               string     `gorm:"column:category;type:text;not null;comment:批准契约中的心愿分类" json:"-"`
+	Campus                 string     `gorm:"column:campus;type:text;not null;comment:批准契约中的校区范围" json:"-"`
+	ExpiresAt              *time.Time `gorm:"column:expires_at;type:timestamptz;comment:当前权威到期时间，查询必须实时复核" json:"-"`
+	RefreshOnPublish       bool       `gorm:"column:refresh_on_publish;type:boolean;not null;default:false;comment:下次上架是否按规则刷新到期时间" json:"-"`
+	PublishedAt            *time.Time `gorm:"column:published_at;type:timestamptz;comment:最近上架时间，用于游标排序" json:"-"`
+	RestrictionEpoch       int64      `gorm:"column:restriction_epoch;type:bigint;not null;default:1;comment:内容交互限制代次" json:"-"`
+	CreatedAt              time.Time  `gorm:"column:created_at;type:timestamptz;not null;default:CURRENT_TIMESTAMP;autoCreateTime:false;autoUpdateTime:false;comment:创建时间，以带时区时间保存" json:"-"`
 }
 
 // TableName 返回显式 schema 与表名，避免 search_path 影响实体定位。

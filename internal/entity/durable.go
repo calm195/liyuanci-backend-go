@@ -87,6 +87,8 @@ type CommandReceipt struct {
 	KeyHash            []byte    `gorm:"column:key_hash;type:bytea;primaryKey;autoIncrement:false;comment:幂等键摘要" json:"-"`
 	RequestHash        []byte    `gorm:"column:request_hash;type:bytea;not null;comment:规范请求摘要，不保存原始请求" json:"-"`
 	ResultRef          string    `gorm:"column:result_ref;type:uuid;not null;comment:命令结果技术引用" json:"-"`
+	ResultVersionRef   *string   `gorm:"column:result_version_ref;type:uuid;comment:命令提交的不可变资源引用" json:"-"`
+	ResultVersion      *int64    `gorm:"column:result_version;type:bigint;comment:命令提交的业务版本号" json:"-"`
 	ExpiresAt          time.Time `gorm:"column:expires_at;type:timestamptz;not null;comment:回执清理期限" json:"-"`
 }
 
