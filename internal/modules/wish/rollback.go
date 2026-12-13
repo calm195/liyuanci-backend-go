@@ -270,7 +270,7 @@ func (s *Service) refreshReview(ctx context.Context, tx *command.Tx, a aggregate
 	if e != nil {
 		return e
 	}
-	if e = invalidate(ctx, tx, a.row.ID, false, "wish_refreshed"); e != nil {
+	if e = invalidate(ctx, tx, a.row.ID, false, a.row.OperationalHidden, "wish_refreshed"); e != nil {
 		return e
 	}
 	registryID, taskID := uuid.NewString(), uuid.NewString()

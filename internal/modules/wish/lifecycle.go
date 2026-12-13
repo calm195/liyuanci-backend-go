@@ -175,6 +175,15 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 			}
 		}
 		a.owner = lifecycleOwner(a.owner, change.Action, waiver != nil)
+		if change.Action == Edit || change.Action == SubmitReview {
+			limited, e := requiresLimitedRevision(ctx, tx.DB(), a.row)
+			if e != nil {
+				return "", e
+			}
+			if limited {
+				return id, s.applyLimitedRevision(ctx, tx, rid, a, change, content, waiver)
+			}
+		}
 		var transition Transition
 		if change.Action == Edit {
 			transition, e = s.editWishDraft(ctx, tx, rid, id, change, content, a)
@@ -213,7 +222,7 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 				}
 			}
 			if transition.InvalidateReview || transition.Delete {
-				if e = invalidate(ctx, tx, id, transition.InvalidateApplications, "wish_deleted"); e != nil {
+				if e = invalidate(ctx, tx, id, transition.InvalidateApplications, a.row.OperationalHidden && !transition.Delete, "wish_deleted"); e != nil {
 					return "", e
 				}
 			}
@@ -230,62 +239,7 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 				}
 			}
 			if transition.EnqueueReview {
-				taskID := uuid.NewString()
-				epoch := a.row.RestrictionEpoch
-				task := entity.ModerationTask{
-					WeChatManualReview: manualReview,
-					PrivacyRecheck:     a.snapshot.PrivacyHeld,
-					ID:                 taskID,
-					ContentID:          a.registry.ID,
-					ContentVersion:     a.content.ContentVersion,
-					SubjectEpoch:       a.account.AuthEpoch,
-					RestrictionEpoch:   &epoch,
-					HoldEpoch:          a.snapshot.HoldEpoch,
-					Status:             "pending",
-					CreatedAt:          tx.Now(),
-				}
-				if e = tx.DB().WithContext(ctx).Create(&task).Error; e != nil {
-					return "", e
-				}
-				if e = tx.DB().WithContext(ctx).Model(&entity.ContentRegistry{}).Where("id=?", a.registry.ID).Updates(map[string]any{
-					"status":                   "pending",
-					"school_related":           nil,
-					"school_detection_state":   "pending",
-					"school_detection_version": "pending",
-				}).Error; e != nil {
-					return "", e
-				}
-				if e = tx.DB().WithContext(ctx).Model(&entity.WishVersion{}).Where(
-					"wish_id=? AND content_version=?",
-					id,
-					a.content.ContentVersion,
-				).Updates(map[string]any{
-					"review_task_id":              taskID,
-					"verification_waiver_version": waiver,
-					"moderation_status":           "pending",
-					"public_body":                 nil,
-					"public_title":                nil,
-					"public_reward_text":          nil,
-					"identity_tags":               json.RawMessage(`{}`),
-					"school_related":              nil,
-					"school_detection_state":      "pending",
-					"school_detection_version":    "pending",
-				}).Error; e != nil {
-					return "", e
-				}
-				if e = durable.Append(
-					ctx,
-					tx.DB(),
-					s.policy.logger,
-					contentreview.Route(),
-					durable.Draft{
-						WorkID:           uuid.NewString(),
-						OperationID:      uuid.NewString(),
-						EventID:          uuid.NewString(),
-						AggregateID:      taskID,
-						AggregateVersion: a.content.ContentVersion,
-					},
-				); e != nil {
+				if e = s.enqueueWishReview(ctx, tx, a, waiver, manualReview); e != nil {
 					return "", e
 				}
 			}
@@ -344,6 +298,70 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 	return out, err
 }
 
+// enqueueWishReview 将指定正文版本接入既有持久审核流程。
+func (s *Service) enqueueWishReview(ctx context.Context, tx *command.Tx, a aggregate, waiver *int64, manualReview bool) error {
+	db := tx.DB().WithContext(ctx)
+	taskID := uuid.NewString()
+	epoch := a.row.RestrictionEpoch
+	task := entity.ModerationTask{
+		WeChatManualReview: manualReview,
+		PrivacyRecheck:     a.snapshot.PrivacyHeld,
+		ID:                 taskID,
+		ContentID:          a.registry.ID,
+		ContentVersion:     a.content.ContentVersion,
+		SubjectEpoch:       a.account.AuthEpoch,
+		RestrictionEpoch:   &epoch,
+		HoldEpoch:          a.snapshot.HoldEpoch,
+		Status:             "pending",
+		CreatedAt:          tx.Now(),
+	}
+	if e := db.Create(&task).Error; e != nil {
+		return e
+	}
+	if e := db.Model(&entity.ContentRegistry{}).Where("id=?", a.registry.ID).Updates(map[string]any{
+		"status":                   "pending",
+		"school_related":           nil,
+		"school_detection_state":   "pending",
+		"school_detection_version": "pending",
+	}).Error; e != nil {
+		return e
+	}
+	if e := db.Model(&entity.WishVersion{}).Where(
+		"wish_id=? AND content_version=?",
+		a.row.ID,
+		a.content.ContentVersion,
+	).Updates(map[string]any{
+		"review_task_id":              taskID,
+		"verification_waiver_version": waiver,
+		"moderation_status":           "pending",
+		"public_body":                 nil,
+		"public_title":                nil,
+		"public_reward_text":          nil,
+		"identity_tags":               json.RawMessage(`{}`),
+		"school_related":              nil,
+		"school_detection_state":      "pending",
+		"school_detection_version":    "pending",
+	}).Error; e != nil {
+		return e
+	}
+	if e := durable.Append(
+		ctx,
+		tx.DB(),
+		s.policy.logger,
+		contentreview.Route(),
+		durable.Draft{
+			WorkID:           uuid.NewString(),
+			OperationID:      uuid.NewString(),
+			EventID:          uuid.NewString(),
+			AggregateID:      taskID,
+			AggregateVersion: a.content.ContentVersion,
+		},
+	); e != nil {
+		return e
+	}
+	return nil
+}
+
 // editWishDraft 保存独立加密新稿及内容索引，旧审核与申请在同一事务内失效。
 // 此处只返回策略计算的迁移结果，心愿聚合状态仍由调用者统一落库。
 func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id string, change Change, content *ContentInput, a aggregate) (Transition, error) {
@@ -390,58 +408,13 @@ func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id str
 	if content.IdentityTagsFromProfile {
 		plan.Content.IdentityTags = profileIdentityTags(a.account, tx.Now())
 	}
-	if err = invalidate(ctx, tx, id, plan.Transition.InvalidateApplications, "wish_content_changed"); err != nil {
+	if err = invalidate(ctx, tx, id, plan.Transition.InvalidateApplications, a.row.OperationalHidden, "wish_content_changed"); err != nil {
 		return Transition{}, err
 	}
-	plain, err := json.Marshal(plan.Content)
-	if err != nil {
-		return Transition{}, command.ErrInternal
-	}
-	defer clear(plain)
-	envelope, err := s.codec.Encrypt(ctx, securedata.Binding{
-		Purpose: "wish_content", ObjectID: id, Version: uint64(plan.Transition.Next.ContentVersion),
-	}, plain)
-	if err != nil {
-		return Transition{}, command.ErrUnavailable
-	}
-	cipher, err := json.Marshal(envelope)
-	if err != nil {
-		return Transition{}, command.ErrInternal
+	if err = s.storeWishVersion(ctx, tx, id, a.row.OwnerID, a.row.CurrentContentVersion, plan.Transition.Next.ContentVersion, plan.Content, *content); err != nil {
+		return Transition{}, err
 	}
 	db := tx.DB().WithContext(ctx)
-	topics, err := contentquery.TopicsForWrite(ctx, db, s.codec, "wish", id, a.row.CurrentContentVersion, contentquery.VersionTopics{Topics: content.Topics, TitleTopics: content.TitleTopics}, content.Title, content.Body)
-	if err != nil {
-		return Transition{}, err
-	}
-	topicsCipher, err := contentquery.SealTopics(ctx, s.codec, "wish", id, plan.Transition.Next.ContentVersion, topics)
-	if err != nil {
-		return Transition{}, err
-	}
-	if err = db.Create(&entity.WishVersion{
-		TopicsCipher:           topicsCipher,
-		WishID:                 id,
-		ContentVersion:         plan.Transition.Next.ContentVersion,
-		BodyCipher:             cipher,
-		IdentityTags:           json.RawMessage(`{}`),
-		RewardMethod:           plan.Content.RewardMethod,
-		ModerationStatus:       "pending",
-		SchoolDetectionVersion: "pending",
-		SchoolDetectionState:   "pending",
-	}).Error; err != nil {
-		return Transition{}, err
-	}
-	if err = db.Create(&entity.ContentRegistry{
-		ID:                     uuid.NewString(),
-		Kind:                   "wish",
-		EntityID:               id,
-		AuthorID:               a.row.OwnerID,
-		ContentVersion:         plan.Transition.Next.ContentVersion,
-		Status:                 "pending",
-		SchoolDetectionVersion: "pending",
-		SchoolDetectionState:   "pending",
-	}).Error; err != nil {
-		return Transition{}, err
-	}
 	if err = db.Model(&entity.Wish{}).Where("id=?", id).Updates(map[string]any{
 		"category":      plan.Content.Category,
 		"campus":        plan.Content.Campus,
@@ -449,10 +422,63 @@ func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id str
 	}).Error; err != nil {
 		return Transition{}, err
 	}
-	if err = bindWishImages(ctx, db, id, plan.Transition.Next.ContentVersion, a.row.OwnerID, plan.Content.ImageIDs); err != nil {
-		return Transition{}, err
-	}
 	return plan.Transition, nil
+}
+
+func (s *Service) storeWishVersion(ctx context.Context, tx *command.Tx, id, owner string, previous, version int64, content Content, input ContentInput) error {
+	plain, err := json.Marshal(content)
+	if err != nil {
+		return command.ErrInternal
+	}
+	defer clear(plain)
+	envelope, err := s.codec.Encrypt(ctx, securedata.Binding{
+		Purpose: "wish_content", ObjectID: id, Version: uint64(version),
+	}, plain)
+	if err != nil {
+		return command.ErrUnavailable
+	}
+	cipher, err := json.Marshal(envelope)
+	if err != nil {
+		return command.ErrInternal
+	}
+	db := tx.DB().WithContext(ctx)
+	topics, err := contentquery.TopicsForWrite(ctx, db, s.codec, "wish", id, previous, contentquery.VersionTopics{Topics: input.Topics, TitleTopics: input.TitleTopics}, content.Title, content.Body)
+	if err != nil {
+		return err
+	}
+	topicsCipher, err := contentquery.SealTopics(ctx, s.codec, "wish", id, version, topics)
+	if err != nil {
+		return err
+	}
+	if err = db.Create(&entity.WishVersion{
+		TopicsCipher:           topicsCipher,
+		WishID:                 id,
+		ContentVersion:         version,
+		BodyCipher:             cipher,
+		IdentityTags:           json.RawMessage(`{}`),
+		RewardMethod:           content.RewardMethod,
+		ModerationStatus:       "pending",
+		SchoolDetectionVersion: "pending",
+		SchoolDetectionState:   "pending",
+	}).Error; err != nil {
+		return err
+	}
+	if err = db.Create(&entity.ContentRegistry{
+		ID:                     uuid.NewString(),
+		Kind:                   "wish",
+		EntityID:               id,
+		AuthorID:               owner,
+		ContentVersion:         version,
+		Status:                 "pending",
+		SchoolDetectionVersion: "pending",
+		SchoolDetectionState:   "pending",
+	}).Error; err != nil {
+		return err
+	}
+	if err = bindWishImages(ctx, db, id, version, owner, content.ImageIDs); err != nil {
+		return err
+	}
+	return nil
 }
 
 func invalidateApplications(ctx context.Context, tx *command.Tx, id, reason string) error {

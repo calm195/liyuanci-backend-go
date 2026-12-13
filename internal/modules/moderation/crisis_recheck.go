@@ -4,6 +4,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 )
 
 // acceptedRecheck 只复核尚存匹配的已接受留言，不使它重新进入可同意队列。
@@ -16,7 +17,7 @@ func acceptedRecheck(db *gorm.DB, row current) (bool, error) {
 		a.OwnerEpoch == nil ||
 		row.task.RestrictionEpoch == nil ||
 		*row.task.RestrictionEpoch != row.wish.RestrictionEpoch ||
-		a.WishContentVersion != row.wish.CurrentContentVersion ||
+		!wish.AgreementApplies(row.wish, a.WishContentVersion) ||
 		row.wish.DraftDeletedAt != nil {
 		return false, nil
 	}

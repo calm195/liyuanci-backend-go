@@ -109,6 +109,13 @@ func blocked(ctx context.Context, db *gorm.DB, a, b string) (bool, error) {
 }
 
 func applicationTarget(ctx context.Context, db *gorm.DB, a aggregate, applicant string, now time.Time) error {
+	if a.row.OperationalHidden {
+		return command.ErrForbidden
+	}
+	return existingApplicationTarget(ctx, db, a, applicant, now)
+}
+
+func existingApplicationTarget(ctx context.Context, db *gorm.DB, a aggregate, applicant string, now time.Time) error {
 	if a.row.OwnerID == applicant {
 		return command.ErrForbidden
 	}
@@ -159,10 +166,10 @@ func ApplicationEligible(ctx context.Context, db *gorm.DB, row entity.Applicatio
 	if err != nil {
 		return false, err
 	}
-	if row.WishContentVersion != a.row.CurrentContentVersion || *row.OwnerEpoch != a.account.AuthEpoch {
+	if !AgreementApplies(a.row, row.WishContentVersion) || *row.OwnerEpoch != a.account.AuthEpoch {
 		return false, nil
 	}
-	err = applicationTarget(ctx, db, a, row.ApplicantID, now)
+	err = existingApplicationTarget(ctx, db, a, row.ApplicantID, now)
 	if errors.Is(err, command.ErrForbidden) || errors.Is(err, command.ErrConflict) || errors.Is(err, command.ErrBlockedInteraction) {
 		return false, nil
 	}

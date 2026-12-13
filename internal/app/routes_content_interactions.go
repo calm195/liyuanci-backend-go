@@ -72,7 +72,7 @@ func registerContentInteractions(router *gin.Engine, public *PublicContentOption
 			if public.whispers == nil {
 				return out, command.ErrUnavailable
 			}
-			row, e := public.whispers.ReadPublicationPost(ctx, db, now, id)
+			row, e := public.whispers.ReadInteractionPost(ctx, db, now, id)
 			if e != nil {
 				return out, e
 			}
@@ -97,6 +97,10 @@ func registerContentInteractions(router *gin.Engine, public *PublicContentOption
 	if e != nil {
 		return e
 	}
+	service.SetWishReferenceResolver(func(ctx context.Context, token, rid, _, id string) (contentinteraction.Target, error) {
+		title, err := s.wishes.FavoriteReferenceTitle(ctx, token, rid, id)
+		return contentinteraction.Target{Title: title}, err
+	})
 	httpapi.RegisterContentInteractions(router, service)
 	return nil
 }

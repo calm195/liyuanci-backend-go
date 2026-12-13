@@ -42,7 +42,7 @@ func (s *Service) ReadPublicationChain(ctx context.Context, db *gorm.DB, now tim
 		original.NoticeCodes = []string{}
 		return original, &p, nil
 	}
-	original, err = s.publicContent(ctx, requestID, now, a)
+	original, err = s.approvedPublicContent(ctx, requestID, now, a)
 	if err != nil && !errors.Is(err, command.ErrNotFound) && !errors.Is(err, command.ErrInternal) {
 		err = command.ErrNotFound
 	}

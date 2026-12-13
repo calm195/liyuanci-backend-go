@@ -195,12 +195,17 @@ func currentBinding(row current) bool {
 			row.message.ContentVersion == row.task.ContentVersion
 	}
 	if row.application != nil {
-		return row.application.WishContentVersion == row.wish.CurrentContentVersion && row.application.ReviewTaskID != nil &&
+		return wish.AgreementApplies(row.wish, row.application.WishContentVersion) && row.application.ReviewTaskID != nil &&
 			*row.application.ReviewTaskID == row.task.ID &&
 			row.application.ContentVersion == row.task.ContentVersion
 	}
-	return row.wish.CurrentContentVersion == row.task.ContentVersion && row.content.ReviewTaskID != nil &&
+	return (row.wish.CurrentContentVersion == row.task.ContentVersion || operationalWishRevision(row)) && row.content.ReviewTaskID != nil &&
 		*row.content.ReviewTaskID == row.task.ID
+}
+
+func operationalWishRevision(row current) bool {
+	return row.application == nil && row.comment == nil && row.message == nil && row.story == nil &&
+		row.wish.RevisionContentVersion != nil && *row.wish.RevisionContentVersion == row.task.ContentVersion
 }
 
 // eligible 在账号和资源锁后复核当前任务绑定、资格、处罚及全部历史版本限制，不从旧事件恢复正文。
@@ -238,13 +243,11 @@ func eligible(db *gorm.DB, row current) (bool, error) {
 		return wish.ApplicationEligible(db.Statement.Context, db, *row.application, now)
 	}
 	if row.account.Lifecycle != "active" || (row.account.Verification != "verified" && row.content.VerificationWaiverVersion == nil) || row.wish.DraftDeletedAt != nil ||
-		row.wish.CurrentContentVersion != row.task.ContentVersion ||
-		row.content.ReviewTaskID == nil ||
-		*row.content.ReviewTaskID != row.task.ID ||
+		!currentBinding(row) ||
 		row.task.SubjectEpoch != row.account.AuthEpoch ||
 		row.task.RestrictionEpoch == nil ||
 		*row.task.RestrictionEpoch != row.wish.RestrictionEpoch ||
-		(row.wish.State != "pending_review" &&
+		(row.wish.State != "pending_review" && !operationalWishRevision(row) &&
 			!((row.task.CrisisRecheck || row.task.PrivacyRecheck && row.wish.PeerDeleted) &&
 				slices.Contains([]string{"matching", "realized", "fulfilled"}, row.wish.State))) {
 		return false, nil
@@ -413,6 +416,23 @@ func setReview(db *gorm.DB, codec *securedata.Codec, row current, decision strin
 		).Updates(map[string]any{"status": "released", "released_at": gorm.Expr("clock_timestamp()")}).Error; e != nil {
 			return e
 		}
+	}
+	if operationalWishRevision(row) {
+		updates := map[string]any{"version": gorm.Expr("version+1")}
+		if decision == "approved" {
+			if state, err := wish.ReviewImageState(db.Statement.Context, db, row.wish.ID, row.task.ContentVersion); err != nil {
+				return err
+			} else if state != "approved" {
+				return command.ErrConflict
+			}
+			updates["agreement_since_version"] = gorm.Expr("COALESCE(agreement_since_version,current_content_version)")
+			updates["current_content_version"] = row.task.ContentVersion
+			updates["revision_content_version"] = nil
+			updates["comments_epoch"] = gorm.Expr("comments_epoch+1")
+		} else if err := db.Create(&entity.Notification{ID: uuid.NewString(), RecipientID: row.wish.OwnerID, Type: "wish_rejected", TargetRef: row.wish.ID}).Error; err != nil {
+			return err
+		}
+		return db.Model(&entity.Wish{}).Where("id=? AND revision_content_version=?", row.wish.ID, row.task.ContentVersion).Updates(updates).Error
 	}
 	state := "ready"
 	if decision == "rejected" {

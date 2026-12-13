@@ -24,7 +24,11 @@ type aggregate struct {
 	task     *entity.ModerationTask
 }
 
-func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted bool) (out aggregate, err error) {
+func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted bool) (aggregate, error) {
+	return readAggregateVersion(ctx, db, id, includeDeleted, 0)
+}
+
+func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDeleted bool, version int64) (out aggregate, err error) {
 	db = db.WithContext(ctx)
 	q := db.Where("id=?", id)
 	if !includeDeleted {
@@ -38,13 +42,16 @@ func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted b
 	if err = db.Where("id=?", out.row.OwnerID).Take(&out.account).Error; err != nil {
 		return out, err
 	}
-	if err = db.Where("wish_id=? AND content_version=?", id, out.row.CurrentContentVersion).Take(&out.content).Error; err != nil {
+	if version == 0 {
+		version = out.row.CurrentContentVersion
+	}
+	if err = db.Where("wish_id=? AND content_version=?", id, version).Take(&out.content).Error; err != nil {
 		return out, err
 	}
 	if err = db.Where(
 		"kind='wish' AND entity_id=? AND content_version=? AND author_id=?",
 		id,
-		out.row.CurrentContentVersion,
+		version,
 		out.row.OwnerID,
 	).Take(&out.registry).Error; err != nil {
 		return out, err
@@ -54,7 +61,7 @@ func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted b
 		PublishIntent:    out.row.PublishIntent,
 		State:            State(out.row.State),
 		Version:          out.row.Version,
-		ContentVersion:   out.row.CurrentContentVersion,
+		ContentVersion:   version,
 		DurationDays:     int(out.row.DurationDays),
 		ExpiresAt:        out.row.ExpiresAt,
 		PublishedAt:      out.row.PublishedAt,
@@ -135,7 +142,7 @@ func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted b
 		}
 		out.snapshot.Review = r
 	}
-	out.images, err = ReadVersionImages(ctx, db, id, out.row.CurrentContentVersion)
+	out.images, err = ReadVersionImages(ctx, db, id, version)
 	if err != nil {
 		return out, err
 	}
@@ -201,6 +208,11 @@ func saveState(ctx context.Context, tx *command.Tx, current aggregate, next Snap
 	if result.Error != nil {
 		return result.Error
 	}
+	if next.ContentVersion != current.row.CurrentContentVersion {
+		if err := tx.DB().WithContext(ctx).Model(&entity.Wish{}).Where("id=?", current.row.ID).Update("agreement_since_version", nil).Error; err != nil {
+			return err
+		}
+	}
 	if result.RowsAffected != 1 {
 		return command.ErrVersionConflict
 	}
@@ -233,7 +245,7 @@ func obsoleteWork(ctx context.Context, tx *command.Tx, targetKind string, ids []
 	return nil
 }
 
-func invalidate(ctx context.Context, tx *command.Tx, id string, applications bool, reason string) error {
+func invalidate(ctx context.Context, tx *command.Tx, id string, applications, preserveReference bool, reason string) error {
 	db := tx.DB().WithContext(ctx)
 	var registryIDs []string
 	if err := db.Model(&entity.ContentRegistry{}).Where("kind='wish' AND entity_id=?", id).Pluck("id", &registryIDs).Error; err != nil {
@@ -255,9 +267,15 @@ func invalidate(ctx context.Context, tx *command.Tx, id string, applications boo
 	if err := db.Model(&entity.ContentRegistry{}).Where("id IN ?", registryIDs).Update("status", "obsolete").Error; err != nil {
 		return err
 	}
-	if err := db.Model(&entity.WishVersion{}).Where("wish_id=?", id).
-		Updates(map[string]any{"moderation_status": "obsolete", "public_body": nil, "public_title": nil, "public_reward_text": nil}).
-		Error; err != nil {
+	versionUpdates := map[string]any{"moderation_status": "obsolete", "public_body": nil, "public_title": nil, "public_reward_text": nil}
+	if preserveReference {
+		// 运营隐藏期间只为授权收藏保留最近已审标题；正文、报答和话题继续撤销。
+		versionUpdates["public_title"] = gorm.Expr(`CASE
+   WHEN moderation_status='approved' AND public_body IS NOT NULL THEN COALESCE(public_title,'未命名心愿')
+   WHEN moderation_status='obsolete' THEN public_title
+   ELSE NULL END`)
+	}
+	if err := db.Model(&entity.WishVersion{}).Where("wish_id=?", id).Updates(versionUpdates).Error; err != nil {
 		return err
 	}
 	if err := obsoleteWork(ctx, tx, "moderation_task", taskIDs); err != nil {

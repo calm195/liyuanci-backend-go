@@ -246,6 +246,29 @@ func TestPostgresWishImages(t *testing.T) {
 	if objects.opens != 3 {
 		t.Fatal("三种规格应分别回源，同一规格重读应复用", objects.opens)
 	}
+	f.exec("UPDATE public.wishes SET operational_hidden=true WHERE id=?", created.ID)
+	for _, reader := range []string{"", f.token} {
+		for _, variant := range []string{"", "thumbnail", "preview"} {
+			if data, err := s.ReadImageVariant(ctx, reader, "hidden-cached", ids[0], created.ID, variant); !errors.Is(err, command.ErrNotFound) || len(data) != 0 {
+				t.Fatalf("隐藏后旧图片地址仍可读：%q %v", variant, err)
+			}
+		}
+	}
+	if _, err := s.ResolveShare(ctx, "", "hidden-share", share.Ref); !errors.Is(err, command.ErrNotFound) {
+		t.Fatal("运营隐藏后旧分享仍可访问", err)
+	}
+	if _, err := s.ReadImageVariant(ctx, f.token, "owner-private-hidden", ids[0], "", "thumbnail"); err != nil {
+		t.Fatal("本人私有入口无法预览配图", err)
+	}
+	f.exec("UPDATE public.wishes SET operational_hidden=false WHERE id=?", created.ID)
+	for _, variant := range []string{"", "thumbnail", "preview"} {
+		if data, err := s.ReadImageVariant(ctx, "", "restored-cached", ids[0], created.ID, variant); err != nil || len(data) == 0 {
+			t.Fatalf("恢复公开后原地址无法读取：%q %v", variant, err)
+		}
+	}
+	if _, err := s.ResolveShare(ctx, "", "restored-share", share.Ref); err != nil {
+		t.Fatal("恢复公开后原分享无法访问", err)
+	}
 	if _, err := s.ReadImageVariant(ctx, "", "invalid-display", ids[0], created.ID, "unbounded"); !errors.Is(err, command.ErrInvalid) {
 		t.Fatal("未知展示规格被接受", err)
 	}

@@ -392,7 +392,7 @@ func (s *Service) authorizeImage(ctx context.Context, token, id, wishID string, 
 		if e = db.Model(&entity.WishVersionImage{}).Where("wish_id=? AND content_version=? AND image_id=?", wishID, a.row.CurrentContentVersion, id).Count(&bound).Error; e != nil {
 			return e
 		}
-		if bound != 1 {
+		if bound != 1 || a.row.OperationalHidden {
 			return command.ErrNotFound
 		}
 		if a.snapshot.PrivacyHeld || a.snapshot.Restricted || !a.owner.Active {
@@ -434,7 +434,7 @@ func authorizeImagePreview(ctx context.Context, db *gorm.DB, id string) error {
 	err := db.WithContext(ctx).Raw(`SELECT
  (SELECT count(*) FROM public.wish_version_images WHERE image_id=?) AS referenced,
  (SELECT count(*) FROM public.wish_version_images r JOIN public.wishes w ON w.id=r.wish_id
-  WHERE r.image_id=? AND r.content_version=w.current_content_version AND w.draft_deleted_at IS NULL) AS current`, id, id).Scan(&scope).Error
+  WHERE r.image_id=? AND r.content_version IN (w.current_content_version,w.revision_content_version) AND w.draft_deleted_at IS NULL) AS current`, id, id).Scan(&scope).Error
 	if err != nil {
 		return err
 	}

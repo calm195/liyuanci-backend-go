@@ -94,6 +94,9 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 		if e := db.Where("id=?", wishID).Take(&w).Error; e != nil {
 			return "", e
 		}
+		if w.OperationalHidden {
+			return "", command.ErrNotFound
+		}
 		if in.Kind == "author_supplement" && w.OwnerID != tx.Actor().ID {
 			return "", command.ErrForbidden
 		}

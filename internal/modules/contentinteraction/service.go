@@ -31,13 +31,14 @@ type Resolver func(context.Context, string, string, string, string) (Target, err
 
 // Service 借用数据库与日志，通过解析器保持各模块的访问边界。
 type Service struct {
-	db        *gorm.DB
-	engine    *command.Engine
-	log       *zap.Logger
-	resolve   Resolver
-	resolveTx TransactionResolver
-	key       []byte
-	cfg       command.Config
+	wishReference Resolver
+	db            *gorm.DB
+	engine        *command.Engine
+	log           *zap.Logger
+	resolve       Resolver
+	resolveTx     TransactionResolver
+	key           []byte
+	cfg           command.Config
 }
 
 // New 构造明确注入的互动服务，不创建表或连接。
@@ -51,6 +52,12 @@ func New(db *gorm.DB, log *zap.Logger, cfg command.Config, key []byte, resolver 
 	}
 	return &Service{db: db, engine: engine, log: log, resolve: resolver, resolveTx: resolverTx, key: append([]byte(nil), key...), cfg: cfg}, nil
 }
+
+// SetWishReferenceResolver 配置已有收藏可读的标题投影。
+func (s *Service) SetWishReferenceResolver(resolver Resolver) {
+	s.wishReference = resolver
+}
+
 func validID(v string) bool { id, e := uuid.Parse(v); return e == nil && id.String() == v }
 func (s *Service) done(op, rid string, start time.Time, err *error) {
 	result := "success"
@@ -131,7 +138,7 @@ func (s *Service) SetFavorite(ctx context.Context, token, key, rid, kind, id str
 	return
 }
 
-// FavoriteItem 的失效条目只含技术引用和删除入口，不回放旧摘要。
+// FavoriteItem 保留本人既有收藏引用。运营隐藏时仅可返回已审标题。
 type FavoriteItem struct {
 	Kind      string    `json:"kind"`
 	TargetID  string    `json:"target_id"`
@@ -220,6 +227,13 @@ func (s *Service) Favorites(ctx context.Context, token, rid, kind, cursor string
 		if e == nil {
 			item.Available = true
 			item.Content = &target
+		} else if errors.Is(e, command.ErrNotFound) && row.TargetKind == "wish" && s.wishReference != nil {
+			title, failure := s.wishReference(ctx, token, rid, row.TargetKind, row.TargetID)
+			if failure == nil {
+				item.Content = &title
+			} else if !errors.Is(failure, command.ErrNotFound) {
+				return FavoritePage{}, failure
+			}
 		} else if !errors.Is(e, command.ErrNotFound) && !errors.Is(e, command.ErrForbidden) && !errors.Is(e, command.ErrVerificationRequired) && !errors.Is(e, command.ErrUnavailable) {
 			return FavoritePage{}, e
 		}

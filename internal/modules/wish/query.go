@@ -23,6 +23,8 @@ import (
 
 // Result 按当前权限选择互斥的本人或公开视图；从不回退到旧版本正文。
 type Result struct {
+	LimitedRevision        bool       `json:"limited_revision,omitempty"`
+	Hidden                 bool       `json:"hidden,omitempty"`
 	AuthorUnverified       bool       `json:"author_unverified,omitempty"`
 	StoryTopics            []string   `json:"story_topics,omitzero"`
 	InheritedTopics        []string   `json:"inherited_topics,omitzero"`
@@ -130,6 +132,7 @@ type OwnPage struct {
 }
 
 type pageCursor struct {
+	Backward    bool      `json:"backward,omitempty"`
 	Score       int64     `json:"score,omitempty"`
 	Scope       string    `json:"scope"`
 	ID          string    `json:"id"`
@@ -262,6 +265,14 @@ func (s *Service) queryDone(operation, rid string, start time.Time, err *error) 
 }
 
 func (s *Service) publicContent(ctx context.Context, rid string, now time.Time, a aggregate) (out PublicContent, err error) {
+	if a.row.OperationalHidden {
+		return out, command.ErrNotFound
+	}
+	return s.approvedPublicContent(ctx, rid, now, a)
+}
+
+// approvedPublicContent 供公共入口和已授权的运营素材读取复用已审投影。
+func (s *Service) approvedPublicContent(ctx context.Context, rid string, now time.Time, a aggregate) (out PublicContent, err error) {
 	if a.row.IdentityMode == "semi" && !identitySupported(ctx) {
 		return out, command.ErrNotFound
 	}
@@ -310,11 +321,23 @@ func effectiveState(a aggregate, now time.Time) State {
 }
 
 func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now time.Time, a aggregate) (out Result, err error) {
+	limited, err := requiresLimitedRevision(ctx, db, a.row)
+	if err != nil {
+		return out, err
+	}
+	if a.row.RevisionContentVersion != nil {
+		a, err = readAggregateVersion(ctx, db, a.row.ID, false, *a.row.RevisionContentVersion)
+		if err != nil {
+			return out, err
+		}
+	}
 	out = Result{
+		LimitedRevision:       limited,
+		Hidden:                a.row.OperationalHidden,
 		PeerDeleted:           a.row.PeerDeleted,
 		ID:                    a.row.ID,
 		Version:               a.row.Version,
-		ContentVersion:        a.row.CurrentContentVersion,
+		ContentVersion:        a.content.ContentVersion,
 		State:                 effectiveState(a, now),
 		AllowedActions:        []string{},
 		ExpiresAt:             a.row.ExpiresAt,
@@ -386,11 +409,16 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		}
 		out.IsOwner = true
 		out.Images = a.images
+		if a.row.OperationalHidden || a.row.RevisionContentVersion != nil {
+			for i := range out.Images {
+				out.Images[i].URL = "/api/v1/wish-images/" + out.Images[i].ID
+			}
+		}
 		out.FirstPublishedAt = a.row.FirstPublishedAt
 		out.PublishedAt = a.row.PublishedAt
 		topics := contentquery.VersionTopics{}
 		if contentquery.TopicsEnabled(ctx) {
-			topics, e = contentquery.ReadVersionTopics(ctx, db, s.codec, "wish", a.row.ID, a.row.CurrentContentVersion)
+			topics, e = contentquery.ReadVersionTopics(ctx, db, s.codec, "wish", a.row.ID, a.content.ContentVersion)
 			if e != nil {
 				return Result{}, e
 			}
@@ -405,14 +433,15 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			Topics:      topics.Topics,
 			TitleTopics: topics.TitleTopics,
 			ImageIDs:    c.ImageIDs, IdentityMode: a.row.IdentityMode,
-			Category:     c.Category,
-			Title:        contentTitle(c.Title),
-			RewardText:   c.RewardText,
-			Body:         c.Body,
-			Campus:       c.Campus,
-			IdentityTags: &c.IdentityTags,
-			RewardMethod: &c.RewardMethod,
-			DurationDays: &c.DurationDays,
+			Category:                  c.Category,
+			Title:                     contentTitle(c.Title),
+			RewardText:                c.RewardText,
+			Body:                      c.Body,
+			Campus:                    c.Campus,
+			IdentityTags:              &c.IdentityTags,
+			IdentityDictionaryVersion: c.IdentityDictionaryVersion,
+			RewardMethod:              &c.RewardMethod,
+			DurationDays:              &c.DurationDays,
 		}
 		out.AuthorUnverified = a.snapshot.State == Published && contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified)
 	}
@@ -431,6 +460,13 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			{Publish, "postWishesIdPublish"},
 			{Withdraw, "postWishesIdWithdraw"},
 		} {
+			if limited && (candidate.action == Edit || candidate.action == SubmitReview) {
+				if allowed && (candidate.action == Edit || a.row.RevisionContentVersion != nil &&
+					(a.task == nil || a.task.Status == "rejected" || a.task.Status == "obsolete" || a.task.Status == "cancelled")) {
+					out.AllowedActions = append(out.AllowedActions, candidate.code)
+				}
+				continue
+			}
 			_, e := s.policy.Plan(
 				rid,
 				now,
@@ -484,15 +520,23 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 
 // Detail 对无token请求只给公开视图；显式坏token返回401，不降级游客绕过权限。
 func (s *Service) Detail(ctx context.Context, token, rid, id string) (Result, error) {
-	return s.detail(ctx, token, rid, id, false)
+	return s.detail(ctx, token, rid, id, false, false)
 }
 
 // OpenDetail 只为成功打开的公开心愿记录热度。
 func (s *Service) OpenDetail(ctx context.Context, token, rid, id string) (Result, error) {
-	return s.detail(ctx, token, rid, id, true)
+	return s.detail(ctx, token, rid, id, true, false)
 }
 
-func (s *Service) detail(ctx context.Context, token, rid, id string, trackView bool) (out Result, err error) {
+// OwnDetail 从本人入口读取心愿和可执行动作。
+func (s *Service) OwnDetail(ctx context.Context, token, rid, id string) (Result, error) {
+	if token == "" {
+		return Result{}, command.ErrUnauthenticated
+	}
+	return s.detail(ctx, token, rid, id, false, true)
+}
+
+func (s *Service) detail(ctx context.Context, token, rid, id string, trackView, own bool) (out Result, err error) {
 	start := time.Now()
 	defer func() {
 		if recover() != nil {
@@ -524,6 +568,9 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView b
 		a, e := readAggregate(ctx, db, id, false)
 		if e != nil {
 			return e
+		}
+		if own && actor != a.row.OwnerID || !own && a.row.OperationalHidden {
+			return command.ErrNotFound
 		}
 		if actor == a.row.OwnerID {
 			out, e = s.ownResult(ctx, db, rid, now, a)

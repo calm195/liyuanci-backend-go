@@ -229,7 +229,7 @@ func ApplyWishCommentReview(ctx context.Context, db *gorm.DB, c entity.WishComme
 // ReadPublicCommentBody 为举报与后台公开素材复用同一条父帖及评论资格查询。
 func ReadPublicCommentBody(ctx context.Context, db *gorm.DB, now time.Time, id string) (string, error) {
 	var rows []string
-	if e := visibleWishComments(ctx, db, now).Where("c.id=?", id).Pluck("cv.public_body", &rows).Error; e != nil {
+	if e := visibleWishComments(ctx, db, now).Where("c.id=? AND NOT w.operational_hidden", id).Pluck("cv.public_body", &rows).Error; e != nil {
 		return "", e
 	}
 	if len(rows) != 1 {

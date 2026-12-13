@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 )
 
@@ -24,6 +25,11 @@ type WishComments interface {
 func RegisterWishComments(r *gin.Engine, s WishComments) {
 	g := r.Group("/api/v1")
 	g.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
+	if locator, ok := s.(interface {
+		CommentLocation(context.Context, string, string, string, string) (contentquery.CommentLocation[wish.Comment], error)
+	}); ok {
+		registerCommentLocation(r, "wish", locator.CommentLocation, adminError)
+	}
 	for _, path := range []string{"/wishes/:id/comments", "/me/wish-comments"} {
 		route := path
 		g.GET(route, func(c *gin.Context) {

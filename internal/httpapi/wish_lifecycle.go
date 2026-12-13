@@ -23,6 +23,7 @@ type WishesAPI interface {
 	Delete(context.Context, string, string, string, string, int64) error
 	Detail(context.Context, string, string, string) (wish.Result, error)
 	OpenDetail(context.Context, string, string, string) (wish.Result, error)
+	ReadPlazaCard(context.Context, string, string, string) (wish.PlazaCard, error)
 	Own(context.Context, string, string, wish.Query) (wish.OwnPage, error)
 	List(context.Context, string, wish.Query) (wish.PublicPage, error)
 }
@@ -43,6 +44,22 @@ func RegisterWishes(r *gin.Engine, service WishesAPI) error {
 		c.Header("Pragma", "no-cache")
 		c.Next()
 	})
+	if owner, ok := service.(interface {
+		OwnDetail(context.Context, string, string, string) (wish.Result, error)
+	}); ok {
+		group.GET("/me/wishes/:id", func(c *gin.Context) {
+			token, ok := bearer(c)
+			if !ok {
+				return
+			}
+			out, err := owner.OwnDetail(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+			if err != nil {
+				adminError(c, err)
+				return
+			}
+			adminResult(c, http.StatusOK, out)
+		})
+	}
 	group.PUT("/wishes/:id/content", func(c *gin.Context) {
 		token, ok := bearer(c)
 		if !ok {
@@ -169,6 +186,19 @@ func RegisterWishes(r *gin.Engine, service WishesAPI) error {
 			if !ok {
 				return
 			}
+		}
+		if projections, exists := c.Request.URL.Query()["projection"]; exists {
+			if len(projections) != 1 || projections[0] != "plaza" || c.Request.URL.Query().Has("view") {
+				adminError(c, command.ErrInvalid)
+				return
+			}
+			out, err := service.ReadPlazaCard(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+			if err != nil {
+				adminError(c, err)
+				return
+			}
+			adminResult(c, http.StatusOK, out)
+			return
 		}
 		detail := service.Detail
 		if c.Query("view") == "1" {

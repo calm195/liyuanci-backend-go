@@ -3,6 +3,7 @@ package wish
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -60,7 +61,7 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 	if e = db.Raw(`SELECT (SELECT count(*) FROM public.accounts WHERE id IN(?,?) AND lifecycle<>'active')+(SELECT count(*) FROM public.privacy_holds h WHERE h.status='active' AND ((h.target_kind='wish' AND h.target_id=?) OR(h.target_kind='wish_comment' AND h.target_id IN(?,?,?))))+(SELECT count(*) FROM public.content_restrictions x JOIN public.content_registry r ON r.id=x.content_id WHERE x.active AND ((r.kind='wish' AND r.entity_id=?) OR(r.kind='wish_comment' AND r.entity_id IN(?,?,?))))`, w.OwnerID, c.AuthorID, w.ID, c.ID, c.RootCommentID, c.ReplyToCommentID, w.ID, c.ID, c.RootCommentID, c.ReplyToCommentID).Scan(&blocked).Error; e != nil {
 		return Comment{}, e
 	}
-	if blocked > 0 || w.DraftDeletedAt != nil {
+	if blocked > 0 || w.DraftDeletedAt != nil || !own && w.OperationalHidden && !adminCommentProjection(ctx) {
 		if own {
 			out.Status = "privacy_hold"
 			out.AllowedActions = []string{"wishCommentWithdraw"}
@@ -75,7 +76,7 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 		}
 		out.Body = &body
 		out.AllowedActions = []string{"wishCommentWithdraw"}
-		if w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion && w.CommentsOpen {
+		if !w.OperationalHidden && w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion && w.CommentsOpen {
 			allowed, failure := wishCommentActorAllowed(ctx, db, c.AuthorID, w.OwnerID, now)
 			if failure != nil {
 				return Comment{}, failure
@@ -182,10 +183,7 @@ func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, o
 				return e
 			}
 		}
-		scope := "wish.comments/" + s.commentDigest(struct {
-			Actor, Wish, Kind, Root string
-			Own                     bool
-		}{actor, wishID + q.WishID, q.Kind, q.RootCommentID, own})
+		scope := s.commentListScope(actor, wishID+q.WishID, q.Kind, q.RootCommentID, own)
 		after, e := s.decodeCursor(q.Cursor, scope)
 		if e != nil {
 			return e
@@ -213,6 +211,12 @@ func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, o
 				query = query.Where("root_comment_id=?", q.RootCommentID)
 			}
 		}
+		if after.Backward {
+			if own {
+				return command.ErrInvalid
+			}
+			order, compare = "DESC", "<"
+		}
 		if after.ID != "" {
 			query = query.Where("("+column+",id)"+compare+"(?,?)", after.PublishedAt, after.ID)
 		}
@@ -228,8 +232,11 @@ func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, o
 			if !own {
 				at = *last.PublishedAt
 			}
-			next := s.encodeCursor(pageCursor{Scope: scope, ID: last.ID, PublishedAt: at})
+			next := s.encodeCursor(pageCursor{Scope: scope, ID: last.ID, PublishedAt: at, Backward: after.Backward})
 			out.NextCursor = &next
+		}
+		if after.Backward {
+			slices.Reverse(rows)
 		}
 		for _, row := range rows {
 			v, e := s.projectComment(ctx, db, row.ID, actor, own, now)
@@ -320,6 +327,12 @@ func (s *Service) PublicInteractionContent(ctx context.Context, token, rid, id s
 	return
 }
 
+type adminCommentReadKey struct{}
+
+func adminCommentProjection(ctx context.Context) bool {
+	return ctx.Value(adminCommentReadKey{}) == true
+}
+
 // CountPublicationComments 使用后台详情投影的同一可见范围。
 func (s *Service) CountPublicationComments(ctx context.Context, db *gorm.DB, now time.Time, id string) (total int64, err error) {
 	err = visibleWishComments(ctx, db, now).Where("c.wish_id=?", id).Count(&total).Error
@@ -328,6 +341,7 @@ func (s *Service) CountPublicationComments(ctx context.Context, db *gorm.DB, now
 
 // ReadPublicationComments 在已授权的后台事务中只返回当前可公开评论及补充。
 func (s *Service) ReadPublicationComments(ctx context.Context, db *gorm.DB, now time.Time, id string, offset, limit int) (items []Comment, more bool, err error) {
+	ctx = context.WithValue(ctx, adminCommentReadKey{}, true)
 	var ids []string
 	if err = visibleWishComments(ctx, db, now).Where("c.wish_id=?", id).Order("c.published_at,c.id").Offset(offset).Limit(limit+1).Pluck("c.id", &ids).Error; err != nil {
 		return

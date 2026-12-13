@@ -52,7 +52,7 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 	hot := q.Sort == contentquery.SortHot
 	return s.discover(ctx, scope, key, q, weekly, func(db *gorm.DB, now time.Time) *gorm.DB {
 		query := db.Table("public.wishes AS w").
-			Where("w.draft_deleted_at IS NULL AND w.state='published' AND w.published_at IS NOT NULL AND w.expires_at>?", now)
+			Where("w.draft_deleted_at IS NULL AND NOT w.operational_hidden AND w.state='published' AND w.published_at IS NOT NULL AND w.expires_at>?", now)
 		if q.Category != "" {
 			query = query.Where("w.category=?", q.Category)
 		}
@@ -75,7 +75,7 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 			Joins("JOIN public.accounts owner ON owner.id=w.owner_id AND owner.auth_epoch=a.owner_epoch").
 			Joins("JOIN public.moderation_tasks t ON t.id=a.review_task_id AND t.status='approved' AND t.decision='approved' AND t.subject_epoch=actor.auth_epoch AND t.content_version=a.content_version AND t.restriction_epoch=w.restriction_epoch").
 			Joins("JOIN public.content_registry r ON r.id=t.content_id AND r.kind='application' AND r.entity_id=a.id AND r.content_version=a.content_version AND r.status='approved'").
-			Where("a.wish_id=w.id AND a.wish_content_version=w.current_content_version AND a.status='active' AND a.applicant_id<>w.owner_id").
+			Where("a.wish_id=w.id AND a.wish_content_version BETWEEN COALESCE(w.agreement_since_version,w.current_content_version) AND w.current_content_version AND a.status='active' AND a.applicant_id<>w.owner_id").
 			Where("t.hold_epoch=COALESCE((SELECT max(h.hold_epoch) FROM public.privacy_holds h WHERE h.target_kind='wish' AND h.target_id=w.id),0)").
 			Where("NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=r.id AND x.active)").
 			Where("NOT EXISTS(SELECT 1 FROM public.blocks b WHERE (b.owner_id=w.owner_id AND b.target_id=a.applicant_id) OR (b.owner_id=a.applicant_id AND b.target_id=w.owner_id))").
@@ -94,13 +94,71 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 		if e != nil {
 			return PublicContent{}, e
 		}
-		out, e := s.publicContent(ctx, rid, now, a)
-		if e == nil {
-			state, readErr := readSupport(db, id, actor)
-			out.Support, e = &state, readErr
-		}
-		return out, e
+		return s.publicCard(ctx, db, rid, now, a, actor)
 	})
+}
+
+func (s *Service) publicCard(ctx context.Context, db *gorm.DB, rid string, now time.Time, a aggregate, actor string) (PublicContent, error) {
+	item, err := s.publicContent(ctx, rid, now, a)
+	if err != nil {
+		return PublicContent{}, err
+	}
+	stats, err := readSupport(db, a.row.ID, actor)
+	if err != nil {
+		return PublicContent{}, err
+	}
+	item.Support = &stats
+	return item, nil
+}
+
+// PlazaCard 是已加载广场卡片的复核结果，包括当前读者的互动状态。
+type PlazaCard struct {
+	Projection     string        `json:"projection"`
+	ID             string        `json:"id"`
+	State          State         `json:"current_state"`
+	Version        int64         `json:"version"`
+	ContentVersion int64         `json:"content_version"`
+	IsOwner        bool          `json:"is_owner"`
+	ExpiresAt      *time.Time    `json:"expires_at"`
+	AllowedActions []string      `json:"allowed_actions"`
+	Public         PublicContent `json:"public"`
+}
+
+// ReadPlazaCard 复用公开列表的文案和统计，不取本人草稿、参与者视图或增加浏览量。
+func (s *Service) ReadPlazaCard(ctx context.Context, token, rid, id string) (out PlazaCard, err error) {
+	defer s.storyReadDone("wish.plaza_card", rid, time.Now(), &err)
+	if !validWishID(id) {
+		return out, command.ErrInvalid
+	}
+	err = s.readTransaction(ctx, func(db *gorm.DB, now time.Time) error {
+		actor := ""
+		if token != "" {
+			var authErr error
+			actor, authErr = currentReader(ctx, db, token, now)
+			if authErr != nil {
+				return authErr
+			}
+		}
+		a, readErr := readAggregate(ctx, db, id, false)
+		if readErr != nil {
+			return readErr
+		}
+		card, readErr := s.publicCard(ctx, db, rid, now, a, actor)
+		if readErr != nil {
+			return readErr
+		}
+		items := []PublicContent{card}
+		if readErr = s.enrichWishMetadata(ctx, db, items, actor, now); readErr != nil {
+			return readErr
+		}
+		out = PlazaCard{
+			Projection: "plaza", ID: id, State: Published, Version: a.row.Version,
+			ContentVersion: a.row.CurrentContentVersion, IsOwner: items[0].IsOwner,
+			ExpiresAt: a.row.ExpiresAt, AllowedActions: []string{}, Public: items[0],
+		}
+		return nil
+	})
+	return
 }
 
 // Stories 保留默认的公开故事时间排序入口。
