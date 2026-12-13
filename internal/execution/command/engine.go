@@ -78,9 +78,9 @@ func validDefinition(d Definition) bool {
 		return false
 	}
 	if d.ActorKind == "student" {
-		return len(d.AllowedRoles) == 0 && slices.Contains([]Access{Restricted, Ordinary, Verified}, d.Access)
+		return len(d.AllowedRoles) == 0 && d.AdminPermission == nil && slices.Contains([]Access{Restricted, Ordinary, Verified}, d.Access)
 	}
-	if d.ActorKind != "admin" || d.Access != "" || len(d.AllowedRoles) == 0 {
+	if d.ActorKind != "admin" || d.Access != "" || (len(d.AllowedRoles) == 0) == (d.AdminPermission == nil) {
 		return false
 	}
 	for _, role := range d.AllowedRoles {
@@ -181,6 +181,9 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 			out.Ref = ""
 			out.Replayed = false
 		}
+		if errors.Is(err, ErrPreparationRequired) {
+			return
+		}
 		result := "success"
 		if err != nil {
 			result = "failure"
@@ -264,11 +267,14 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 				var receipts []struct {
 					RequestHash        []byte
 					ResultRef          string
+					ResultVersionRef   *string
+					ResultVersion      *int64
 					ExpiresAt          time.Time
 					LifecycleBound     bool
 					AdmittedUnverified bool
 				}
-				if failure = db.Model(&entity.CommandReceipt{}).Select("request_hash,result_ref,expires_at,lifecycle_bound,admitted_unverified").Where(
+				if failure = db.Model(&entity.CommandReceipt{}).
+					Select("request_hash,result_ref,result_version_ref,result_version,expires_at,lifecycle_bound,admitted_unverified").Where(
 					"actor_kind=? AND actor_id=? AND command_kind=? AND key_hash=?",
 					subject.Kind,
 					subject.ID,
@@ -281,13 +287,14 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 				// 生命周期回执不因技术到期被覆盖；普通回执仍检查期限，零行表示并发状态变化。
 				// 策略开关变化不能抹去当时已放行的回执，同时保留既有认证级回执的当前身份复核。
 				unverified := d.PreserveStudentVerificationOnReplay && tx.guards[tx.actor.ID].Verification != "verified"
-				if len(receipts) == 1 && (receipts[0].LifecycleBound || receipts[0].ExpiresAt.After(tx.now)) {
+				if len(receipts) == 1 && (d.RetainLegacyReceipt || receipts[0].LifecycleBound || receipts[0].ExpiresAt.After(tx.now)) {
 					if unverified && !receipts[0].AdmittedUnverified {
 						return ErrVerificationRequired
 					}
 					if !slices.Equal(receipts[0].RequestHash, digest) {
 						return ErrIdempotencyConflict
 					}
+					tx.resultVersionRef, tx.resultVersion = receipts[0].ResultVersionRef, receipts[0].ResultVersion
 					if failure = d.Resolve(ctx, tx, receipts[0].ResultRef); failure != nil {
 						return failure
 					}
@@ -320,6 +327,9 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 				if d.RetainReceipt {
 					assignments = append(assignments, "lifecycle_bound")
 				}
+				if tx.resultVersionRef != nil {
+					assignments = append(assignments, "result_version_ref", "result_version")
+				}
 				saved := db.Clauses(clause.OnConflict{
 					Columns:   []clause.Column{{Name: "actor_kind"}, {Name: "actor_id"}, {Name: "command_kind"}, {Name: "key_hash"}},
 					DoUpdates: clause.AssignmentColumns(assignments),
@@ -336,6 +346,8 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 					KeyHash:            key[:],
 					RequestHash:        digest,
 					ResultRef:          ref,
+					ResultVersionRef:   tx.resultVersionRef,
+					ResultVersion:      tx.resultVersion,
 					ExpiresAt:          tx.now.Add(e.config.ReceiptTTL),
 				})
 				if saved.Error != nil {
@@ -442,6 +454,10 @@ func normalizeError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var rejection *LocatedRejection
+	if errors.As(err, &rejection) {
+		return rejection
+	}
 	for _, known := range []error{
 		ErrClientUpgradeRequired,
 		ErrVerificationRequired,
@@ -464,6 +480,13 @@ func normalizeError(err error) error {
 		ErrReviewPending,
 		ErrContentViolation,
 		ErrContentReview,
+		ErrPreparationRequired,
+		ErrBannerUploadAssetChanged,
+		ErrBannerUploadAssetRemoved,
+		ErrBannerUploadRecheckRequired,
+		ErrBannerUploadNotCommitted,
+		ErrBannerImageInvalid,
+		ErrBannerImageUnavailable,
 		ErrRetry,
 		ErrUnavailable,
 		ErrInternal,
@@ -492,7 +515,10 @@ func resultCode(err error) string {
 	if err == nil {
 		return "success"
 	}
+	var rejection *LocatedRejection
 	switch {
+	case errors.As(err, &rejection):
+		return rejection.Code
 	case errors.Is(err, ErrWarningWait):
 		return "warning_wait_required"
 	case errors.Is(err, ErrInvalid):

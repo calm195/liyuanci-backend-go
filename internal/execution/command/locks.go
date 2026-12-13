@@ -72,6 +72,8 @@ func rank(kind ResourceKind) int {
 		return 21
 	case Feedback:
 		return 22
+	case Guide:
+		return 23
 	default:
 		return -1
 	}
@@ -199,6 +201,9 @@ func (t *Tx) lockResources(resources []Resource) error {
 		case MatchmakingTrait:
 			model = &entity.MatchmakingTrait{}
 			columns = append(columns, "version")
+		case Guide:
+			model = &entity.CommunityGuide{}
+			columns = append(columns, "version")
 		case Feedback:
 			model = &entity.Feedback{}
 			columns = append(columns, "version")
@@ -323,6 +328,9 @@ func (e *Engine) authorize(db *gorm.DB, tx *Tx, d Definition, hash []byte) error
 				allowed = true
 			}
 		}
+		if d.AdminPermission != nil {
+			return d.AdminPermission(db.Statement.Context, tx)
+		}
 		if !allowed {
 			return ErrForbidden
 		}
@@ -336,19 +344,25 @@ func (e *Engine) authorize(db *gorm.DB, tx *Tx, d Definition, hash []byte) error
 		return ErrForbidden
 	}
 	if d.Access != Restricted {
-		var count int64
-		if err := db.Model(&entity.Penalty{}).Where(
-			"account_id = ? AND action_kind IN ? AND revoked_at IS NULL AND starts_at <= ? AND (ends_at IS NULL OR ends_at > ?)",
-			guard.ID,
-			[]string{"mute", "ban"},
-			tx.now,
-			tx.now,
-		).Count(&count).Error; err != nil {
-			return err
-		}
-		if count != 0 {
-			return ErrForbidden
-		}
+		return tx.RequireOrdinary()
+	}
+	return nil
+}
+
+// RequireOrdinary 复核新写入所需的发言资格，可在原回执查验之后调用。
+func (t *Tx) RequireOrdinary() error {
+	var count int64
+	if err := t.db.Model(&entity.Penalty{}).Where(
+		"account_id = ? AND action_kind IN ? AND revoked_at IS NULL AND starts_at <= ? AND (ends_at IS NULL OR ends_at > ?)",
+		t.actor.ID,
+		[]string{"mute", "ban"},
+		t.now,
+		t.now,
+	).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return ErrForbidden
 	}
 	return nil
 }

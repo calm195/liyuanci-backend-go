@@ -660,4 +660,36 @@ func TestPostgresHTTP(t *testing.T) {
 	if cancelled := f.detail(id, a); cancelled.Pair != nil || len(cancelled.Tasks) != 0 {
 		t.Fatal("配对清理并取消后仍返回关系或任务")
 	}
+	checkReviewReplay(f, otherID)
+}
+
+// checkReviewReplay 丢弃首次成功响应，按同键核实报名通过或驳回。
+func checkReviewReplay(f *fixture, activityID string) {
+	f.t.Helper()
+	for _, decision := range []string{"approved", "rejected"} {
+		student := f.account("verified")
+		reviewer := f.account("review_operator")
+		target := f.enroll(activityID, student, profile("回执参与者", "male"), 0)
+		endpoint := adminPath(activityID) + "/enrollments/" + target + "/review"
+		key := uuid.NewString()
+		input := matchmaking.ReviewInput{ExpectedVersion: 1, Decision: decision, Reason: "审核回执验证"}
+		f.call("POST", endpoint, reviewer, key, input, 200)
+		result := decoded[matchmaking.Receipt](f.t, f.call("POST", endpoint, reviewer, key, input, 200))
+		if result.ID != target {
+			f.t.Fatal("报名核实未返回原目标", result)
+		}
+		changed := input
+		changed.Reason = "另一份原请求正文"
+		f.call("POST", endpoint, reviewer, key, changed, 409)
+		must(f.t, f.db.Where("admin_id=? AND role=?", reviewer.id, "review_operator").Delete(&entity.AdminRoleBinding{}).Error)
+		f.call("POST", endpoint, reviewer, key, input, 403)
+		var enrollment entity.MatchmakingEnrollment
+		must(f.t, f.db.Where("id=?", target).Take(&enrollment).Error)
+		var audits, notifications int64
+		must(f.t, f.db.Model(&entity.MatchmakingAudit{}).Where("subject_ref=? AND action=?", target, "review_"+decision).Count(&audits).Error)
+		must(f.t, f.db.Model(&entity.Notification{}).Where("target_ref=? AND type=?", target, "matchmaking_review").Count(&notifications).Error)
+		if enrollment.Status != decision || enrollment.Version != 2 || audits != 1 || notifications != 1 {
+			f.t.Fatalf("报名审核回放重复写入，状态 %s 版本 %d 审计 %d 通知 %d", enrollment.Status, enrollment.Version, audits, notifications)
+		}
+	}
 }

@@ -18,7 +18,7 @@ import (
 // TestPostgresLearningOfferingComments 用真实数据库和 HTTP 验证发评、治理、状态隔离及并发。
 func TestPostgresLearningOfferingComments(t *testing.T) { runResourceHTTP(t, true, true) }
 
-func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staff, student, peer, unverified, crisis, peerID string, svc *resourceplaza.Service) {
+func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staff, student, peer, unverified, crisis, staffID, peerID string, svc *resourceplaza.Service) {
 	t.Helper()
 	must := func(e error) {
 		t.Helper()
@@ -172,4 +172,33 @@ func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staf
 	must(db.Exec("UPDATE public.learning_offerings SET enabled=false WHERE id=?", offering).Error)
 	call("GET", feed, student, "", nil, 404)
 	post(student, "失效任课不得发表", 404)
+	// 用独立任课验证回放，避免污染上方的公开计数和举报样本。
+	for _, decision := range []string{"approved", "rejected"} {
+		replayTeacher := add("teachers", fields{"name": "审核回放" + decision, "college_id": college})
+		replayFeed := "/learning/offerings/" + addOffering(replayTeacher) + "/comments"
+		comment := call("POST", replayFeed, student, uuid.NewString(), fields{"body": "提交人工复核的授课体验"}, 201).Data
+		target := comment["id"].(string)
+		endpoint := approval + "/" + target + "/decision"
+		key := uuid.NewString()
+		input := fields{"expected_version": 1, "reason": "审核回执验证", "decision": decision}
+		call("POST", endpoint, staff, key, input, 200)
+		confirmed := call("POST", endpoint, staff, key, input, 200).Data
+		status := decision
+		if decision == "approved" {
+			status = "published"
+		}
+		if confirmed["id"] != target || confirmed["version"] != float64(2) || confirmed["status"] != status {
+			t.Fatal("评论核实未返回对应案件与待核实决定", confirmed)
+		}
+		call("POST", endpoint, staff, key, fields{"expected_version": 1, "reason": "另一份原请求正文", "decision": decision}, 409)
+		call("POST", endpoint, crisis, key, input, 403)
+		must(db.Delete(&entity.AdminRoleBinding{}, "admin_id=? AND role=?", staffID, "review_operator").Error)
+		call("POST", endpoint, staff, key, input, 403)
+		must(db.Create(&entity.AdminRoleBinding{AdminID: staffID, Role: "review_operator"}).Error)
+		var audits int64
+		must(db.Model(&entity.ResourceAudit{}).Where("target_id=? AND operation=?", target, "learning.comment."+decision).Count(&audits).Error)
+		if audits != 1 {
+			t.Fatalf("评论审核回放写入 %d 条审计，预期一条", audits)
+		}
+	}
 }

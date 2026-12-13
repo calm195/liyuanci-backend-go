@@ -30,6 +30,16 @@ type PublicImageCheck func(context.Context, string, string, int, []byte) error
 // PublicTextCheck 只为当前已授权主体检查待发布的完整文本字段。
 type PublicTextCheck func(context.Context, *gorm.DB, string, int, []string) error
 
+// LocatedRejection 是允许返回给调用方的业务码及其原始输入位置。
+type LocatedRejection struct {
+	Code          string `json:"error_code"`
+	BlockIndex    *int   `json:"block_index,omitempty"`
+	ImagePosition *int   `json:"image_position,omitempty"`
+}
+
+// Error 返回稳定的业务拒绝标识。
+func (e *LocatedRejection) Error() string { return e.Code }
+
 // Check 以事务中已经确认的账号绑定提交内容。
 func (check PublicTextCheck) Check(ctx context.Context, tx *Tx, scene int, fields ...string) error {
 	if check == nil {
@@ -90,6 +100,20 @@ var (
 	ErrRetry = errors.New("并发状态变化，请重试")
 	// ErrUnavailable 表示数据库操作无法安全完成。
 	ErrUnavailable = errors.New("命令存储不可用")
+	// ErrPreparationRequired 从尚无回执的事务返回，由调用方在锁外准备外部资源。
+	ErrPreparationRequired = errors.New("命令需要外部准备")
+	// ErrBannerUploadAssetChanged 表示上传已受理，目录随后发生变化。
+	ErrBannerUploadAssetChanged = errors.New("原上传已受理，素材已更新，请重新选择")
+	// ErrBannerUploadAssetRemoved 表示上传已受理，素材后来被移除。
+	ErrBannerUploadAssetRemoved = errors.New("原上传已受理，素材已删除")
+	// ErrBannerUploadRecheckRequired 表示回执存在，无法核实原图版本。
+	ErrBannerUploadRecheckRequired = errors.New("请在素材库核对原上传结果")
+	// ErrBannerUploadNotCommitted 表示上传在事务提交前终止。
+	ErrBannerUploadNotCommitted = errors.New("本次图片上传未写入")
+	// ErrBannerImageInvalid 表示指定图片已确定无法使用。
+	ErrBannerImageInvalid = errors.New("图片已失效，请重新选择")
+	// ErrBannerImageUnavailable 表示暂时无法核实图片。
+	ErrBannerImageUnavailable = errors.New("暂时无法读取图片，请重试")
 	// ErrInternal 表示回调失败或违反事务契约。
 	ErrInternal = errors.New("命令执行失败")
 )
@@ -135,6 +159,8 @@ const (
 	Account ResourceKind = "account"
 	// Wish 在申请和会话前锁定。
 	Wish ResourceKind = "wish"
+	// Guide 使用稳定攻略标识串行化公开资格与互动写入。
+	Guide ResourceKind = "guide"
 	// WishComment 在心愿之后、审核任务之前锁定心愿评论。
 	WishComment ResourceKind = "wish_comment"
 	// Application 在心愿后锁定。
@@ -222,6 +248,8 @@ type Definition struct {
 	PreserveStudentVerificationOnReplay bool
 	// RetainReceipt 将最小回执保留至业务生命周期结束，技术期限不再允许重建命令。
 	RetainReceipt bool
+	// RetainLegacyReceipt 让已改为长期保留的路由也识别迁移前写入的普通回执。
+	RetainLegacyReceipt bool
 	// IdentityLock 在主体锁之前串行化身份绑定与检索密钥轮换。
 	IdentityLock bool
 	Kind         string
@@ -230,6 +258,8 @@ type Definition struct {
 	ActorKind    string
 	Access       Access
 	AllowedRoles []string
+	// AdminPermission 在主体锁内复核独立运营授权，供无需旧岗位的管理命令使用。
+	AdminPermission func(context.Context, *Tx) error
 	// RequiredExpectations 由路由声明必填并发字段，防止更新入口遗漏客户端版本。
 	RequiredExpectations []string
 	Discover             func(context.Context, *gorm.DB, Subject) (Discovery, error)
@@ -268,11 +298,33 @@ type Snapshot struct {
 
 // Tx 的生命周期由 Engine 独占；不得保存到回调之外、手动提交/回滚或建立独立写事务。
 type Tx struct {
-	db        *gorm.DB
-	actor     Actor
-	now       time.Time
-	guards    map[string]Guard
-	resources map[Resource]Snapshot
+	db               *gorm.DB
+	actor            Actor
+	now              time.Time
+	guards           map[string]Guard
+	resources        map[Resource]Snapshot
+	resultVersionRef *string
+	resultVersion    *int64
+}
+
+// SetResultVersion 将不可变引用和提交版号与命令回执一起保存。
+func (t *Tx) SetResultVersion(ref string, version int64) error {
+	if !uuid(ref) || version < 1 {
+		return ErrInvalid
+	}
+	t.resultVersionRef, t.resultVersion = &ref, &version
+	return nil
+}
+
+// ResultVersion 返回当前命令的提交版号和不可变引用。历史回执没有这些字段。
+func (t *Tx) ResultVersion() (ref string, version int64, present bool) {
+	if t.resultVersionRef != nil {
+		ref = *t.resultVersionRef
+	}
+	if t.resultVersion != nil {
+		version = *t.resultVersion
+	}
+	return ref, version, t.resultVersionRef != nil || t.resultVersion != nil
 }
 
 // DB 供 repository 使用当前事务，不能 Commit/Rollback 或关闭连接池。

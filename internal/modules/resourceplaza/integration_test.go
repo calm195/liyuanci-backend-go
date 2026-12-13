@@ -253,7 +253,7 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 	}
 	if comments {
 		secondID, other := makeStudent("verified")
-		exerciseOfferingComments(t, call, root, at, ut, other, nt, ct, secondID, student)
+		exerciseOfferingComments(t, call, root, at, ut, other, nt, ct, aid, secondID, student)
 		return
 	}
 	if learning {
