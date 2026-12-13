@@ -258,6 +258,11 @@ func (s *Service) writeCategory(ctx context.Context, db *gorm.DB, a actor, op, i
 
 // createMaterial 验证可用分类后创建草稿，将下载信息加密保存并写入审计。
 func (s *Service) createMaterial(ctx context.Context, db *gorm.DB, a actor, op string, in Input) (string, error) {
+	return s.createMaterialWithID(ctx, db, a, op, in, uuid.NewString())
+}
+
+// createMaterialWithID 允许批量回执为每行分配可从批次重建的资料 ID。
+func (s *Service) createMaterialWithID(ctx context.Context, db *gorm.DB, a actor, op string, in Input, id string) (string, error) {
 	db = db.WithContext(ctx)
 	c, e := category(db, in.CategoryID)
 	if errors.Is(e, command.ErrNotFound) || e == nil && !c.Enabled {
@@ -270,7 +275,7 @@ func (s *Service) createMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 		return "", e
 	}
 	r := entity.ResourceMaterial{
-		ID:             uuid.NewString(),
+		ID:             id,
 		CategoryID:     c.ID,
 		Title:          in.Title,
 		Description:    in.Description,

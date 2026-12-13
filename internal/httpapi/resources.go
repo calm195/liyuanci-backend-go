@@ -21,12 +21,13 @@ type ResourcesAPI interface {
 	Write(context.Context, string, string, string, string, string, resourceplaza.Input) (any, error)
 }
 
-// RegisterResources 显式装配十五个资料接口，基础健康模式保持无业务路由。
+// RegisterResources 显式装配资料业务接口，基础健康模式保持无业务路由。
 func RegisterResources(r *gin.Engine, student, admin ResourcesAPI) error {
 	if r == nil || student == nil || admin == nil {
 		return command.ErrInvalid
 	}
 	registerResourceFiles(r, admin)
+	registerResourceImport(r, admin)
 	registerSubmissionQR(r, student, admin)
 	registerLearning(r, student, admin)
 	// 学生与后台共享固定操作协议，但始终选择各自注入的领域服务重新授权。

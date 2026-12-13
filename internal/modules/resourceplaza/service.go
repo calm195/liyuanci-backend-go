@@ -91,6 +91,7 @@ func normalizeError(e error) error {
 		command.ErrUnavailable,
 		ErrCategoryInUse,
 		ErrCategoryName,
+		ErrResourceImportPreviewStale,
 	} {
 		if errors.Is(e, v) {
 			return v
