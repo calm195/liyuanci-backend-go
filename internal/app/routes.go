@@ -160,5 +160,11 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 			return nil, e
 		}
 	}
+	if e = s.registerCollectionEvents(router, d, cfg); e != nil {
+		return nil, e
+	}
+	if e = s.registerGuides(router, d, cfg); e != nil {
+		return nil, e
+	}
 	return router, nil
 }

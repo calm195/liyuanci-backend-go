@@ -10,6 +10,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/dictionary"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/feedback"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/matchmaking"
@@ -72,6 +73,8 @@ type ServiceDependencies struct {
 
 // ServiceConfig 显式启用各业务模块并传入各自技术预算和用途密钥。
 type ServiceConfig struct {
+	CollectionEvents       *collectionevent.Config
+	GuideSubmissionsPaused *bool
 	// Resources 显式启用认证资料与后台维护入口。
 	Resources *resourceplaza.Config
 	// Crisis 显式启用独立危机后台服务。

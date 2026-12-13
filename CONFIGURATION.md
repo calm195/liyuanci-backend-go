@@ -35,6 +35,14 @@ Go进程通过 `config.Load` 一次读取统一配置快照，装配时只投影
 
 开发与生产共用 `business` / `business.runtime` 字段，已删除独立 `development:` 配置块和 `internal/config/development.go`。旧文件须将后台口令、微信凭据移至 `business`，账本、对象目录移至 `business.runtime`，关怀资料统一放入 `resourcesfile` 指向的版本化资源文件；旧块即使为空也会被拒绝。`mode: development` 仍选择开发适配器，其 `development/*` 密钥派生标签保持不变；配置字段归组不要求清空数据或更换主密钥。
 
+## 社区运营配置和回退
+
+`business.eventexternaldomains` 填写与微信平台业务域名配置一致的主机名，例如已批准的征集站点。外部活动只接受这些主机名下的 HTTPS 地址，按钮点击时重新检查当前渠道和域名。轮播继续由运营选择已核准素材、公众号正式文章、公众号原始 ID 或已发布活动。
+
+`business.pauseeventsubmissions` 为 true 时暂停受理新增站内稿件，已有投稿仍可按原幂等键核实、从“我的投稿”回读及由运营更正。
+
+`business.runtime.fixedanonymousnames` 控制固定署名切换。按版本应用数据库迁移后，由运行身份准备删除账本同级的 `anonymous-codes` 目录，权限设为 `0700`。随服务保全独立码值占用和已发行水位。数据库恢复后，先续回存续账号映射、重放注销，再校验水位并启动新分配。对既有占用目录升级时，先核对当前数据库映射与码值文件，再按迁移基线初始化水位。旧包的升级引导通过实际安装包验收后方可打开正式环境的固定署名。
+
 ## 内容接口限流与预热
 
 `content.readlimit` 默认每个主体每分钟 120 次，覆盖心愿、还愿、悄悄话的公开列表和详情，以及热点榜单。`content.exportlimit` 默认每分钟 12 次，后台两种导出共享独立额度。`content.window` 可调整时间窗口。Redis 短时不可用时公开读继续查询数据库，后台导出暂时返回 503。超限返回 429 和 `Retry-After`。
@@ -198,6 +206,8 @@ HTTP普通请求默认1MiB上限；头像文件最多2MiB、资料文件最多20
 如由 Nginx 代理，在 `/api/v1/me/student-card-assets` 上传路径保留原有代理及安全设置，并确保 `client_max_body_size` 至少 5m，以容纳 4MiB 图片及 multipart 开销。`client_body_timeout`、`proxy_send_timeout` 和 `proxy_read_timeout` 可分别保留或设为至少 60s，避免代理提前截断。审核由后台执行，上传接口在暂存入队后返回，无需把扫描任务预算设成上传等待时间。
 
 资料管理的 `PUT /api/v1/admin/resource-submission-qr` 直接上传图片字节，应用允许最大 2 MiB。核对该路径实际继承的 Nginx `client_max_body_size` 至少为 `2m`，并通过正式反向代理验证一张超过 1 MiB 的图片。接口返回的版本地址只读取当前公开图片，代理应遵守响应的 `Cache-Control: no-store`。
+
+轮播配置岗通过 `POST /api/v1/admin/home/banner-assets` 或 `POST /api/v1/admin/home/banner-assets/:id/versions` 上传 JPEG、PNG。图片沿用社区配图限制，原图和规范化输出最多 4 MiB，multipart 额外预算 64 KiB，反向代理这两条路由可设置 `client_max_body_size 5m`。上传同步复用腾讯云 CI，扫描通过后在私有 `banner-asset-images/` 命名空间保存不可变版本。运营预览须携带后台会话，公开图片仅在有效轮播或首图引用期间可读，预置图沿用已有入口。关闭腾讯云时，预置图仍可配置，上传失败返回依赖不可用。逻辑删除保留历史和对象，旧地址在失去访问资格后不再提供读图。
 
 开发API与完整业务API共享两域历史删除门禁，扫描包含已确认意图。恢复快照带回账号或证据目标时，先运行 `worker -kind account -recover` 和 `worker -kind evidence -recover`，重删并检查通过后才启动API；只恢复一个域不能放行另一个域。普通初始化不代替恢复，不清空账本。
 

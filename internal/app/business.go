@@ -20,6 +20,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/adminauth"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/identity"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
@@ -177,6 +178,8 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 		Rules:           local.SchoolRules{Logger: log},
 		Grades:          businessGrades{cfg.Runtime},
 	}, ServiceConfig{
+		CollectionEvents:       &collectionevent.Config{ExternalDomains: cfg.EventExternalDomains, PauseSubmissions: cfg.PauseEventSubmissions},
+		GuideSubmissionsPaused: &cfg.PauseGuideSubmissions,
 
 		Auth: studentauth.Config{
 			ProfileGrades: businessGrades{cfg.Runtime}.options,
@@ -197,7 +200,7 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 
 		Resources: &resourceplaza.Config{Command: cmd, Key: resourceplaza.DeriveKey(cfg.Runtime.SafetyKey)},
 
-		Moderation: &moderation.Config{Command: cmd, CursorKey: cfg.Runtime.GovernanceKey, MaxEntries: 2000},
+		Moderation: &moderation.Config{Command: cmd, CursorKey: cfg.Runtime.GovernanceKey, MaxEntries: 2000, PauseVisibility: cfg.Runtime.PauseCommunityVisibility},
 
 		Crisis: &moderation.Config{Command: cmd, CursorKey: cfg.CrisisKey, MaxEntries: 2000},
 

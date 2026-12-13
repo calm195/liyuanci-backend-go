@@ -77,8 +77,16 @@ worker:
   kind: content
 # 完整业务配置；业务权限通过账号会话、岗位及领域函数检查。
 business:
+  # 外部征集允许打开的正式 HTTPS 业务域名，应与微信平台设置一致。
+  eventexternaldomains: []
+  # 回退时暂停新增站内稿件，保留原回执核实和运营续办。
+  pauseeventsubmissions: false
+  # 暂停新增攻略送审，已受理稿仍可审核、撤回或删除。
+  pauseguidesubmissions: false
   # 业务任务、外部对象存储与删除恢复的共用设置。
   runtime:
+    # 暂停新增运营可见性操作，保留已有隐藏、授权读取和历史回执。
+    pausecommunityvisibility: false
     # 腾讯云原生COS与数据万象CI；启用前填写私有覆盖，普通启动不创建云资源。
     tencent:
       # 完整填写后显式启用；未配置时正式图片扫描失败关闭。
@@ -139,6 +147,8 @@ business:
     providertimeout: 5s
     # 加密删除意图账本；相对configs目录解析，父目录0700，不能随业务数据库一并回滚。
     journalfile: ../.local/data/deletions.json
+    # 固定匿名码启用前准备账本旁 anonymous-codes 私有目录，并完成过渡客户端验证。
+    fixedanonymousnames: false
     # 隔离集成使用的本地对象目录；development环境仍使用真实供应商。
     objectdirectory: ../.local/data/objects
   # 真实小程序AppID；不使用示例用户绕过微信身份校验。

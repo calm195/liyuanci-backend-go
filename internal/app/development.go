@@ -20,6 +20,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/adminauth"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/identity"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
@@ -38,6 +39,8 @@ const (
 
 // DevelopmentSettings 是统一业务配置向本地适配器投影的运行参数，不提供独立YAML入口。
 type DevelopmentSettings struct {
+	CollectionEvents                                                            collectionevent.Config
+	PauseGuideSubmissions, PauseCommunityVisibility                             bool
 	WeChatMedia                                                                 config.WeChatMedia
 	Tencent                                                                     config.Tencent
 	Content                                                                     config.Content
@@ -57,31 +60,34 @@ type DevelopmentSettings struct {
 func developmentSettings(app config.Config) (DevelopmentSettings, error) {
 	b, r := app.Business, app.Business.Runtime
 	cfg := DevelopmentSettings{
-		Tencent:             r.Tencent,
-		Content:             app.Content,
-		ProviderTimeout:     r.ProviderTimeout,
-		LocalTest:           true,
-		DatabaseDSN:         r.DatabaseDSN,
-		DatabaseMaxOpen:     r.DatabaseMaxOpen,
-		DatabaseMaxIdle:     r.DatabaseMaxIdle,
-		DatabaseMaxLifetime: r.DatabaseMaxLifetime,
-		JournalFile:         r.JournalFile,
-		ObjectDirectory:     r.ObjectDirectory,
-		RecoveryWrapKey:     r.RecoveryWrapKey,
-		ModerationKey:       b.ModerationKey,
-		WrapKey:             r.WrapKey,
-		LookupKey:           b.LookupKey,
-		SessionKey:          b.SessionKey,
-		CardKey:             b.CardKey,
-		VerificationKey:     b.VerificationKey,
-		WishKey:             b.WishKey,
-		AdminKey:            b.AdminKey,
-		AdminPassword:       b.AdminPassword,
-		AdminCreatePassword: b.AdminCreatePassword,
-		WeChatAppID:         b.WeChatAppID,
-		WeChatSecret:        b.WeChatSecret,
-		WeChatMedia:         b.WeChatMedia,
-		ResourcesFile:       r.ResourcesFile,
+		CollectionEvents:         collectionevent.Config{ExternalDomains: b.EventExternalDomains, PauseSubmissions: b.PauseEventSubmissions},
+		PauseGuideSubmissions:    b.PauseGuideSubmissions,
+		PauseCommunityVisibility: r.PauseCommunityVisibility,
+		Tencent:                  r.Tencent,
+		Content:                  app.Content,
+		ProviderTimeout:          r.ProviderTimeout,
+		LocalTest:                true,
+		DatabaseDSN:              r.DatabaseDSN,
+		DatabaseMaxOpen:          r.DatabaseMaxOpen,
+		DatabaseMaxIdle:          r.DatabaseMaxIdle,
+		DatabaseMaxLifetime:      r.DatabaseMaxLifetime,
+		JournalFile:              r.JournalFile,
+		ObjectDirectory:          r.ObjectDirectory,
+		RecoveryWrapKey:          r.RecoveryWrapKey,
+		ModerationKey:            b.ModerationKey,
+		WrapKey:                  r.WrapKey,
+		LookupKey:                b.LookupKey,
+		SessionKey:               b.SessionKey,
+		CardKey:                  b.CardKey,
+		VerificationKey:          b.VerificationKey,
+		WishKey:                  b.WishKey,
+		AdminKey:                 b.AdminKey,
+		AdminPassword:            b.AdminPassword,
+		AdminCreatePassword:      b.AdminCreatePassword,
+		WeChatAppID:              b.WeChatAppID,
+		WeChatSecret:             b.WeChatSecret,
+		WeChatMedia:              b.WeChatMedia,
+		ResourcesFile:            r.ResourcesFile,
 	}
 	return validateDevelopment(cfg)
 }
@@ -236,7 +242,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 	cmd := developmentCommandConfig()
 	var moderationConfig *moderation.Config
 	if len(cfg.ModerationKey) > 0 {
-		moderationConfig = &moderation.Config{Command: cmd, CursorKey: cfg.ModerationKey, MaxEntries: 2000}
+		moderationConfig = &moderation.Config{Command: cmd, CursorKey: cfg.ModerationKey, MaxEntries: 2000, PauseVisibility: cfg.PauseCommunityVisibility}
 	}
 	crisisDB := database
 	crisisConfig := &moderation.Config{
@@ -310,7 +316,9 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 		Rules:       local.SchoolRules{Logger: logger},
 		Grades:      businessGrades{RuntimeSettings{LocalTest: cfg.LocalTest, ResourcesFile: cfg.ResourcesFile}},
 	}, ServiceConfig{
-		Privacy: accountCfg, EvidenceDeletion: evidenceCfg,
+		CollectionEvents:       &cfg.CollectionEvents,
+		GuideSubmissionsPaused: &cfg.PauseGuideSubmissions,
+		Privacy:                accountCfg, EvidenceDeletion: evidenceCfg,
 		Crisis:     crisisConfig,
 		Moderation: moderationConfig,
 		Resources:  &resourceplaza.Config{Command: cmd, Key: resourceplaza.DeriveKey(cfg.WishKey)},
