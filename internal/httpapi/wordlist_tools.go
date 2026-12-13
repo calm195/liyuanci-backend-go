@@ -12,6 +12,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/guide"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
@@ -34,6 +35,8 @@ func requestBodyLimit(c *gin.Context) int64 {
 			return wish.ImageMaxBytes + (64 << 10)
 		case whisperImageUploadPath:
 			return whisper.ImageMaxBytes + (64 << 10)
+		case "/api/v1/guide-images":
+			return guide.ImageMaxBytes + (64 << 10)
 		case "/api/v1/me/avatar":
 			return studentauth.AvatarMaxBytes + (64 << 10)
 		case "/api/v1/admin/home/banner-assets", "/api/v1/admin/home/banner-assets/:id/versions":

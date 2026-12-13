@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	mediaRelayLimit = 256
-	mediaRelayBody  = 64 << 10
+	mediaRelayLimit           = 256
+	mediaRelayBody            = 64 << 10
+	mediaGuideOwnershipHeader = "X-Liyuanci-Media-Ownership"
 )
 
 type mediaRelayPacket struct {
@@ -238,8 +239,10 @@ func (r *mediaRelay) deliverPacket(ctx context.Context, path string) bool {
 	lookup, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	owned, err := r.store.Exists(lookup, r.prefix+"owner:"+trace).Result()
 	cancel()
-	if err != nil || owned == 0 {
-		return time.Since(packet.Received) >= 120*time.Second
+	guideOnly := err != nil || owned == 0
+	if guideOnly {
+		// 临时索引缺失时，签名包仍可交由同机 API 核对攻略的持久追踪号。
+		req.Header.Set(mediaGuideOwnershipHeader, "guide")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.client.Do(req)
@@ -247,6 +250,9 @@ func (r *mediaRelay) deliverPacket(ctx context.Context, path string) bool {
 		return false
 	}
 	defer resp.Body.Close()
+	if guideOnly && resp.StatusCode == http.StatusNotFound {
+		return time.Since(packet.Received) >= 120*time.Second
+	}
 	if resp.StatusCode == http.StatusOK {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 32))
 		if err == nil && string(body) == "success" {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/adminauth"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/guide"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
@@ -278,7 +279,29 @@ func adminResult(c *gin.Context, status int, data any) {
 func adminError(c *gin.Context, err error) {
 	status, code := http.StatusServiceUnavailable, "DEPENDENCY_UNAVAILABLE"
 	message := "请求未完成"
+	var rejection *command.LocatedRejection
 	switch {
+	case errors.As(err, &rejection):
+		switch rejection.Code {
+		case "GUIDE_MARKDOWN_INVALID", "GUIDE_IMAGE_TARGET_INVALID", "GUIDE_IMAGE_LIST_INVALID":
+			status = http.StatusBadRequest
+		case "GUIDE_IMAGE_INVALID", "GUIDE_IMAGE_SCANNING", "GUIDE_IMAGE_FAILED", "GUIDE_IMAGE_REJECTED":
+			status = http.StatusConflict
+		case "GUIDE_TITLE_REQUIRED", "GUIDE_BODY_REQUIRED", "GUIDE_TITLE_LIMIT", "GUIDE_BODY_LIMIT",
+			"GUIDE_BLOCK_LIMIT", "GUIDE_CAPTION_LIMIT", "GUIDE_REFERENCE_LIMIT", "GUIDE_IMAGE_LIMIT":
+			status = http.StatusUnprocessableEntity
+		}
+		if status != http.StatusServiceUnavailable {
+			c.AbortWithStatusJSON(status, struct {
+				*command.LocatedRejection
+				Status    int    `json:"code"`
+				Message   string `json:"message"`
+				RequestID string `json:"request_id"`
+			}{rejection, status, message, c.GetString("request_id")})
+			return
+		}
+	case errors.Is(err, guide.ErrRankChanged):
+		status, code, message = 409, "GUIDE_RANK_CHANGED", guide.ErrRankChanged.Error()
 	case errors.Is(err, command.ErrBannerUploadAssetChanged):
 		status, code, message = 409, "BANNER_UPLOAD_ASSET_CHANGED", command.ErrBannerUploadAssetChanged.Error()
 	case errors.Is(err, command.ErrBannerUploadAssetRemoved):

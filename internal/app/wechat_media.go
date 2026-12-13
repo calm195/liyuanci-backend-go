@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/config"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/guide"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/identity"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
@@ -42,6 +44,8 @@ type wechatMedia struct {
 	active         func(context.Context, string) (bool, error)
 	whisperResult  func(context.Context, string, string, string) error
 	wishResult     func(context.Context, string, string, string) error
+	guideBind      func(context.Context, string, string, string, string) error
+	guideResult    func(context.Context, string, string) (bool, error)
 	codec          *securedata.Codec
 	log            *zap.Logger
 	relayOwnership bool
@@ -58,10 +62,11 @@ type mediaSubmission struct {
 }
 
 type mediaReviewTarget struct {
-	kind  string
-	Owner string
-	Image string
-	Job   string
+	kind    string
+	Owner   string
+	Image   string
+	Job     string
+	Attempt string
 }
 
 func newWeChatMedia(cfg config.WeChatMedia, appID string, provider *gateway.WeChat, db *gorm.DB,
@@ -89,6 +94,12 @@ func newWeChatMedia(cfg config.WeChatMedia, appID string, provider *gateway.WeCh
 		wishResult: func(ctx context.Context, owner, id, state string) error {
 			return wish.RecordImageReview(ctx, db, owner, id, state)
 		},
+		guideBind: func(ctx context.Context, owner, image, attempt, trace string) error {
+			return guide.BindImageReview(ctx, db, owner, image, attempt, trace)
+		},
+		guideResult: func(ctx context.Context, trace, decision string) (bool, error) {
+			return guide.RecordImageReview(ctx, db, trace, decision)
+		},
 		active: func(ctx context.Context, account string) (bool, error) {
 			var row entity.Account
 			err := db.WithContext(ctx).Select("id").Where("id=? AND lifecycle='active'", account).Take(&row).Error
@@ -107,6 +118,16 @@ func (m *wechatMedia) check(ctx context.Context, account, reservation string, sc
 
 func (m *wechatMedia) checkWhisper(ctx context.Context, account, reservation string, scene int, image []byte) error {
 	return m.checkImage(ctx, account, "whisper:"+reservation, scene, image, &mediaReviewTarget{kind: "whisper", Owner: account, Image: reservation})
+}
+
+func (m *wechatMedia) checkGuide(ctx context.Context, account, reservation string, scene int, image []byte) error {
+	parts := strings.Split(reservation, ":")
+	if len(parts) != 3 || parts[0] != "guide" {
+		return command.ErrInvalid
+	}
+	return m.checkImage(ctx, account, reservation, scene, image, &mediaReviewTarget{
+		kind: "guide", Owner: account, Image: parts[1], Attempt: parts[2],
+	})
 }
 
 func (m *wechatMedia) checkWish(ctx context.Context, account, reservation string, scene int, image []byte) error {
@@ -241,6 +262,12 @@ func (m *wechatMedia) source(ctx context.Context, id string) ([]byte, error) {
 }
 
 func (m *wechatMedia) record(ctx context.Context, trace, decision string) error {
+	if m.guideResult != nil {
+		// 攻略以业务库追踪号处理回调，临时缓存清除后仍能找到原图片。
+		if _, err := m.guideResult(ctx, trace, decision); err != nil {
+			return err
+		}
+	}
 	// 同一 trace 的终态只写一次，重复回调不能改变已确认的结论。
 	if err := m.store.SetNX(ctx, m.prefix+"result:"+trace, decision, mediaResultTTL).Err(); err != nil {
 		return err
@@ -334,6 +361,16 @@ return 1
 
 func (m *wechatMedia) storeJob(ctx context.Context, key string, data []byte, trace string, target *mediaReviewTarget) (bool, error) {
 	if target != nil {
+		if target.kind == "guide" && m.guideBind != nil && m.guideResult != nil {
+			if err := m.guideBind(ctx, target.Owner, target.Image, target.Attempt, trace); err != nil {
+				return false, err
+			}
+			if decision, err := m.store.Get(ctx, m.prefix+"result:"+trace).Result(); err == nil {
+				if _, err := m.guideResult(ctx, trace, decision); err != nil {
+					return false, err
+				}
+			}
+		}
 		raw, err := json.Marshal(target)
 		if err != nil {
 			return false, err

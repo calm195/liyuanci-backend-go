@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,14 @@ func (m *wechatMedia) challenge(c *gin.Context) {
 
 func (m *wechatMedia) callback(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	guideOnly := c.GetHeader(mediaGuideOwnershipHeader) == "guide"
+	if guideOnly {
+		peer, err := netip.ParseAddrPort(c.Request.RemoteAddr)
+		if !m.relayOwnership || m.guideResult == nil || err != nil || !peer.Addr().Unmap().IsLoopback() {
+			c.Status(http.StatusNotFound)
+			return
+		}
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
 	defer clear(raw)
 	if err != nil {
@@ -40,6 +49,22 @@ func (m *wechatMedia) callback(c *gin.Context) {
 	trace, decision, err := m.push.Result(c.Request.URL.Query(), raw)
 	if err != nil {
 		c.Status(http.StatusForbidden)
+		return
+	}
+	if guideOnly {
+		owned := false
+		if trace != "" {
+			owned, err = m.guideResult(c.Request.Context(), trace, decision)
+		}
+		if err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		if !owned {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		c.String(http.StatusOK, "success")
 		return
 	}
 	if trace != "" {

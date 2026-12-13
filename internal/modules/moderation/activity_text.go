@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
+	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
 
@@ -47,4 +49,32 @@ func (c *ActivityTextChecker) ScanTrait(ctx context.Context, db *gorm.DB, body s
 		Versions [4]string `json:"wordlist_versions"`
 	}{evaluation, snapshot.versionIDs()})
 	return len(evaluation.Matches) > 0 || len(evaluation.Routes) > 0, evidence, err
+}
+
+// ScanReview 核对每个独立文本字段的有效词库，任意命中均需人工复核。
+func (c *ActivityTextChecker) ScanReview(ctx context.Context, db *gorm.DB, fields []string) (bool, error) {
+	db = db.WithContext(ctx)
+	// 自动发布与生效词库切换串行，避免使用已停用的规则作出批准决定。
+	var heads []entity.WordlistHead
+	err := db.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("kind IN ?", []string{"crisis", "school", "ordinary_violation", builtinKind}).
+		Order("kind").Find(&heads).Error
+	if err != nil || len(heads) != 4 {
+		return false, command.ErrUnavailable
+	}
+	snapshot, err := readCachedRules(db, &c.cache)
+	if err != nil || snapshot.builtin.ID == "" {
+		return false, command.ErrUnavailable
+	}
+	matcher, err := c.cache.compile(snapshot)
+	if err != nil {
+		return false, command.ErrUnavailable
+	}
+	for _, body := range fields {
+		evaluation := matcher.scan(body)
+		if len(evaluation.Matches) > 0 || len(evaluation.Routes) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
