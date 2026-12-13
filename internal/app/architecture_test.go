@@ -30,6 +30,7 @@ var allowedInternalImports = map[string][]string{
 	"adapters/redis/contentcache": {"contentquery"},
 	"adapters/redis/whisperrate":  {"execution/command", "modules/whisper"},
 	"app": {
+		"modules/guide",
 		"modules/collectionevent",
 		"contentquery",
 		"adapters/gateway",
@@ -78,6 +79,7 @@ var allowedInternalImports = map[string][]string{
 	"execution/durable":    {"entity", "execution/command"},
 	"execution/workrunner": {"execution/durable"},
 	"httpapi": {
+		"modules/guide",
 		"modules/collectionevent",
 		"contentquery",
 		"execution/command",
@@ -116,6 +118,7 @@ var allowedInternalImports = map[string][]string{
 	"modules/chat":               {"entity", "execution/command", "execution/durable", "modules/contentreview", "platform/securedata"},
 	"modules/contentreview":      {"execution/durable"},
 	"modules/contentinteraction": {"contentquery", "entity", "execution/command"},
+	"modules/guide":              {"contentquery", "entity", "execution/command", "modules/adminauth", "modules/publishingpolicy", "platform/imageinput", "platform/securedata"},
 	"modules/collectionevent":    {"entity", "execution/command", "modules/adminauth", "platform/imageinput", "platform/securedata"},
 	"modules/feedback":           {"entity", "execution/command", "platform/securedata"},
 	"modules/identity":           {"entity", "platform/securedata"},

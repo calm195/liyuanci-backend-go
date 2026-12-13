@@ -1,0 +1,713 @@
+{
+  "version": "v8",
+  "documents": [
+    {
+      "id": "library",
+      "source": "## 先选区域\n\n**安静区**适合刷题。\n![图书馆正门](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n### 预约\n1. 登录\n2. 选座\n- 校园卡\n> 提前到场",
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      ],
+      "expect": {
+        "body": "## 先选区域\n\n**安静区**适合刷题。\n![图书馆正门](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n### 预约\n1. 登录\n2. 选座\n- 校园卡\n> 提前到场",
+        "body_blocks": [
+          {
+            "type": "heading",
+            "level": 2,
+            "spans": [
+              {
+                "text": "先选区域",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "blank"
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "安静区",
+                "bold": true
+              },
+              {
+                "text": "适合刷题。",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+            "caption": "图书馆正门"
+          },
+          {
+            "type": "heading",
+            "level": 3,
+            "spans": [
+              {
+                "text": "预约",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "ordered": true,
+            "number": 1,
+            "spans": [
+              {
+                "text": "登录",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "ordered": true,
+            "number": 2,
+            "spans": [
+              {
+                "text": "选座",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "ordered": false,
+            "spans": [
+              {
+                "text": "校园卡",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "quote",
+            "spans": [
+              {
+                "text": "提前到场",
+                "bold": false
+              }
+            ]
+          }
+        ],
+        "body_valid": true,
+        "review_body": "先选区域\n\n安静区适合刷题。\n图书馆正门\n预约\n登录\n选座\n校园卡\n提前到场",
+        "excerpt": "先选区域 安静区适合刷题。 预约 登录 选座 校园卡 提前到场",
+        "tail_image_ids": [],
+        "inline_gallery_positions": [
+          0
+        ],
+        "cover_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      }
+    },
+    {
+      "id": "repeat",
+      "source": "沿路走。\n![第一处](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)\n![](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n![东门 \\[一层\\] \\(入口\\) \\\\ A](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)",
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2",
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c3"
+      ],
+      "expect": {
+        "body": "沿路走。\n![第一处](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)\n![](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n![东门 \\[一层\\] \\(入口\\) \\\\ A](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)",
+        "body_blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "沿路走。",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2",
+            "caption": "第一处"
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+            "caption": ""
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2",
+            "caption": "东门 [一层] (入口) \\ A"
+          }
+        ],
+        "body_valid": true,
+        "review_body": "沿路走。\n第一处\n\n东门 [一层] (入口) \\ A",
+        "excerpt": "沿路走。",
+        "tail_image_ids": [
+          "6a0e4a7b-a423-46c8-ac46-2d6b64e612c3"
+        ],
+        "inline_gallery_positions": [
+          1,
+          0,
+          1
+        ],
+        "cover_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      }
+    },
+    {
+      "id": "submission",
+      "source": "安**静**区开放。\n![东门](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)\n![](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n![夜间入口](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)",
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2"
+      ],
+      "expect": {
+        "body": "安**静**区开放。\n![东门](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)\n![](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n![夜间入口](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c2)",
+        "body_blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "安",
+                "bold": false
+              },
+              {
+                "text": "静",
+                "bold": true
+              },
+              {
+                "text": "区开放。",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2",
+            "caption": "东门"
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+            "caption": ""
+          },
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2",
+            "caption": "夜间入口"
+          }
+        ],
+        "body_valid": true,
+        "review_body": "安静区开放。\n东门\n\n夜间入口",
+        "excerpt": "安静区开放。",
+        "tail_image_ids": [],
+        "inline_gallery_positions": [
+          1,
+          0,
+          1
+        ],
+        "cover_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      }
+    },
+    {
+      "id": "approved",
+      "source": "![正门](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n请从正门入馆。",
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c3"
+      ],
+      "expect": {
+        "body": "![正门](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n请从正门入馆。",
+        "body_blocks": [
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+            "caption": "正门"
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "请从正门入馆。",
+                "bold": false
+              }
+            ]
+          }
+        ],
+        "body_valid": true,
+        "review_body": "正门\n请从正门入馆。",
+        "excerpt": "请从正门入馆。",
+        "tail_image_ids": [
+          "6a0e4a7b-a423-46c8-ac46-2d6b64e612c3"
+        ],
+        "inline_gallery_positions": [
+          0
+        ],
+        "cover_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      }
+    },
+    {
+      "id": "no-images",
+      "source": "早点到。",
+      "image_ids": [],
+      "expect": {
+        "body": "早点到。",
+        "body_blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "早点到。",
+                "bold": false
+              }
+            ]
+          }
+        ],
+        "body_valid": true,
+        "review_body": "早点到。",
+        "excerpt": "早点到。",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "unreferenced",
+      "source": "到东门。",
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2"
+      ],
+      "expect": {
+        "body": "到东门。",
+        "body_blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "到东门。",
+                "bold": false
+              }
+            ]
+          }
+        ],
+        "body_valid": true,
+        "review_body": "到东门。",
+        "excerpt": "到东门。",
+        "tail_image_ids": [
+          "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+          "6a0e4a7b-a423-46c8-ac46-2d6b64e612c2"
+        ],
+        "inline_gallery_positions": [],
+        "cover_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      }
+    },
+    {
+      "id": "literal",
+      "source": "1\\. \\#笔记 \\*\\*示例\\*\\* \\\\ \\!\\[外图\\]\\(https://example\\.invalid/a\\) \\<img\\> 📚",
+      "image_ids": [],
+      "editor_text": "1. #笔记 **示例** \\ ![外图](https://example.invalid/a) <img> 📚",
+      "expect": {
+        "body": "1\\. \\#笔记 \\*\\*示例\\*\\* \\\\ \\!\\[外图\\]\\(https://example\\.invalid/a\\) \\<img\\> 📚",
+        "body_blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "1. #笔记 **示例** \\ ![外图](https://example.invalid/a) <img> 📚",
+                "bold": false
+              }
+            ]
+          }
+        ],
+        "body_valid": true,
+        "review_body": "1. #笔记 **示例** \\ ![外图](https://example.invalid/a) <img> 📚",
+        "excerpt": "1. #笔记 **示例** \\ ![外图](https://example.invalid/a) <img> 📚",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "whitespace",
+      "source": "\r\n  左右  \r\n \r\n\r末尾 \n",
+      "image_ids": [],
+      "expect": {
+        "body": "\n  左右  \n \n\n末尾 \n",
+        "body_blocks": [
+          {
+            "type": "blank"
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "  左右  ",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": " ",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "blank"
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "末尾 ",
+                "bold": false
+              }
+            ]
+          },
+          {
+            "type": "blank"
+          }
+        ],
+        "body_valid": true,
+        "review_body": "\n  左右  \n \n\n末尾 \n",
+        "excerpt": "左右 末尾",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "empty",
+      "source": "",
+      "image_ids": [],
+      "expect": {
+        "body": "",
+        "body_blocks": [],
+        "body_valid": false,
+        "review_body": "",
+        "excerpt": "",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "blank-lines",
+      "source": "\n\n",
+      "image_ids": [],
+      "expect": {
+        "body": "\n\n",
+        "body_blocks": [
+          {
+            "type": "blank"
+          },
+          {
+            "type": "blank"
+          },
+          {
+            "type": "blank"
+          }
+        ],
+        "body_valid": false,
+        "review_body": "\n\n",
+        "excerpt": "",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "empty-list",
+      "source": "1. \n2. \n- ",
+      "image_ids": [],
+      "expect": {
+        "body": "1. \n2. \n- ",
+        "body_blocks": [
+          {
+            "type": "list_item",
+            "ordered": true,
+            "number": 1,
+            "spans": []
+          },
+          {
+            "type": "list_item",
+            "ordered": true,
+            "number": 2,
+            "spans": []
+          },
+          {
+            "type": "list_item",
+            "ordered": false,
+            "spans": []
+          }
+        ],
+        "body_valid": false,
+        "review_body": "\n\n",
+        "excerpt": "",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "invisible",
+      "source": "​﻿⠀",
+      "image_ids": [],
+      "expect": {
+        "body": "​﻿⠀",
+        "body_blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "​﻿⠀",
+                "bold": false
+              }
+            ]
+          }
+        ],
+        "body_valid": false,
+        "review_body": "​﻿⠀",
+        "excerpt": "",
+        "tail_image_ids": [],
+        "inline_gallery_positions": []
+      }
+    },
+    {
+      "id": "caption-only",
+      "source": "![只有插图说明](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)",
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      ],
+      "expect": {
+        "body": "![只有插图说明](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)",
+        "body_blocks": [
+          {
+            "type": "image",
+            "image_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1",
+            "caption": "只有插图说明"
+          }
+        ],
+        "body_valid": false,
+        "review_body": "只有插图说明",
+        "excerpt": "",
+        "tail_image_ids": [],
+        "inline_gallery_positions": [
+          0
+        ],
+        "cover_id": "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      }
+    }
+  ],
+  "limits": [
+    {
+      "id": "title-at",
+      "generate": {
+        "field": "title",
+        "repeat": "题",
+        "count": 120
+      },
+      "image_ids": [],
+      "expect": {
+        "save": true
+      }
+    },
+    {
+      "id": "body-at",
+      "generate": {
+        "field": "body",
+        "repeat": "字",
+        "count": 12000
+      },
+      "image_ids": [],
+      "expect": {
+        "save": true
+      }
+    },
+    {
+      "id": "blocks-at",
+      "generate": {
+        "field": "body",
+        "repeat": "段\n",
+        "count": 499,
+        "suffix": "尾"
+      },
+      "image_ids": [],
+      "expect": {
+        "save": true
+      }
+    },
+    {
+      "id": "caption-at",
+      "generate": {
+        "field": "body",
+        "repeat": "图",
+        "count": 120,
+        "prefix": "![",
+        "suffix": "](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)"
+      },
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      ],
+      "expect": {
+        "save": true
+      }
+    },
+    {
+      "id": "references-at",
+      "generate": {
+        "field": "body",
+        "repeat": "![](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n",
+        "count": 30,
+        "suffix": "尾"
+      },
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      ],
+      "expect": {
+        "save": true
+      }
+    },
+    {
+      "id": "images-at",
+      "image_ids": [
+        "7a0e4a7b-a423-46c8-ac46-000000000001",
+        "7a0e4a7b-a423-46c8-ac46-000000000002",
+        "7a0e4a7b-a423-46c8-ac46-000000000003",
+        "7a0e4a7b-a423-46c8-ac46-000000000004",
+        "7a0e4a7b-a423-46c8-ac46-000000000005",
+        "7a0e4a7b-a423-46c8-ac46-000000000006",
+        "7a0e4a7b-a423-46c8-ac46-000000000007",
+        "7a0e4a7b-a423-46c8-ac46-000000000008",
+        "7a0e4a7b-a423-46c8-ac46-000000000009",
+        "7a0e4a7b-a423-46c8-ac46-000000000010"
+      ],
+      "expect": {
+        "save": true
+      }
+    },
+    {
+      "id": "title-over",
+      "generate": {
+        "field": "title",
+        "repeat": "题",
+        "count": 121
+      },
+      "image_ids": [],
+      "expect": {
+        "code": 422,
+        "error_code": "GUIDE_TITLE_LIMIT",
+        "message": "请求未完成",
+        "request_id": "test-v8"
+      }
+    },
+    {
+      "id": "body-over",
+      "generate": {
+        "field": "body",
+        "repeat": "字",
+        "count": 12001
+      },
+      "image_ids": [],
+      "expect": {
+        "code": 422,
+        "error_code": "GUIDE_BODY_LIMIT",
+        "message": "请求未完成",
+        "request_id": "test-v8",
+        "block_index": 0
+      }
+    },
+    {
+      "id": "blocks-over",
+      "generate": {
+        "field": "body",
+        "repeat": "段\n",
+        "count": 500,
+        "suffix": "尾"
+      },
+      "image_ids": [],
+      "expect": {
+        "code": 422,
+        "error_code": "GUIDE_BLOCK_LIMIT",
+        "message": "请求未完成",
+        "request_id": "test-v8",
+        "block_index": 500
+      }
+    },
+    {
+      "id": "caption-over",
+      "generate": {
+        "field": "body",
+        "repeat": "图",
+        "count": 121,
+        "prefix": "![",
+        "suffix": "](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)"
+      },
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      ],
+      "expect": {
+        "code": 422,
+        "error_code": "GUIDE_CAPTION_LIMIT",
+        "message": "请求未完成",
+        "request_id": "test-v8",
+        "block_index": 0,
+        "image_position": 0
+      }
+    },
+    {
+      "id": "references-over",
+      "generate": {
+        "field": "body",
+        "repeat": "![](guide-image:6a0e4a7b-a423-46c8-ac46-2d6b64e612c1)\n",
+        "count": 31,
+        "suffix": "尾"
+      },
+      "image_ids": [
+        "6a0e4a7b-a423-46c8-ac46-2d6b64e612c1"
+      ],
+      "expect": {
+        "code": 422,
+        "error_code": "GUIDE_REFERENCE_LIMIT",
+        "message": "请求未完成",
+        "request_id": "test-v8",
+        "block_index": 30,
+        "image_position": 0
+      }
+    },
+    {
+      "id": "images-over",
+      "image_ids": [
+        "7a0e4a7b-a423-46c8-ac46-000000000001",
+        "7a0e4a7b-a423-46c8-ac46-000000000002",
+        "7a0e4a7b-a423-46c8-ac46-000000000003",
+        "7a0e4a7b-a423-46c8-ac46-000000000004",
+        "7a0e4a7b-a423-46c8-ac46-000000000005",
+        "7a0e4a7b-a423-46c8-ac46-000000000006",
+        "7a0e4a7b-a423-46c8-ac46-000000000007",
+        "7a0e4a7b-a423-46c8-ac46-000000000008",
+        "7a0e4a7b-a423-46c8-ac46-000000000009",
+        "7a0e4a7b-a423-46c8-ac46-000000000010",
+        "7a0e4a7b-a423-46c8-ac46-000000000011"
+      ],
+      "expect": {
+        "code": 422,
+        "error_code": "GUIDE_IMAGE_LIMIT",
+        "message": "请求未完成",
+        "request_id": "test-v8",
+        "image_position": 10
+      }
+    },
+    {
+      "id": "excerpt",
+      "generate": {
+        "field": "body",
+        "repeat": "甲",
+        "count": 119,
+        "suffix": "📚乙"
+      },
+      "image_ids": [],
+      "expect": {
+        "save": true,
+        "excerpt": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲📚"
+      }
+    }
+  ]
+}
