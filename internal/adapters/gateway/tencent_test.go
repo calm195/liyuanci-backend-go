@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 func testTencent(t *testing.T, handler http.HandlerFunc) *Tencent {
@@ -36,6 +37,42 @@ func testTencent(t *testing.T, handler http.HandlerFunc) *Tencent {
 	client.client.Transport.(*cos.AuthorizationTransport).Transport = server.Client().Transport
 	t.Cleanup(client.Close)
 	return client
+}
+
+// TestTencentBannerReadBudget 验证超限轮播对象在 COS 响应层被拒，其他对象预算不变。
+func TestTencentBannerReadBudget(t *testing.T) {
+	raw := bytes.Repeat([]byte{8}, imageinput.BannerAssetMaxBytes+1)
+	client := testTencent(t, func(w http.ResponseWriter, r *http.Request) {
+		data := raw
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/boundary"):
+			data = raw[:len(raw)-1]
+		case strings.HasSuffix(r.URL.Path, "/provider-error"):
+			w.WriteHeader(http.StatusBadGateway)
+		}
+		_, _ = w.Write(data)
+	})
+	client.maxObjectBytes = 2 * int64(len(raw))
+	for _, tc := range []struct {
+		key  string
+		size int
+		want error
+	}{
+		{"banner-asset-images/oversized", len(raw), imageinput.ErrStoredImageInvalid},
+		{"banner-asset-images/provider-error", len(raw), command.ErrUnavailable},
+		{"banner-asset-images/boundary", len(raw) - 1, nil},
+		{"wish-images/legacy", len(raw), nil},
+	} {
+		digest := sha256.Sum256(raw[:tc.size])
+		version := fmt.Sprintf("sha256:%x", digest)
+		r, err := client.Open(context.Background(), tc.key, version)
+		if !errors.Is(err, tc.want) || tc.want == command.ErrUnavailable && errors.Is(err, imageinput.ErrStoredImageInvalid) {
+			t.Fatalf("COS 读取 %s，错误 %v，预期 %v", tc.key, err, tc.want)
+		}
+		if r != nil {
+			r.Close()
+		}
+	}
 }
 
 func TestVerifyStoredObjectUsesOnlyGET(t *testing.T) {

@@ -10,10 +10,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -203,18 +205,31 @@ func (o *Objects) Open(ctx context.Context, key, version string) (out io.ReadClo
 	if key == "" || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(version) {
 		return nil, command.ErrUnavailable
 	}
+	isBanner := strings.HasPrefix(key, "banner-asset-images/")
 	file, err := os.Open(o.path(key))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && isBanner {
+			return nil, errors.Join(command.ErrUnavailable, imageinput.ErrStoredImageInvalid)
+		}
 		return nil, command.ErrUnavailable
 	}
 	// 只把摘要匹配的对象交给领域层；领域层继续执行各自的读取预算和处理规则。
 	digest := sha256.New()
-	if _, err = io.Copy(digest, file); err != nil {
+	var source io.Reader = file
+	if isBanner {
+		// 在摘要计算前约束读取，避免损坏的大对象占满列表的检查队列。
+		source = io.LimitReader(objectContextReader{ctx, file}, imageinput.BannerAssetMaxBytes+1)
+	}
+	count, copyErr := io.Copy(digest, source)
+	if copyErr != nil || isBanner && ctx.Err() != nil {
 		file.Close()
 		return nil, command.ErrUnavailable
 	}
-	if hex.EncodeToString(digest.Sum(nil)) != version {
+	if hex.EncodeToString(digest.Sum(nil)) != version || isBanner && count > imageinput.BannerAssetMaxBytes {
 		file.Close()
+		if isBanner {
+			return nil, errors.Join(command.ErrUnavailable, imageinput.ErrStoredImageInvalid)
+		}
 		return nil, command.ErrUnavailable
 	}
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
@@ -222,6 +237,18 @@ func (o *Objects) Open(ctx context.Context, key, version string) (out io.ReadClo
 		return nil, command.ErrUnavailable
 	}
 	return file, nil
+}
+
+type objectContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r objectContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 // Unavailable 表示微信身份交换未配置，不制造登录身份。

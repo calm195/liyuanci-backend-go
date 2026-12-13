@@ -3,11 +3,18 @@ package imageinput
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 )
+
+// ErrStoredImageInvalid 标注对象不存在或字节已不匹配。
+var ErrStoredImageInvalid = errors.New("已保存图片不存在或摘要不符")
+
+// BannerAssetMaxBytes 是轮播原图在接收、存储验证和公开读取时统一使用的字节上限。
+const BannerAssetMaxBytes = 4 << 20
 
 // ContentObjectKey 返回内容图片原图的不可变对象键。
 func ContentObjectKey(kind, id string) string {
@@ -37,6 +44,10 @@ func IsContentObjectKey(kind, key string) bool {
 // IsManagedImageObjectKey 校验运营配置图片的对象命名空间。
 func IsManagedImageObjectKey(key string) bool {
 	if id, ok := strings.CutPrefix(key, "random-profile-images/"); ok {
+		parsed, err := uuid.Parse(id)
+		return err == nil && id == parsed.String()
+	}
+	if id, ok := strings.CutPrefix(key, "banner-asset-images/"); ok {
 		parsed, err := uuid.Parse(id)
 		return err == nil && id == parsed.String()
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -109,6 +110,9 @@ func (t *Tencent) open(ctx context.Context, key, version string) (io.ReadCloser,
 	if result == "invalid_metadata" {
 		return nil, command.ErrInvalid
 	}
+	if (result == "missing" || result == "digest_mismatch" || result == "oversized") && strings.HasPrefix(key, "banner-asset-images/") {
+		return nil, errors.Join(command.ErrUnavailable, imageinput.ErrStoredImageInvalid)
+	}
 	if result != "verified" {
 		return nil, command.ErrUnavailable
 	}
@@ -129,10 +133,18 @@ func (t *Tencent) inspectObject(ctx context.Context, key, version string) ([]byt
 	if _, err := hex.DecodeString(version[7:]); err != nil {
 		return nil, "invalid_metadata"
 	}
-	status, _, raw, err := t.request(ctx, http.MethodGet, t.objectURL(key), nil, nil, t.maxObjectBytes)
+	limit := t.maxObjectBytes
+	isBanner := strings.HasPrefix(key, "banner-asset-images/")
+	if isBanner {
+		limit = min(limit, imageinput.BannerAssetMaxBytes)
+	}
+	status, _, raw, err := t.request(ctx, http.MethodGet, t.objectURL(key), nil, nil, limit)
 	if err == nil && status == http.StatusNotFound {
 		clear(raw)
 		return nil, "missing"
+	}
+	if isBanner && status == http.StatusOK && errors.Is(err, errTencentResponseTooLarge) {
+		return nil, "oversized"
 	}
 	if err != nil || status != http.StatusOK || len(raw) == 0 {
 		clear(raw)

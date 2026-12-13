@@ -95,7 +95,11 @@ func readAvatarUpload(c *gin.Context) (version int64, mediaType string, data []b
 }
 
 func readAvatarMultipart(c *gin.Context, field string, limit int64) (value, mediaType string, data []byte, err error) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, studentauth.AvatarMaxBytes+(64<<10))
+	return readImageMultipart(c, field, limit, studentauth.AvatarMaxBytes)
+}
+
+func readImageMultipart(c *gin.Context, field string, limit, maxBytes int64) (value, mediaType string, data []byte, err error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes+(64<<10))
 	reader, e := c.Request.MultipartReader()
 	if e != nil {
 		return "", "", nil, command.ErrInvalid
@@ -120,8 +124,8 @@ func readAvatarMultipart(c *gin.Context, field string, limit int64) (value, medi
 			if e != nil || len(parameters) != 0 || mediaType != "image/png" && mediaType != "image/jpeg" && mediaType != "application/octet-stream" {
 				return value, mediaType, data, command.ErrInvalid
 			}
-			data, e = io.ReadAll(io.LimitReader(part, studentauth.AvatarMaxBytes+1))
-			if e != nil || len(data) == 0 || len(data) > studentauth.AvatarMaxBytes {
+			data, e = io.ReadAll(io.LimitReader(part, maxBytes+1))
+			if e != nil || len(data) == 0 || int64(len(data)) > maxBytes {
 				return value, mediaType, data, command.ErrInvalid
 			}
 			if mediaType == "application/octet-stream" {

@@ -3,6 +3,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -10,6 +11,8 @@ import (
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // TestLocalKeyIsolation 追溯 T008/T011/T014、REQ-002/018：密钥实际包裹、用途隔离、篡改和取消失败关闭。
@@ -48,6 +51,34 @@ func TestLocalKeyIsolation(t *testing.T) {
 	}
 	if logs.FilterField(zap.String("result", "failure")).Len() < 3 {
 		t.Fatal("缺少失败完成日志")
+	}
+}
+
+// TestBannerObjectReadBudget 验证摘要正确的大文件仍受轮播限制，普通加密对象行为保持。
+func TestBannerObjectReadBudget(t *testing.T) {
+	objects := &Objects{Root: t.TempDir(), Logger: zap.NewNop()}
+	ctx := context.Background()
+	data := bytes.Repeat([]byte{7}, imageinput.BannerAssetMaxBytes+1)
+	for _, tc := range []struct {
+		key  string
+		size int
+		want error
+	}{
+		{"banner-asset-images/oversized", len(data), imageinput.ErrStoredImageInvalid},
+		{"banner-asset-images/boundary", len(data) - 1, nil},
+		{"wish-images/legacy", len(data), nil},
+	} {
+		version, err := objects.PutOnce(ctx, tc.key, data[:tc.size])
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := objects.Open(ctx, tc.key, version)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("读取 %s，错误 %v，预期 %v", tc.key, err, tc.want)
+		}
+		if r != nil {
+			r.Close()
+		}
 	}
 }
 

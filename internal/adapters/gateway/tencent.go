@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -124,6 +125,8 @@ func (t *Tencent) complete(operation string, start time.Time, err *error, fields
 	}, fields...)...)
 }
 
+var errTencentResponseTooLarge = fmt.Errorf("%w: 腾讯云响应超出读取预算", command.ErrUnavailable)
+
 // request 对成功与失败响应均限长，不记录供应商错误正文或图片数据；重试由持久任务负责。
 func (t *Tencent) request(ctx context.Context, method, address string, data []byte, headers http.Header, limit int64) (int, http.Header, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(data))
@@ -140,9 +143,13 @@ func (t *Tencent) request(ctx context.Context, method, address string, data []by
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(raw)) > limit || ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil {
 		clear(raw)
 		return 0, nil, nil, command.ErrUnavailable
+	}
+	if int64(len(raw)) > limit {
+		clear(raw)
+		return response.StatusCode, nil, nil, errTencentResponseTooLarge
 	}
 	return response.StatusCode, response.Header, raw, nil
 }
