@@ -34,6 +34,7 @@ SUITES = {
     'collection_events': ('./internal/app', ('TestPostgresCollectionEvents',)),
     'community_guide_drafts': ('./internal/app', ('TestPostgresCommunityGuideDrafts',)),
     'community_guides': ('./internal/app', ('TestPostgresCommunityGuideInteractions',)),
+    'community_guide_privacy': ('./internal/modules/privacy', ('TestPostgresCommunityGuideErasure',)),
     'feedback': ('./internal/app', ('TestPostgresFeedback',)),
     'publishing_policy': ('./internal/app', ('TestPostgresContentPublishingPolicy',)),
     'image_conversion': ('./internal/app', ('TestPostgresImageConversion',)),

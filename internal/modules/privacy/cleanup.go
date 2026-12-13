@@ -76,6 +76,11 @@ OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE 
 		return
 	}
 	g.refs = append(g.refs, id)
+	guideRefs, err := collectGuideRefs(db, id)
+	if err != nil {
+		return g, err
+	}
+	g.refs = append(g.refs, guideRefs...)
 	for _, ids := range [][]string{
 		g.matchmakingEnrollments,
 		g.matchmakingPairs,
@@ -103,6 +108,7 @@ OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE 
 
 		{&entity.IdentityReview{}, "account_id=?"},
 		{&entity.Feedback{}, "account_id=?"},
+		{&entity.CollectionSubmission{}, "account_id=?"},
 		{&entity.LearningApplication{}, "applicant_id=?"},
 		{&entity.LearningOfferingComment{}, "author_id=?"},
 		{&entity.Penalty{}, "account_id=?"},
@@ -161,6 +167,9 @@ func cleanAccount(db *gorm.DB, id string) error {
 	if e = db.Model(&entity.Penalty{}).Where("account_id<>? AND content_id IN ?", id, g.contents).Update("content_id", nil).Error; e != nil {
 		return e
 	}
+	if e = cleanGuides(db, id); e != nil {
+		return e
+	}
 	steps := []struct {
 		model any
 		where string
@@ -177,10 +186,12 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.Notification{}, "id IN ?", []any{g.notifications}},
 		{&entity.CareCard{}, "recipient_id=?", []any{id}},
 		{&entity.AccessAudit{}, "subject_ref IN ?", []any{g.refs}},
+		{&entity.CommunityGuideAction{}, "target_id IN ?", []any{g.refs}},
 		{&entity.MatchmakingAudit{}, "actor_id=? OR subject_ref IN ?", []any{id, g.refs}},
 		{&entity.MatchmakingOpen{}, "account_id=? OR task_id IN ?", []any{id, g.matchmakingTasks}},
 		{&entity.ResourceFeedback{}, "account_id=?", []any{id}},
 		{&entity.Feedback{}, "account_id=?", []any{id}},
+		{&entity.CollectionSubmission{}, "account_id=?", []any{id}},
 		{&entity.ResourceAudit{}, "(operation LIKE 'learning.application.%' OR operation LIKE 'learning.comment.%') AND target_id IN ?", []any{g.refs}},
 		{&entity.LearningApplication{}, "applicant_id=?", []any{id}},
 		{&entity.LearningOfferingComment{}, "author_id=?", []any{id}},
