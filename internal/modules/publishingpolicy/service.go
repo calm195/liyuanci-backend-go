@@ -20,6 +20,7 @@ import (
 
 // Snapshot 是公开配置和后台管理接口共享的当前策略。
 type Snapshot struct {
+	GuideRequiresVerification   bool  `json:"-"`
 	Version                     int64 `json:"version"`
 	WhisperRequiresVerification bool  `json:"whisper_requires_verification"`
 	WishRequiresVerification    bool  `json:"wish_requires_verification"`
@@ -28,6 +29,7 @@ type Snapshot struct {
 
 // SaveInput 必须完整指定三项布尔值，空值不能解释为关闭。
 type SaveInput struct {
+	GuideRequiresVerification   *bool `json:"guide_requires_verification,omitempty"`
 	ExpectedVersion             int64 `json:"expected_version"`
 	WhisperRequiresVerification *bool `json:"whisper_requires_verification"`
 	WishRequiresVerification    *bool `json:"wish_requires_verification"`
@@ -41,6 +43,7 @@ const (
 	Whisper Kind = iota + 1
 	Wish
 	Comment
+	Guide
 )
 
 // Service 通过同一数据库保存策略、审计及幂等回执。
@@ -63,6 +66,7 @@ func New(db *gorm.DB, log *zap.Logger, cfg command.Config) (*Service, error) {
 func project(row entity.ContentPublishingPolicy) Snapshot {
 	return Snapshot{
 		Version:                     row.Version,
+		GuideRequiresVerification:   row.GuideRequiresVerification,
 		WhisperRequiresVerification: row.WhisperRequiresVerification,
 		WishRequiresVerification:    row.WishRequiresVerification,
 		CommentRequiresVerification: row.CommentRequiresVerification,
@@ -108,6 +112,8 @@ func Admit(ctx context.Context, db *gorm.DB, kind Kind, verification string) (*i
 		required = policy.WishRequiresVerification
 	case Comment:
 		required = policy.CommentRequiresVerification
+	case Guide:
+		required = policy.GuideRequiresVerification
 	default:
 		return nil, command.ErrInternal
 	}
@@ -203,20 +209,24 @@ func (s *Service) Save(ctx context.Context, token, key, rid string, input SaveIn
 				return "", command.ErrVersionConflict
 			}
 			after := entity.ContentPublishingPolicy{
+				GuideRequiresVerification:   before.GuideRequiresVerification,
 				ID:                          before.ID,
 				Version:                     before.Version + 1,
 				WhisperRequiresVerification: *input.WhisperRequiresVerification,
 				WishRequiresVerification:    *input.WishRequiresVerification,
 				CommentRequiresVerification: *input.CommentRequiresVerification,
 			}
+			if input.GuideRequiresVerification != nil {
+				after.GuideRequiresVerification = *input.GuideRequiresVerification
+			}
 			if failure = tx.DB().Save(&after).Error; failure != nil {
 				return "", failure
 			}
-			initial, failure := json.Marshal(project(before))
+			initial, failure := json.Marshal(VersionTwo(project(before)))
 			if failure != nil {
 				return "", failure
 			}
-			updated, failure := json.Marshal(project(after))
+			updated, failure := json.Marshal(VersionTwo(project(after)))
 			if failure != nil {
 				return "", failure
 			}
@@ -230,7 +240,13 @@ func (s *Service) Save(ctx context.Context, token, key, rid string, input SaveIn
 			if failure := tx.DB().WithContext(ctx).Where("id=?", id).Take(&audit).Error; failure != nil {
 				return failure
 			}
-			return json.Unmarshal(audit.After, &out)
+			var saved VersionTwoSnapshot
+			if err := json.Unmarshal(audit.After, &saved); err != nil {
+				return err
+			}
+			out = saved.Snapshot
+			out.GuideRequiresVerification = saved.GuideRequiresVerification
+			return nil
 		},
 	}
 	_, err = s.engine.Execute(ctx, d, command.Input{Token: token, IdempotencyKey: key, RequestID: rid, Request: input})
@@ -246,4 +262,15 @@ func (s *Service) complete(message, rid string, start time.Time, err *error) {
 		result = "failure"
 	}
 	s.log.Info(message, zap.String("request_id", rid), zap.String("result", result), zap.Duration("duration", time.Since(start)))
+}
+
+// VersionTwoSnapshot 明确包含攻略开关，兼容老客户端原有响应结构。
+type VersionTwoSnapshot struct {
+	Snapshot
+	GuideRequiresVerification bool `json:"guide_requires_verification"`
+}
+
+// VersionTwo 生成显式协商的策略响应及完整审计投影。
+func VersionTwo(policy Snapshot) VersionTwoSnapshot {
+	return VersionTwoSnapshot{Snapshot: policy, GuideRequiresVerification: policy.GuideRequiresVerification}
 }

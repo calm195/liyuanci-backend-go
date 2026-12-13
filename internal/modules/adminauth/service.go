@@ -52,11 +52,12 @@ type Config struct {
 
 // Account 是可返回的当前后台投影，不含凭据摘要。
 type Account struct {
-	ID        string   `json:"id"`
-	Version   int64    `json:"version"`
-	LoginName string   `json:"login_name"`
-	Roles     []string `json:"roles" gorm:"-"`
-	Active    bool     `json:"active"`
+	CommunityPermissions []string `json:"community_permissions" gorm:"-"`
+	ID                   string   `json:"id"`
+	Version              int64    `json:"version"`
+	LoginName            string   `json:"login_name"`
+	Roles                []string `json:"roles" gorm:"-"`
+	Active               bool     `json:"active"`
 }
 
 // Session 仅在登录提交成功后返回令牌，数据库只持有其摘要。

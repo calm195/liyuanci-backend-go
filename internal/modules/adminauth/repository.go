@@ -37,7 +37,9 @@ func projection(ctx context.Context, db *gorm.DB, id string) (Account, error) {
 	for _, r := range roles {
 		out.Roles = append(out.Roles, r.Role)
 	}
-	return out, nil
+	permissions, err := readCommunityPermissions(ctx, db, id)
+	out.CommunityPermissions = permissions
+	return out, err
 }
 
 func audit(ctx context.Context, db *gorm.DB, actor, target, action, reason string) error {
@@ -57,6 +59,10 @@ func (s *Service) lockTimeout(ctx context.Context, db *gorm.DB) error {
 
 // authorized 保持账号guard→会话的锁序；命名空间、到期、撤销和当前代次在锁后复核。
 func (s *Service) authorized(ctx context.Context, db *gorm.DB, token string) (credential, time.Time, error) {
+	return authorizedAdminSession(ctx, db, token)
+}
+
+func authorizedAdminSession(ctx context.Context, db *gorm.DB, token string) (credential, time.Time, error) {
 	if token == "" {
 		return credential{}, time.Time{}, ErrUnauthenticated
 	}
@@ -234,16 +240,17 @@ func precheckSession(ctx context.Context, db *gorm.DB, token string) error {
 // accountRows 固定UUID升序作键集分页；单条查询聚合角色，避免分页过程中读取混合角色快照。
 func accountRows(ctx context.Context, db *gorm.DB, after string, limit, page int) ([]Account, command.PageNumber, error) {
 	var rows []struct {
-		ID        string
-		Version   int64
-		LoginName string
-		Active    bool
-		RoleJSON  []byte
+		ID              string
+		Version         int64
+		LoginName       string
+		Active          bool
+		RoleJSON        []byte
+		PermissionsJSON []byte
 	}
 	// JSON 聚合保留 PostgreSQL 表达式，分页与过滤交给实体查询，仍只读取一次角色快照。
 	query := db.WithContext(ctx).Model(&entity.AdminAccount{}).Table("public.admin_accounts AS a").
 		Select(`a.id,a.version,a.login_name,a.status='active' AS active,
- coalesce((SELECT json_agg(r.role ORDER BY r.role) FROM public.admin_role_bindings r WHERE r.admin_id=a.id),'[]'::json) AS role_json`).
+ coalesce((SELECT json_agg(r.role ORDER BY r.role) FROM public.admin_role_bindings r WHERE r.admin_id=a.id),'[]'::json) AS role_json, coalesce(to_jsonb(a)->'community_permissions','[]'::jsonb) AS permissions_json`).
 		Where("a.login_name IS NOT NULL")
 	if after != "" {
 		query = query.Where("a.id > ?::uuid", after)
@@ -261,7 +268,11 @@ func accountRows(ctx context.Context, db *gorm.DB, after string, limit, page int
 		if err := json.Unmarshal(row.RoleJSON, &roles); err != nil {
 			return nil, paging, err
 		}
-		out = append(out, Account{ID: row.ID, Version: row.Version, LoginName: row.LoginName, Active: row.Active, Roles: roles})
+		permissions := []string{}
+		if err := json.Unmarshal(row.PermissionsJSON, &permissions); err != nil {
+			return nil, paging, err
+		}
+		out = append(out, Account{ID: row.ID, Version: row.Version, LoginName: row.LoginName, Active: row.Active, Roles: roles, CommunityPermissions: permissions})
 	}
 	return out, paging, nil
 }

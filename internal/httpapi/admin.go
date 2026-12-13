@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
@@ -106,6 +107,31 @@ func RegisterAdmin(r *gin.Engine, service AdminService) error {
 		}
 		adminResult(c, http.StatusOK, out)
 	})
+	if writer, ok := service.(interface {
+		ChangeCommunityPermissions(context.Context, string, string, string, string, adminauth.CommunityPermissionsInput) (adminauth.Account, error)
+	}); ok {
+		group.PUT("/accounts/:id/community-permissions", func(c *gin.Context) {
+			token, ok := bearer(c)
+			if !ok {
+				return
+			}
+			key, ok := idempotency(c)
+			if !ok {
+				return
+			}
+			var in adminauth.CommunityPermissionsInput
+			if strictJSON(c, &in) != nil {
+				adminError(c, command.ErrInvalid)
+				return
+			}
+			out, err := writer.ChangeCommunityPermissions(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in)
+			if err != nil {
+				adminError(c, err)
+				return
+			}
+			adminResult(c, http.StatusOK, out)
+		})
+	}
 	group.POST("/sessions", func(c *gin.Context) {
 		if !sameOriginSession(c) {
 			adminError(c, adminauth.ErrForbidden)
@@ -206,7 +232,7 @@ func strictJSON(c *gin.Context, target any) error {
 			return adminauth.ErrInvalid
 		}
 		var raw json.RawMessage
-		if decoder.Decode(&raw) != nil || string(raw) == "null" {
+		if decoder.Decode(&raw) != nil || string(raw) == "null" || !jsontext.Value(raw).IsValid() {
 			return adminauth.ErrInvalid
 		}
 		fields[name] = raw

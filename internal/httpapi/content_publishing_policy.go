@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 
@@ -24,7 +25,8 @@ func RegisterContentPublishingPolicy(r *gin.Engine, s ContentPublishingPolicyAPI
 	}
 	group := r.Group("/api/v1", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		if len(c.Request.URL.Query()) != 0 {
+		query, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if err != nil || (len(query) != 0 && (len(query) != 1 || len(query["version"]) != 1 || query.Get("version") != "2")) {
 			returnInvalid(c)
 			c.Abort()
 		}
@@ -51,7 +53,7 @@ func RegisterContentPublishingPolicy(r *gin.Engine, s ContentPublishingPolicyAPI
 			return
 		}
 		var input publishingpolicy.SaveInput
-		if strictJSON(c, &input) != nil {
+		if strictJSON(c, &input) != nil || (input.GuideRequiresVerification != nil) != (c.Query("version") == "2") {
 			returnInvalid(c)
 			return
 		}
@@ -64,6 +66,10 @@ func RegisterContentPublishingPolicy(r *gin.Engine, s ContentPublishingPolicyAPI
 func publishingPolicyResult(c *gin.Context, out publishingpolicy.Snapshot, err error) {
 	if err != nil {
 		adminError(c, err)
+		return
+	}
+	if c.Query("version") == "2" {
+		adminResult(c, http.StatusOK, publishingpolicy.VersionTwo(out))
 		return
 	}
 	adminResult(c, http.StatusOK, out)
