@@ -89,10 +89,14 @@ type FavoriteState struct {
 	Favorited bool   `json:"favorited"`
 }
 
+func validFavoriteKind(kind string) bool {
+	return kind == "guide" || contentquery.ValidInteractionKind(kind)
+}
+
 // SetFavorite 使用命令回执和账号锁串行化同一人的状态切换；取消不依赖原目标存续。
 func (s *Service) SetFavorite(ctx context.Context, token, key, rid, kind, id string, active bool) (out FavoriteState, err error) {
 	defer s.done("favorite.set", rid, time.Now(), &err)
-	if !contentquery.ValidInteractionKind(kind) || !validID(id) {
+	if !validFavoriteKind(kind) || !validID(id) {
 		return out, command.ErrInvalid
 	}
 	if active {
@@ -106,10 +110,14 @@ func (s *Service) SetFavorite(ctx context.Context, token, key, rid, kind, id str
 	}
 	d := command.Definition{Kind: "favorite.set", Method: method, ResourcePath: "/api/v1/me/favorites/" + kind + "/" + id, ActorKind: "student", Access: command.Restricted, RetainReceipt: true}
 	d.Discover = func(ctx context.Context, db *gorm.DB, _ command.Subject) (command.Discovery, error) {
-		if active {
-			return discoverTarget(ctx, db, kind, id)
+		if !active && kind != "guide" {
+			return command.Discovery{}, nil
 		}
-		return command.Discovery{}, nil
+		plan, err := discoverTarget(ctx, db, kind, id)
+		if !active && errors.Is(err, command.ErrNotFound) {
+			return command.Discovery{}, nil
+		}
+		return plan, err
 	}
 	d.Authorize = func(ctx context.Context, tx *command.Tx) error {
 		if !active {
@@ -192,7 +200,7 @@ func (s *Service) decode(v, actor, kind string) (out favoriteCursor, err error) 
 // Favorites 读取本人引用，再逐项复核当前目标权限，不让资料收藏绕过认证。
 func (s *Service) Favorites(ctx context.Context, token, rid, kind, cursor string, limit int) (out FavoritePage, err error) {
 	defer s.done("favorites.list", rid, time.Now(), &err)
-	if limit < 1 || limit > 50 || kind != "" && !contentquery.ValidInteractionKind(kind) {
+	if limit < 1 || limit > 50 || kind != "" && !validFavoriteKind(kind) {
 		return out, command.ErrInvalid
 	}
 	actor, e := account(ctx, s.db, token)
@@ -206,6 +214,9 @@ func (s *Service) Favorites(ctx context.Context, token, rid, kind, cursor string
 	q := s.db.WithContext(ctx).Where("account_id=?", actor)
 	if kind != "" {
 		q = q.Where("target_kind=?", kind)
+	} else {
+		// 保留已发布客户端无种类筛选的响应枚举，攻略使用显式种类。
+		q = q.Where("target_kind<>'guide'")
 	}
 	if after.ID != "" {
 		q = q.Where("(created_at,target_kind,target_id)<(?,?,?::uuid)", after.At, after.TargetKind, after.ID)

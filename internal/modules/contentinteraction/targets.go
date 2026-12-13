@@ -28,6 +28,11 @@ func discoverTarget(ctx context.Context, db *gorm.DB, kind, id string) (p comman
 		err = db.Select("id,owner_id").Where("id=?", id).Take(&row).Error
 		p.Accounts = []string{row.OwnerID}
 		p.Resources = []command.Resource{{Kind: command.WhisperPost, ID: id}}
+	case "guide":
+		var row entity.CommunityGuide
+		err = db.Select("id,owner_id").Where("id=?", id).Take(&row).Error
+		p.Accounts = []string{row.OwnerID}
+		p.Resources = []command.Resource{{Kind: command.Guide, ID: id}}
 	case "resource":
 		var row entity.ResourceMaterial
 		err = db.Select("id,category_id").Where("id=?", id).Take(&row).Error

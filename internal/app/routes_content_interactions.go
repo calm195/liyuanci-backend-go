@@ -10,6 +10,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/contentinteraction"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/guide"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 )
@@ -39,6 +40,12 @@ func registerContentInteractions(router *gin.Engine, public *PublicContentOption
 			}
 			out.Title = row.Title
 			out.Excerpt = excerpt(row.Body)
+		case "guide":
+			title, summary, err := guide.ReadInteractionSummary(ctx, d.WishDB, id)
+			if err != nil {
+				return out, err
+			}
+			out.Title, out.Excerpt = title, summary
 		case "resource":
 			if s.studentResources == nil {
 				return out, command.ErrUnavailable
@@ -78,6 +85,12 @@ func registerContentInteractions(router *gin.Engine, public *PublicContentOption
 			}
 			out.Title = row.Title
 			out.Excerpt = excerpt(row.Body)
+		case "guide":
+			title, summary, err := guide.ReadInteractionSummary(ctx, db, id)
+			if err != nil {
+				return out, err
+			}
+			out.Title, out.Excerpt = title, summary
 		case "resource":
 			if s.studentResources == nil {
 				return out, command.ErrUnavailable

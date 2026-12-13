@@ -33,6 +33,7 @@ SUITES = {
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
     'collection_events': ('./internal/app', ('TestPostgresCollectionEvents',)),
     'community_guide_drafts': ('./internal/app', ('TestPostgresCommunityGuideDrafts',)),
+    'community_guides': ('./internal/app', ('TestPostgresCommunityGuideInteractions',)),
     'feedback': ('./internal/app', ('TestPostgresFeedback',)),
     'publishing_policy': ('./internal/app', ('TestPostgresContentPublishingPolicy',)),
     'image_conversion': ('./internal/app', ('TestPostgresImageConversion',)),
