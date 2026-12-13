@@ -374,6 +374,43 @@ func TestStorySharing(t *testing.T) {
 			t.Fatal("故事批准未公开", out)
 		}
 	}
+	t.Run("已履约心愿隐藏和改稿不影响公开故事", func(t *testing.T) {
+		f := matched()
+		complete(f)
+		submit(f, "原有已履约故事")
+		scan("story", f.w.ID)
+		before, err := wishes.Story(ctx, "", "initial-story", f.w.ID)
+		must(err)
+		admin, err := moderation.NewAdminWishContent(reviews, wishes)
+		must(err)
+		hidden := true
+		revision := int64(0)
+		_, err = admin.SetVisibility(ctx, adminToken, uuid.NewString(), "hide-fulfilled", f.w.ID,
+			moderation.VisibilityInput{Hidden: &hidden, ExpectedRevision: &revision, Reason: "隐藏原心愿并保留故事"})
+		must(err)
+		draft, err := wishes.Update(ctx, f.owner, uuid.NewString(), "edit-fulfilled", f.w.ID, wish.UpdateInput{
+			ContentInput:    wish.ContentInput{Category: "help", Campus: "wushan", Title: "已履约的已审更新", Body: "更新原心愿说明"},
+			ExpectedVersion: wishRow(f.w.ID).Version,
+		})
+		must(err)
+		_, err = wishes.Submit(ctx, f.owner, uuid.NewString(), "submit-fulfilled", f.w.ID, draft.Version, draft.ContentVersion)
+		must(err)
+		pending, err := wishes.Story(ctx, "", "pending-associated-story", f.w.ID)
+		must(err)
+		if pending.Title != before.Title || pending.Body != before.Body {
+			t.Fatalf("改稿未审时改变公开故事：%+v", pending)
+		}
+		scan("wish", f.w.ID)
+		after, err := wishes.Story(ctx, "", "approved-associated-story", f.w.ID)
+		must(err)
+		if after.Title != "已履约的已审更新" || after.Body != before.Body || after.ContentVersion != before.ContentVersion ||
+			!wishRow(f.w.ID).OperationalHidden || wishRow(f.w.ID).State != "fulfilled" {
+			t.Fatalf("修改原心愿后还愿故事语义不正确：%+v", after)
+		}
+		if _, err = wishes.Detail(ctx, f.helper, "hidden-original-link", f.w.ID); err != command.ErrNotFound {
+			t.Fatalf("故事原心愿链接仍可读：%v", err)
+		}
+	})
 	t.Run("确认实现原子取消与普通回退保留原人", func(t *testing.T) {
 		f := matched()
 		a := send(f, "普通命中 待审")

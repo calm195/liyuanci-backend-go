@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"gorm.io/gorm"
@@ -58,6 +59,12 @@ func buildWhisperServices(ctx context.Context, runtime *apiRuntime) (out *whispe
 	if err != nil {
 		return nil, err
 	}
+	if cfg.FixedAnonymousNames && cfg.Enabled {
+		occupancy := filepath.Join(filepath.Dir(cfg.JournalFile), "anonymous-codes")
+		if err = a.service.ConfigureAnonymousNames(ctx, occupancy); err != nil {
+			return nil, err
+		}
+	}
 	if _, err = a.service.Configuration(ctx, ""); err != nil {
 		return nil, err
 	}
@@ -76,7 +83,7 @@ func buildWhisperServices(ctx context.Context, runtime *apiRuntime) (out *whispe
 			spec.db,
 			log,
 			r.codec,
-			moderation.Config{Command: command.Config(cfg.Command), CursorKey: cfg.GovernanceKey, MaxEntries: 100},
+			moderation.Config{Command: command.Config(cfg.Command), CursorKey: cfg.GovernanceKey, MaxEntries: 100, PauseVisibility: cfg.PauseCommunityVisibility},
 		)
 		if err != nil {
 			return nil, err

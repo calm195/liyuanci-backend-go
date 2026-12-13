@@ -19,9 +19,10 @@ import (
 
 // Config 显式提供技术预算和独立游标密钥，不隐含生产规则。
 type Config struct {
-	Command    command.Config
-	CursorKey  []byte
-	MaxEntries int
+	Command         command.Config
+	CursorKey       []byte
+	MaxEntries      int
+	PauseVisibility bool
 }
 
 // Service 借用应用连接池，每次操作复核后台会话和岗位，不拥有数据库或密钥服务生命周期。
@@ -70,6 +71,7 @@ func safe(err error) error {
 		command.ErrNotFound,
 		command.ErrVersionConflict,
 		command.ErrIdempotencyConflict,
+		command.ErrModeUnavailable,
 		command.ErrConflict,
 		command.ErrRetry,
 		command.ErrInternal,

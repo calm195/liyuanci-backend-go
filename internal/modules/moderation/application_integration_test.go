@@ -276,6 +276,133 @@ func TestApplicationMatching(t *testing.T) {
 			t.Fatal("会话数量错误", n)
 		}
 	}
+	t.Run("无应愿心愿的收藏保留最近已审标题", func(t *testing.T) {
+		readerID, reader := student()
+		_, owner := student()
+		w := published(owner)
+		prior, err := wishes.Detail(ctx, reader, "reference-public", w.ID)
+		must(err)
+		must(root.Create(&entity.ContentFavorite{AccountID: readerID, TargetKind: "wish", TargetID: w.ID}).Error)
+		adminContent, err := moderation.NewAdminWishContent(reviews, wishes)
+		must(err)
+		hidden := true
+		baseline := int64(0)
+		_, err = adminContent.SetVisibility(ctx, adminToken, uuid.NewString(), "hide-favorite", w.ID,
+			moderation.VisibilityInput{Hidden: &hidden, ExpectedRevision: &baseline, Reason: "隐藏保留引用"})
+		must(err)
+		_, err = wishes.Update(ctx, owner, uuid.NewString(), "edit-favorite", w.ID, wish.UpdateInput{
+			ContentInput:    wish.ContentInput{Category: "other", Campus: "wushan", Title: "待审标题", Body: "待审正文"},
+			ExpectedVersion: wishRow(w.ID).Version,
+		})
+		must(err)
+		title, err := wishes.FavoriteReferenceTitle(ctx, reader, "read-favorite", w.ID)
+		must(err)
+		if prior.Public == nil || title != prior.Public.Title {
+			t.Fatalf("收藏标题泄露待审改稿或丢失已审值：%q", title)
+		}
+		_, stranger := student()
+		if _, err = wishes.FavoriteReferenceTitle(ctx, stranger, "read-without-favorite", w.ID); err != command.ErrNotFound {
+			t.Fatalf("无收藏会话获得隐藏标题：%v", err)
+		}
+	})
+	t.Run("隐藏心愿改稿与原应愿继续办理", func(t *testing.T) {
+		_, owner := student()
+		_, helper := student()
+		_, reader := student()
+		w := published(owner)
+		a := apply(helper, w, "继续处理原应愿")
+		scan("application", a.ID)
+		old := wishRow(w.ID)
+		adminContent, err := moderation.NewAdminWishContent(reviews, wishes)
+		must(err)
+		hidden, shown := true, false
+		first := int64(0)
+		hideKey := uuid.NewString()
+		originalHide := moderation.VisibilityInput{Hidden: &hidden, ExpectedRevision: &first, Reason: "暂时隐藏"}
+		operated, err := adminContent.SetVisibility(ctx, adminToken, hideKey, "hide", w.ID, originalHide)
+		must(err)
+		pausedReviews, err := moderation.New(adminDB, logger, codec,
+			moderation.Config{Command: cfg, CursorKey: []byte(strings.Repeat("b", 32)), MaxEntries: 100, PauseVisibility: true})
+		must(err)
+		paused, err := moderation.NewAdminWishContent(pausedReviews, wishes)
+		must(err)
+		detail, err := paused.Detail(ctx, adminToken, "read-paused", w.ID, 0)
+		must(err)
+		if !detail.Hidden || detail.CanManageVisibility || len(detail.VisibilityHistory) != 1 ||
+			!detail.VisibilityHistory[0].Hidden || detail.VisibilityHistory[0].Reason != originalHide.Reason {
+			t.Fatal("暂停时未保留隐藏和授权操作记录", detail.VisibilityHistory)
+		}
+		replayed, err := paused.SetVisibility(ctx, adminToken, hideKey, "replay-paused", w.ID, originalHide)
+		must(err)
+		if replayed != operated {
+			t.Fatal("暂停时原回执变化", replayed)
+		}
+		_, err = paused.SetVisibility(ctx, adminToken, uuid.NewString(), "new-paused", w.ID,
+			moderation.VisibilityInput{Hidden: &shown, ExpectedRevision: &operated.Revision, Reason: "暂停时尝试恢复"})
+		if err != command.ErrModeUnavailable {
+			t.Fatalf("暂停仍接受运营新写：%v", err)
+		}
+		if _, err = wishes.Detail(ctx, owner, "old-link", w.ID); err != command.ErrNotFound {
+			t.Fatalf("作者仍能从旧链接读取: %v", err)
+		}
+		if _, err = wishes.Apply(ctx, reader, uuid.NewString(), "apply-hidden", w.ID,
+			wish.ApplicationInput{Message: "新应愿不应进入队列", WishContentVersion: w.ContentVersion}); err != command.ErrForbidden {
+			t.Fatalf("新应愿的隐藏屏障错误: %v", err)
+		}
+		recent, err := wishes.OwnDetail(ctx, owner, "owner-hidden", w.ID)
+		must(err)
+		if !recent.Hidden || !recent.LimitedRevision || recent.OwnContent == nil {
+			t.Fatalf("本人详情没有隐藏改稿入口: %+v", recent)
+		}
+		draft, err := wishes.Update(ctx, owner, uuid.NewString(), "edit-hidden", w.ID, wish.UpdateInput{
+			ContentInput:    wish.ContentInput{Category: "help", Campus: "wushan", Title: "改稿后的标题", Body: "改稿正文"},
+			ExpectedVersion: recent.Version,
+		})
+		must(err)
+		if row := wishRow(w.ID); row.CurrentContentVersion != old.CurrentContentVersion || row.RevisionContentVersion == nil ||
+			row.State != "published" || !row.ExpiresAt.Equal(*old.ExpiresAt) || draft.ContentVersion == row.CurrentContentVersion {
+			t.Fatalf("改稿覆盖了已审正文或原约定: %+v %+v", row, draft)
+		}
+		_, err = wishes.SubmitForPublication(ctx, owner, uuid.NewString(), "submit-hidden", w.ID, draft.Version, draft.ContentVersion)
+		must(err)
+		page, err := wishes.Applications(ctx, owner, "applications-hidden", w.ID, wish.ApplicationQuery{Limit: 20})
+		must(err)
+		if len(page.Items) != 1 || page.Items[0].ID != a.ID {
+			t.Fatalf("审核期间原应愿不可办: %+v", page.Items)
+		}
+		scan("wish", w.ID)
+		revised := wishRow(w.ID)
+		if revised.CurrentContentVersion != draft.ContentVersion || revised.RevisionContentVersion != nil ||
+			!revised.OperationalHidden || appRow(a.ID).Status != "active" || !revised.ExpiresAt.Equal(*old.ExpiresAt) {
+			t.Fatalf("审核通过变更隐藏、期限、应愿或版本不正确: %+v", revised)
+		}
+		original := accept(owner, w, a.ID)
+		if wishRow(w.ID).State != "matching" {
+			t.Fatal("仍有效的应愿未能完成匹配")
+		}
+		after, err := wishes.OwnDetail(ctx, owner, "edit-matching", w.ID)
+		must(err)
+		second, err := wishes.Update(ctx, owner, uuid.NewString(), "save-matching", w.ID, wish.UpdateInput{
+			ContentInput:    wish.ContentInput{Category: "help", Campus: "wushan", Title: "保持匹配后的标题", Body: "修改说明"},
+			ExpectedVersion: after.Version,
+		})
+		must(err)
+		_, err = wishes.Submit(ctx, owner, uuid.NewString(), "submit-matching", w.ID, second.Version, second.ContentVersion)
+		must(err)
+		scan("wish", w.ID)
+		conv, err := chats.Conversations(ctx, helper, "retained-conversation", chat.Query{Limit: 20})
+		must(err)
+		if len(conv.Items) != 1 || conv.Items[0].ID != original.ConversationID || conv.Items[0].WishTitle != "保持匹配后的标题" ||
+			wishRow(w.ID).State != "matching" {
+			t.Fatalf("匹配或会话的最新已审标题丢失: %+v", conv.Items)
+		}
+		_, err = adminContent.SetVisibility(ctx, adminToken, uuid.NewString(), "restore", w.ID,
+			moderation.VisibilityInput{Hidden: &shown, ExpectedRevision: &operated.Revision, Reason: "恢复原关系"})
+		must(err)
+		if wishRow(w.ID).OperationalHidden {
+			t.Fatal("恢复命令未提交")
+		}
+	})
 	t.Run("留言码点与本人资格状态", func(t *testing.T) {
 		owner, token := student()
 		_, applicant := student()
@@ -1022,6 +1149,111 @@ func TestApplicationMatching(t *testing.T) {
 		}
 		checkCounts(w.ID, 0, 0)
 		accept(owner, w, a.ID)
+	})
+	t.Run("广场单卡复核复用公开列表并保留登录互动状态", func(t *testing.T) {
+		_, owner := student()
+		_, reader := student()
+		w := published(owner)
+		a := apply(reader, w, "广场复核样例")
+		scan("application", a.ID)
+		_, err := wishes.SetSupport(ctx, reader, "plaza-support", w.ID, true)
+		must(err)
+		operational, err := moderation.NewAdminWishContent(reviews, wishes)
+		must(err)
+		initialRevision, hidden, shown := int64(0), true, false
+		hide, err := operational.SetVisibility(ctx, adminToken, uuid.NewString(), "plaza-hide", w.ID,
+			moderation.VisibilityInput{Hidden: &hidden, ExpectedRevision: &initialRevision, Reason: "临时隐藏夹具"})
+		must(err)
+		own, err := wishes.OwnDetail(ctx, owner, "plaza-own", w.ID)
+		must(err)
+		draft, err := wishes.Update(ctx, owner, uuid.NewString(), "plaza-revision", w.ID, wish.UpdateInput{
+			ContentInput:    wish.ContentInput{Category: "help", Campus: "wushan", Title: "改稿后的标题", Body: "待审核正文"},
+			ExpectedVersion: own.Version,
+		})
+		must(err)
+		if draft.ContentVersion == w.ContentVersion || wishRow(w.ID).State != "published" {
+			t.Fatal("夹具未保留公开旧版本", draft)
+		}
+		_, err = wishes.SubmitForPublication(ctx, owner, uuid.NewString(), "plaza-submit", w.ID, draft.Version, draft.ContentVersion)
+		must(err)
+		_, err = operational.SetVisibility(ctx, adminToken, uuid.NewString(), "plaza-restore", w.ID,
+			moderation.VisibilityInput{Hidden: &shown, ExpectedRevision: &hide.Revision, Reason: "恢复已审版本"})
+		must(err)
+
+		router := httpapi.New(logger, nil)
+		must(httpapi.RegisterWishes(router, wishes))
+		request := func(path, token string) *httptest.ResponseRecorder {
+			t.Helper()
+			req := httptest.NewRequest("GET", path, nil)
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			out := httptest.NewRecorder()
+			router.ServeHTTP(out, req)
+			return out
+		}
+		path := "/api/v1/wishes/" + w.ID + "?projection=plaza"
+		for _, role := range []struct {
+			token     string
+			owner     bool
+			supported bool
+		}{{owner, true, false}, {reader, false, true}, {"", false, false}} {
+			got := request(path, role.token)
+			if got.Code != 200 || strings.Contains(got.Body.String(), "待审核正文") ||
+				strings.Contains(got.Body.String(), `"own_content"`) || strings.Contains(got.Body.String(), `"participant"`) {
+				t.Fatalf("压缩投影暴露私有视图或请求失败：%d %s", got.Code, got.Body.String())
+			}
+			var payload struct{ Data wish.PlazaCard }
+			must(json.Unmarshal(got.Body.Bytes(), &payload))
+			card := payload.Data
+			if card.Projection != "plaza" || card.ID != w.ID || card.State != wish.Published ||
+				card.ContentVersion != w.ContentVersion || card.IsOwner != role.owner ||
+				card.Public.Body != "合成招募心愿" || card.Public.Support == nil ||
+				card.Public.SupportCount != 1 || card.Public.Supported != role.supported || card.Public.ViewCount != 0 ||
+				card.AllowedActions == nil || len(card.AllowedActions) != 0 {
+				t.Fatal("公开正文、版本或互动状态错误", card)
+			}
+			listed := request("/api/v1/wishes?limit=50", role.token)
+			var page struct{ Data wish.PublicPage }
+			if listed.Code != 200 {
+				t.Fatalf("公开列表请求失败：%d %s", listed.Code, listed.Body.String())
+			}
+			must(json.Unmarshal(listed.Body.Bytes(), &page))
+			var original wish.PublicContent
+			for _, item := range page.Data.Items {
+				if item.ID == w.ID {
+					original = item
+					break
+				}
+			}
+			listJSON, err := json.Marshal(original)
+			must(err)
+			cardJSON, err := json.Marshal(card.Public)
+			must(err)
+			if string(listJSON) != string(cardJSON) {
+				t.Fatalf("单卡和列表投影不同：%s %s", listJSON, cardJSON)
+			}
+		}
+		var views int64
+		must(root.Model(&entity.WishDetailView{}).Where("wish_id=?", w.ID).Count(&views).Error)
+		if views != 0 {
+			t.Fatal("广场复核增加了正文浏览量", views)
+		}
+		for _, suffix := range []string{"&view=1", "&projection=plaza"} {
+			if got := request(path+suffix, owner); got.Code != 400 {
+				t.Fatalf("歧义投影请求应拒绝：%d %s", got.Code, got.Body.String())
+			}
+		}
+		must(root.Model(&entity.Wish{}).Where("id=?", w.ID).Update("operational_hidden", true).Error)
+		if got := request(path, owner); got.Code != 404 {
+			t.Fatalf("隐藏卡未移除：%d %s", got.Code, got.Body.String())
+		}
+		must(root.Model(&entity.Wish{}).Where("id=?", w.ID).Updates(map[string]any{
+			"operational_hidden": false, "expires_at": time.Now().Add(-time.Minute),
+		}).Error)
+		if got := request(path, reader); got.Code != 404 {
+			t.Fatalf("到期卡未移除：%d %s", got.Code, got.Body.String())
+		}
 	})
 	t.Run("真实HTTP六路由及严格输入", func(t *testing.T) {
 		_, owner := student()

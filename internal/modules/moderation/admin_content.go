@@ -20,7 +20,8 @@ const adminContentPageSize = 20
 
 // AdminContentQuery 是内容管理的筛选项，日期范围为左闭右开。
 type AdminContentQuery struct {
-	IncludeStats                      bool `json:"include_stats,omitempty"`
+	Visibility                        string `json:"visibility,omitempty"`
+	IncludeStats                      bool   `json:"include_stats,omitempty"`
 	Keyword, State, Requester, Helper string
 	From, Until                       time.Time
 	Cursor                            string `json:"-"`
@@ -29,15 +30,18 @@ type AdminContentQuery struct {
 
 // AdminContentSummary 是管理列表白名单。树洞记录始终省略账号关联。
 type AdminContentSummary struct {
-	Stats       *AdminContentStats `json:"stats,omitempty" gorm:"-"`
-	ID          string             `json:"id"`
-	Title       string             `json:"title"`
-	State       string             `json:"state"`
-	CreatedAt   time.Time          `json:"created_at"`
-	PublishedAt *time.Time         `json:"published_at"`
-	Requester   string             `json:"requester"`
-	Helper      string             `json:"helper"`
-	MatchedAt   *time.Time         `json:"matched_at"`
+	Hidden             bool               `json:"hidden"`
+	VisibilityRevision int64              `json:"visibility_revision"`
+	PublicVisible      bool               `json:"public_visible" gorm:"-"`
+	Stats              *AdminContentStats `json:"stats,omitempty" gorm:"-"`
+	ID                 string             `json:"id"`
+	Title              string             `json:"title"`
+	State              string             `json:"state"`
+	CreatedAt          time.Time          `json:"created_at"`
+	PublishedAt        *time.Time         `json:"published_at"`
+	Requester          string             `json:"requester"`
+	Helper             string             `json:"helper"`
+	MatchedAt          *time.Time         `json:"matched_at"`
 }
 
 // AdminContentStats 是显式 include=stats 协商的公开可见互动数，零和不可用分开表示。
@@ -83,6 +87,9 @@ type AdminPublicationText struct {
 
 // AdminContentDetail 提供故事链路或分页评论以及当前可导出状态。
 type AdminContentDetail struct {
+	CanManageVisibility bool               `json:"can_manage_visibility"`
+	VisibilityReason    string             `json:"visibility_reason,omitempty"`
+	VisibilityHistory   []VisibilityAction `json:"visibility_history,omitempty"`
 	AdminContentSummary
 	ApplicationCount int64                  `json:"application_count"`
 	CommentCount     int64                  `json:"comment_count"`
@@ -152,7 +159,7 @@ func (s *AdminContent) normalize(q *AdminContentQuery) error {
 		}
 		states = []string{"", "draft", "scanning", "review_pending", "rejected", "published", "withdrawn", "cancelled", "isolated", "restricted"}
 	}
-	if !slices.Contains(states, q.State) || q.Page < 0 || q.Page > 1000000 || q.Page > 0 && q.Cursor != "" {
+	if !slices.Contains([]string{"", "all", "hidden", "listed"}, q.Visibility) || !slices.Contains(states, q.State) || q.Page < 0 || q.Page > 1000000 || q.Page > 0 && q.Cursor != "" {
 		return command.ErrInvalid
 	}
 	return nil
@@ -239,6 +246,7 @@ func (s *AdminContent) List(ctx context.Context, token, rid string, q AdminConte
 						return nil
 					}
 					row.Title = p.title
+					row.PublicVisible = !row.Hidden && row.State == "published" && p.original != nil
 					if q.IncludeStats {
 						row.Stats, e = s.statistics(ctx, db, now, row.ID)
 						if e != nil {
@@ -277,6 +285,7 @@ func (s *AdminContent) numberedContent(ctx context.Context, db *gorm.DB, now tim
 				return out, e
 			}
 			out.Items[i].Title = p.title
+			out.Items[i].PublicVisible = !out.Items[i].Hidden && out.Items[i].State == "published" && p.original != nil
 		}
 	} else {
 		// 关键词搜索先用 SQL 过滤可能匹配的公开文本，再以当前公开资格复核。
@@ -304,6 +313,7 @@ func (s *AdminContent) numberedContent(ctx context.Context, db *gorm.DB, now tim
 					continue
 				}
 				row.Title = p.title
+				row.PublicVisible = !row.Hidden && row.State == "published" && p.original != nil
 				if count >= start && count < start+adminContentPageSize {
 					out.Items = append(out.Items, row)
 				}
@@ -366,13 +376,25 @@ func (s *AdminContent) DetailWithStats(ctx context.Context, token, rid, id strin
 			return e
 		}
 		row.Title = p.title
+		row.PublicVisible = !row.Hidden && row.State == "published" && p.original != nil
 		if includeStats {
 			row.Stats, e = s.statistics(ctx, db, now, id)
 			if e != nil {
 				return e
 			}
 		}
+		reason, e := s.visibilityReason(ctx, db, id, row.VisibilityRevision)
+		if e != nil {
+			return e
+		}
+		history, e := s.visibilityHistory(ctx, db, id)
+		if e != nil {
+			return e
+		}
 		out = AdminContentDetail{
+			CanManageVisibility: !s.review.cfg.PauseVisibility,
+			VisibilityReason:    reason,
+			VisibilityHistory:   history,
 			AdminContentSummary: row,
 			Original:            p.original,
 			Story:               p.story,

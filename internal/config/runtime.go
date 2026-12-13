@@ -17,6 +17,8 @@ type Runtime struct {
 	// ObjectDirectory 仅供隔离集成本地对象适配器使用，正式环境仍使用供应商。
 	ObjectDirectory          string
 	JournalFile              string
+	FixedAnonymousNames      bool
+	PauseCommunityVisibility bool
 	WrapKey, RecoveryWrapKey []byte `json:"-"`
 	// Enabled 只控制树洞与胶囊模块，不关闭数据库任务、对象服务或其他业务。
 	Enabled bool

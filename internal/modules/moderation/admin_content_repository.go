@@ -14,7 +14,7 @@ func (s *AdminContent) summaries(db *gorm.DB, now time.Time) (q *gorm.DB, table,
 		table = "public.wishes"
 		state = "CASE WHEN c.state='published' AND c.expires_at<=? THEN 'expired' ELSE c.state END"
 		q = db.Table(table+" AS c").Select(
-			"c.id,c.created_at,c.published_at,("+state+") AS state,"+
+			"c.id,c.created_at,c.published_at,c.operational_hidden AS hidden,c.visibility_revision,("+state+") AS state,"+
 				"requester.nickname AS requester,COALESCE(helper.nickname,'') AS helper,m.started_at AS matched_at", now).
 			Joins("JOIN public.accounts requester ON requester.id=c.owner_id AND requester.lifecycle='active'").
 			Joins("LEFT JOIN public.matches m ON m.wish_id=c.id AND m.status='current'").
@@ -32,7 +32,7 @@ func (s *AdminContent) summaries(db *gorm.DB, now time.Time) (q *gorm.DB, table,
 			WHEN c.review_state='approved' THEN 'cancelled'
 			WHEN c.review_state='pending' THEN 'review_pending'
 			ELSE c.review_state END`
-		q = db.Table(table + " AS c").Select("c.id,c.created_at,c.published_at,(" + state + ") AS state").
+		q = db.Table(table + " AS c").Select("c.id,c.created_at,c.published_at,c.operational_hidden AS hidden,c.visibility_revision,(" + state + ") AS state").
 			Joins("JOIN public.accounts owner ON owner.id=c.owner_id AND owner.lifecycle='active'")
 	}
 	targetKind := "wish"
@@ -61,6 +61,12 @@ func (s *AdminContent) candidates(db *gorm.DB, filters AdminContentQuery, now ti
 
 func (s *AdminContent) filteredCandidates(db *gorm.DB, filters AdminContentQuery, now time.Time, after string) *gorm.DB {
 	q, table, state := s.summaries(db, now)
+	switch filters.Visibility {
+	case "hidden":
+		q = q.Where("c.operational_hidden")
+	case "listed":
+		q = q.Where("NOT c.operational_hidden")
+	}
 	if filters.State != "" {
 		if s.wishes != nil {
 			q = q.Where("("+state+")=?", now, filters.State)

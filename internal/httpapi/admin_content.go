@@ -99,6 +99,27 @@ func registerAdminContent(r *gin.Engine, path string, service *moderation.AdminC
 		}
 		adminResult(c, 200, out)
 	})
+	group.PUT("/:id/visibility", func(c *gin.Context) {
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		key, ok := idempotency(c)
+		if !ok {
+			return
+		}
+		var in moderation.VisibilityInput
+		if strictJSON(c, &in) != nil || c.Request.URL.RawQuery != "" {
+			adminError(c, command.ErrInvalid)
+			return
+		}
+		out, err := service.SetVisibility(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in)
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		adminResult(c, 200, out)
+	})
 	group.POST("/:id/export", func(c *gin.Context) {
 		token, ok := bearer(c)
 		if !ok {
@@ -137,6 +158,8 @@ func parseAdminContentQuery(raw string) (out moderation.AdminContentQuery, err e
 			out.IncludeStats = true
 		case "keyword":
 			out.Keyword = value
+		case "visibility":
+			out.Visibility = value
 		case "state":
 			out.State = value
 		case "requester":
