@@ -105,7 +105,7 @@ func (s *Service) discoverPosts(ctx context.Context, token string, q Query, week
 }
 
 func publicPostCandidates(db *gorm.DB, keyword string, hot, weekly bool, now time.Time) *gorm.DB {
-	q := db.Table("public.whisper_posts AS post").Where("post.published_content_version IS NOT NULL")
+	q := db.Table("public.whisper_posts AS post").Where("post.published_content_version IS NOT NULL AND NOT post.operational_hidden")
 	if keyword != "" {
 		q = q.Joins("JOIN public.whisper_post_versions v ON v.post_id=post.id AND v.content_version=post.published_content_version")
 		q = contentquery.Match(q, "COALESCE(v.public_title,'未命名悄悄话')", "v.public_body", keyword)

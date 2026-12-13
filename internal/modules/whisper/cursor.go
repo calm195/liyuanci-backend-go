@@ -13,10 +13,11 @@ import (
 )
 
 type cursor struct {
-	Score int64     `json:"score,omitempty"`
-	Scope string    `json:"scope"`
-	ID    string    `json:"id"`
-	At    time.Time `json:"at"`
+	Backward bool      `json:"backward,omitempty"`
+	Score    int64     `json:"score,omitempty"`
+	Scope    string    `json:"scope"`
+	ID       string    `json:"id"`
+	At       time.Time `json:"at"`
 }
 
 func keyed(key []byte, purpose string, value []byte) string {

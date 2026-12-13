@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -592,5 +593,99 @@ func TestPostgresWhisperText(t *testing.T) {
 	if retainedCount != beforeCount {
 		t.Fatal("拒绝回退仍改变业务数据数量")
 	}
+	t.Run("固定匿名码并发、注销解关联与恢复水位", func(t *testing.T) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		occupancy := t.TempDir()
+		must(os.Chmod(occupancy, 0700))
+		must(service.ConfigureAnonymousNames(ctx, occupancy))
+		newAccount := func() (id, session string) {
+			t.Helper()
+			id, session = uuid.NewString(), uuid.NewString()
+			must(admin.Exec("INSERT INTO public.accounts(id,nickname,verification) VALUES (?,'合成主体','verified')", id).Error)
+			hash := sha256.Sum256([]byte(session))
+			must(admin.Exec(`INSERT INTO public.sessions(id,account_id,token_hash,auth_epoch,expires_at)
+    VALUES (?,?,?,1,CURRENT_TIMESTAMP+interval '1 hour')`, uuid.NewString(), id, hash[:]).Error)
+			return
+		}
+		retired, retiredSession := newAccount()
+		surviving, survivingSession := newAccount()
+		before := int64(0)
+		must(admin.Raw("SELECT generation FROM public.anonymous_code_watermark").Scan(&before).Error)
+		type assigned struct {
+			value string
+			err   error
+		}
+		result := make(chan assigned, 2)
+		for range 2 {
+			go func() {
+				value, err := service.AnonymousName(ctx, retiredSession, "anonymous-concurrent")
+				result <- assigned{value, err}
+			}()
+		}
+		first, second := <-result, <-result
+		must(first.err)
+		must(second.err)
+		survivor, err := service.AnonymousName(ctx, survivingSession, "anonymous-survivor")
+		must(err)
+		if first.value != second.value || survivor == first.value || !strings.HasPrefix(first.value, "小鲤鱼") {
+			t.Fatalf("两设备或两个账号匿名码错误：%q %q %q", first.value, second.value, survivor)
+		}
+		must(admin.Exec("DELETE FROM public.sessions WHERE account_id=?", retired).Error)
+		must(admin.Exec("DELETE FROM public.accounts WHERE id=?", retired).Error)
+		if _, err = service.AnonymousName(ctx, retiredSession, "anonymous-retired"); !errors.Is(err, command.ErrUnauthenticated) {
+			t.Fatalf("注销会话仍能取码：%v", err)
+		}
+		var code, afterGeneration int64
+		must(admin.Raw("SELECT anonymous_code_generation FROM public.accounts WHERE id=?", surviving).Scan(&code).Error)
+		must(admin.Raw("SELECT generation FROM public.anonymous_code_watermark").Scan(&afterGeneration).Error)
+		// 模拟尚未续回分配事务的旧库，保持在备份之外的发行水位文件。
+		must(admin.Exec("UPDATE public.accounts SET anonymous_code=NULL,anonymous_code_generation=NULL WHERE id=?", surviving).Error)
+		must(admin.Exec("UPDATE public.anonymous_code_watermark SET generation=?", before).Error)
+		cfg.Enabled = true
+		restored, err := whisper.NewService(api, log, codec, catalog, admission, fixtureReview{log}, cfg)
+		must(err)
+		if err = restored.ConfigureAnonymousNames(ctx, occupancy); !errors.Is(err, command.ErrUnavailable) {
+			t.Fatalf("旧水位数据库仍允许固定署名：%v", err)
+		}
+		// 模拟数据库恢复日志续回仍存续账号的映射。退役账号不恢复关联。
+		must(admin.Exec("UPDATE public.accounts SET anonymous_code=?,anonymous_code_generation=? WHERE id=?",
+			strings.TrimPrefix(survivor, "小鲤鱼"), code, surviving).Error)
+		must(admin.Exec("UPDATE public.anonymous_code_watermark SET generation=?", afterGeneration).Error)
+		must(restored.ConfigureAnonymousNames(ctx, occupancy))
+		name, err := restored.AnonymousName(ctx, survivingSession, "anonymous-restored")
+		must(err)
+		if name != survivor {
+			t.Fatal("恢复时改变了存续账号匿名码")
+		}
+		archive := filepath.Join(occupancy, ".reservations")
+		backup, err := os.ReadFile(archive)
+		must(err)
+		// 退役码没有账号关联，故意删去其占用而保持两侧发行水位。
+		retiredCode := strings.TrimPrefix(first.value, "小鲤鱼")
+		corrupt := strings.Replace(string(backup), "\n"+retiredCode, "", 1)
+		if corrupt == string(backup) {
+			t.Fatal("归档未保存退役码")
+		}
+		must(os.WriteFile(archive, []byte(corrupt), 0600))
+		if _, err := restored.AnonymousName(ctx, survivingSession, "anonymous-corrupt"); !errors.Is(err, command.ErrUnavailable) {
+			t.Fatalf("占用归档缺失已退役代码时仍可读码：%v", err)
+		}
+		if err := restored.ConfigureAnonymousNames(ctx, occupancy); !errors.Is(err, command.ErrUnavailable) {
+			t.Fatalf("占用归档缺失已退役代码时仍可启动：%v", err)
+		}
+		must(os.WriteFile(archive, backup, 0600))
+		must(restored.ConfigureAnonymousNames(ctx, occupancy))
+		_, rejoined := newAccount()
+		name, err = restored.AnonymousName(ctx, rejoined, "anonymous-rejoined")
+		must(err)
+		if name == first.value || name == survivor {
+			t.Fatal("重新注册复用了退役或存续账号的旧码")
+		}
+	})
 	t.Log("真实PostgreSQL与API运行角色验证通过；审核批准、资料和KMS为隔离合成夹具，未启用模块")
 }

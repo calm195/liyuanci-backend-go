@@ -175,31 +175,11 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 	if e != nil {
 		return out, e
 	}
-	var identity PublicIdentity
-	if json.Unmarshal(a.version.PublicIdentity, &identity) != nil || identity.Mode != a.version.IdentityMode ||
-		!slices.Contains([]string{"anonymous", "semi", "named"}, identity.Mode) {
-		return out, command.ErrNotFound
-	}
-	if isPublicationRead(ctx) {
-		if e = publicationAlias(ctx, db, "comment", id); e != nil {
-			return out, e
-		}
-	} else {
-		var alias entity.WhisperAlias
-		if e = db.WithContext(ctx).Where("post_id=? AND actor_id=?", parent.post.ID, a.comment.AuthorID).Take(&alias).Error; e != nil {
-			return out, e
-		}
-	}
-	approvedNickname := identity.Label
-	identity.IsAuthor = a.comment.AuthorID == parent.post.OwnerID
-	identity, e = projectIdentity(identity, a.author.HideIdentityTags, c.Grades)
+	identity, e := s.publicCommentIdentity(ctx, db, a, parent, c)
 	if e != nil {
 		return out, e
 	}
-	// 只展示随当前评论版本审核通过的署名；旧版本继续展示经复核的标签。
-	if identity.Mode == "semi" && validText(approvedNickname, 1, 40) {
-		identity.Label = approvedNickname
-	}
+
 	out = PublicComment{
 		AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.author.Verification == "verified"),
 		RootCommentID:    a.comment.RootCommentID, ReplyToCommentID: a.comment.ReplyToCommentID,
@@ -222,23 +202,26 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 		}
 	}
 	if a.comment.ReplyToCommentID != nil {
-		var target entity.WhisperComment
-		if e = db.WithContext(ctx).Select("id,author_id").Where("id=? AND lifecycle='active'", *a.comment.ReplyToCommentID).Take(&target).Error; e == nil {
-			var n int64
-			if e = visibleCommentsQuery(ctx, db, parent.post.ID, parent.post.CurrentContentVersion, now).Where("c.id=?", target.ID).Count(&n).Error; e != nil {
-				return PublicComment{}, e
-			}
-			if n == 1 {
-				if target.AuthorID == parent.post.OwnerID {
-					out.ReplyToLabel = "帖主"
-				} else {
-					out.ReplyToLabel = "树洞旅人"
-				}
-			}
-		} else if !errors.Is(e, gorm.ErrRecordNotFound) {
+		targetID := *a.comment.ReplyToCommentID
+		var visible int64
+		if e = visibleCommentsQuery(ctx, db, parent.post.ID, parent.post.CurrentContentVersion, now).Where("c.id=?", targetID).Count(&visible).Error; e != nil {
 			return PublicComment{}, e
 		}
+		if visible == 1 {
+			target, e := loadComment(ctx, db, targetID)
+			if e != nil {
+				return PublicComment{}, e
+			}
+			name, e := s.publicCommentIdentity(ctx, db, target, parent, c)
+			if e != nil && !errors.Is(e, command.ErrNotFound) {
+				return PublicComment{}, e
+			}
+			if e == nil {
+				out.ReplyToLabel = name.Label
+			}
+		}
 	}
+
 	out.NoticeCodes, out.NoticeText, e = publicSchoolNotice(ctx, db, out.SchoolRelated, "whisper_comment", id,
 		a.version.ContentRegistryID, a.version.ContentVersion, a.version.ReviewTaskID)
 	if e != nil {
@@ -249,6 +232,37 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 		out.AllowedActions = append(out.AllowedActions, "whisperReportCreate")
 	}
 	return out, nil
+}
+
+func (s *Service) publicCommentIdentity(ctx context.Context, db *gorm.DB, a commentAggregate, parent aggregate, c CatalogSnapshot) (PublicIdentity, error) {
+	id := a.comment.ID
+	var identity PublicIdentity
+	var e error
+	if json.Unmarshal(a.version.PublicIdentity, &identity) != nil || identity.Mode != a.version.IdentityMode ||
+		!slices.Contains([]string{"anonymous", "semi", "named"}, identity.Mode) {
+		return PublicIdentity{}, command.ErrNotFound
+	}
+	if isPublicationRead(ctx) {
+		if e = publicationAlias(ctx, db, "comment", id); e != nil {
+			return PublicIdentity{}, e
+		}
+	} else {
+		var alias entity.WhisperAlias
+		if e = db.WithContext(ctx).Where("post_id=? AND actor_id=?", parent.post.ID, a.comment.AuthorID).Take(&alias).Error; e != nil {
+			return PublicIdentity{}, e
+		}
+	}
+	approvedNickname := identity.Label
+	identity.IsAuthor = a.comment.AuthorID == parent.post.OwnerID
+	identity, e = projectIdentity(identity, a.author.HideIdentityTags, c.Grades)
+	if e != nil {
+		return PublicIdentity{}, e
+	}
+	// 只展示随当前评论版本审核通过的署名；旧版本继续展示经复核的标签。
+	if identity.Mode == "semi" && validText(approvedNickname, 1, 40) {
+		identity.Label = approvedNickname
+	}
+	return s.fixedIdentity(ctx, identity, a.version.IdentityMode, a.author)
 }
 
 // GetComment 仅提供本人当前投影，不提供独立公开原稿详情入口。
@@ -317,12 +331,18 @@ func (s *Service) ListComments(ctx context.Context, token, rid, postID string, o
 			if e != nil {
 				return e
 			}
-			query = query.Where("post_id=? AND published_at IS NOT NULL", postID)
+			query = query.Where("post_id=? AND parent_content_version=? AND published_at IS NOT NULL", postID, parent.post.CurrentContentVersion)
 			if q.RootCommentID == "" {
 				query = query.Where("root_comment_id IS NULL")
 			} else {
 				query = query.Where("root_comment_id=?", q.RootCommentID)
 			}
+		}
+		if after.Backward {
+			if own {
+				return command.ErrInvalid
+			}
+			order, compare = "DESC", "<"
 		}
 		if after.ID != "" {
 			query = query.Where("("+column+",id)"+compare+"(?,?)", after.At, after.ID)
@@ -339,8 +359,11 @@ func (s *Service) ListComments(ctx context.Context, token, rid, postID string, o
 			if !own {
 				at = *last.PublishedAt
 			}
-			v := s.encodeCursor(cursor{Scope: scope, ID: last.ID, At: at})
+			v := s.encodeCursor(cursor{Scope: scope, ID: last.ID, At: at, Backward: after.Backward})
 			next = &v
+		}
+		if after.Backward {
+			slices.Reverse(rows)
 		}
 		if own {
 			page := Page[OwnerComment]{Items: []OwnerComment{}, NextCursor: next}

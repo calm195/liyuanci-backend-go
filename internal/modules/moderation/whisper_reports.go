@@ -84,8 +84,16 @@ func whisperReportSummary(db *gorm.DB, v entity.Report) (out WhisperReportSummar
 }
 
 func whisperPublicBody(db *gorm.DB, r whisperSource) (string, error) {
+	postID := r.ID
+	if r.registry.Kind == "whisper_comment" {
+		if r.ParentID == nil {
+			return "", command.ErrNotFound
+		}
+		postID = *r.ParentID
+	}
 	var rows []struct{ Body string }
-	if e := db.Raw("SELECT body FROM public.whisper_public_report_body(?,?)", r.registry.Kind, r.ID).Scan(&rows).Error; e != nil {
+	if e := db.Raw(`SELECT p.body FROM public.whisper_public_report_body(?,?) p
+     JOIN public.whisper_posts source ON source.id=? AND NOT source.operational_hidden`, r.registry.Kind, r.ID, postID).Scan(&rows).Error; e != nil {
 		return "", e
 	}
 	if len(rows) != 1 || rows[0].Body == "" {

@@ -45,6 +45,9 @@ func registerWhispers(r *gin.Engine, s WhisperService, hidePublicTopics bool) er
 			c.Header("Cache-Control", "no-store")
 			c.Header("Pragma", "no-cache")
 			ctx, rid := c.Request.Context(), c.GetString("request_id")
+			if values := c.Request.Header.Values("X-Whisper-Anonymous-Name-Version"); len(values) == 1 && values[0] == "1" {
+				ctx = whisper.WithFixedAnonymousCapability(ctx)
+			}
 			if hidePublicTopics && (op == "public_list" || op == "public_get") {
 				ctx = contentquery.WithHiddenResponseTopics(ctx)
 			}
@@ -147,6 +150,28 @@ func registerWhispers(r *gin.Engine, s WhisperService, hidePublicTopics bool) er
 			}
 			adminResult(c, status, out)
 		}
+	}
+	if names, ok := s.(interface {
+		AnonymousName(context.Context, string, string) (string, error)
+	}); ok {
+		r.POST("/api/v1/me/whispers/anonymous-name", func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			token, err := whisperBearer(c, true)
+			if err != nil {
+				whisperError(c, err)
+				return
+			}
+			if c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" {
+				whisperError(c, command.ErrInvalid)
+				return
+			}
+			label, err := names.AnonymousName(c.Request.Context(), token, c.GetString("request_id"))
+			if err != nil {
+				whisperError(c, err)
+				return
+			}
+			adminResult(c, http.StatusOK, gin.H{"display_name": label})
+		})
 	}
 	for _, route := range []struct{ method, path, op string }{
 
@@ -441,7 +466,11 @@ func whisperError(c *gin.Context, err error) {
 	case errors.Is(err, command.ErrInternal):
 		status, code = 500, "INTERNAL_ERROR"
 	}
-	response := gin.H{"code": status, "message": "请求未完成", "error_code": code, "request_id": c.GetString("request_id")}
+	message := "请求未完成"
+	if errors.Is(err, command.ErrClientUpgradeRequired) {
+		message = "请更新小程序后再发表完全匿名内容"
+	}
+	response := gin.H{"code": status, "message": message, "error_code": code, "request_id": c.GetString("request_id")}
 	var rate *whisper.RateError
 	if errors.As(err, &rate) {
 		status = 429

@@ -120,6 +120,9 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 		} else if !ok {
 			return "", command.ErrBlockedInteraction
 		}
+		if e = s.checkAnonymousWrite(ctx, tx, in.Identity.Mode); e != nil {
+			return "", e
+		}
 		if e = s.validateIdentity(ctx, tx.DB(), tx.Actor().ID, in.Identity); e != nil {
 			return "", e
 		}

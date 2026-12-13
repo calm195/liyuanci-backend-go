@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 )
@@ -28,6 +29,11 @@ func RegisterWhisperInteractions(r *gin.Engine, s WhisperInteractions) error {
 	if r == nil || s == nil {
 		return command.ErrInvalid
 	}
+	if locator, ok := s.(interface {
+		CommentLocation(context.Context, string, string, string, string) (contentquery.CommentLocation[whisper.PublicComment], error)
+	}); ok {
+		registerCommentLocation(r, "whisper", locator.CommentLocation, whisperError)
+	}
 	handle := func(op string) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			c.Header("Cache-Control", "no-store")
@@ -38,6 +44,9 @@ func RegisterWhisperInteractions(r *gin.Engine, s WhisperInteractions) error {
 				return
 			}
 			ctx, rid := c.Request.Context(), c.GetString("request_id")
+			if values := c.Request.Header.Values("X-Whisper-Anonymous-Name-Version"); len(values) == 1 && values[0] == "1" {
+				ctx = whisper.WithFixedAnonymousCapability(ctx)
+			}
 			var out any
 			status := http.StatusOK
 			list := slicesWhisper(op, "public_comments", "own_comments", "notifications")

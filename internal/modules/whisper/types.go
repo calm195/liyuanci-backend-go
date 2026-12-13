@@ -63,6 +63,7 @@ type ReviewResult struct {
 
 // OwnerPost 与公开投影独立，屏障优先遮蔽原稿。
 type OwnerPost struct {
+	Hidden           bool           `json:"hidden,omitempty"`
 	AuthorUnverified bool           `json:"author_unverified,omitempty"`
 	Images           []Image        `json:"images,omitzero"`
 	Topics           []string       `json:"topics,omitzero"`

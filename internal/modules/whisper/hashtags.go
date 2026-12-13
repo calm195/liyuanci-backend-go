@@ -15,7 +15,7 @@ func (s *Service) ReadHashtagPost(ctx context.Context, db *gorm.DB, now time.Tim
 	if !s.config.Enabled {
 		return "", "", "", 0, command.ErrNotFound
 	}
-	row, err := s.ReadPublicationPost(ctx, db, now, id)
+	row, err := s.ReadInteractionPost(ctx, db, now, id)
 	if contentquery.TopicsEnabled(ctx) {
 		row.Title = contentquery.TopicDisplay(row.Title, row.Topics)
 		row.Body = contentquery.TopicDisplay(row.Body, row.Topics)

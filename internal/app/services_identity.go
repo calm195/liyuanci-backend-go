@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 
+	"gorm.io/gorm"
+
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/dictionary"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moduleguide"
@@ -47,6 +49,15 @@ func (s *serviceSet) buildIdentity(d ServiceDependencies, cfg ServiceConfig) err
 		return e
 	}
 	s.auth.SetPublicTextCheck(d.PublicText)
+	if d.PublicContent != nil {
+		// 开发和完整业务组合会在身份服务装配后附入悄悄话，监听前已固定引用。
+		s.auth.SetAnonymousNameAssignment(func(ctx context.Context, db *gorm.DB, accountID string) error {
+			if d.PublicContent.whispers == nil {
+				return nil
+			}
+			return d.PublicContent.whispers.PreassignAnonymousName(ctx, db, accountID)
+		})
+	}
 	s.randomProfiles, e = randomprofile.New(d.StudentDB, d.Logger, cfg.Auth.Command, d.Objects, d.Scanner,
 		func(ctx context.Context, token, requestID string) error {
 			me, err := s.auth.Current(ctx, token, requestID)

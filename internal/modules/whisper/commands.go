@@ -297,6 +297,9 @@ func (s *Service) ChangePost(ctx context.Context, token, key, rid, id, action st
 			if e = s.decrypt(ctx, "whisper_post_identity", id, a.post.CurrentContentVersion, a.version.IdentityCipher, &identity); e != nil {
 				return "", e
 			}
+			if e = s.checkAnonymousWrite(ctx, tx, identity.Mode); e != nil {
+				return "", e
+			}
 			if e = s.validateIdentity(ctx, tx.DB(), tx.Actor().ID, identity); e != nil {
 				return "", e
 			}

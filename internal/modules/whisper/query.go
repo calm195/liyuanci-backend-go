@@ -25,6 +25,7 @@ func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id,
 	}
 	state := postState(a)
 	out = OwnerPost{
+		Hidden:           a.post.OperationalHidden,
 		AuthorUnverified: state == "published" && contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verification == "verified"),
 		ID:               id,
 		Version:          a.post.Version,
@@ -118,7 +119,7 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 	if e != nil {
 		return out, e
 	}
-	if postState(a) != "published" || a.owner.Lifecycle != "active" || (a.owner.Verification != "verified" && a.version.VerificationWaiverVersion == nil) ||
+	if a.post.OperationalHidden && !isPublicationRead(ctx) || postState(a) != "published" || a.owner.Lifecycle != "active" || (a.owner.Verification != "verified" && a.version.VerificationWaiverVersion == nil) ||
 		a.version.ReviewState != "approved" ||
 		a.version.PublicBody == nil ||
 		a.version.SchoolRelated == nil ||
@@ -140,6 +141,10 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 	}
 	identity.IsAuthor = true
 	identity, e = projectIdentity(identity, a.owner.HideIdentityTags, c.Grades)
+	if e != nil {
+		return out, e
+	}
+	identity, e = s.fixedIdentity(ctx, identity, a.version.IdentityMode, a.owner)
 	if e != nil {
 		return out, e
 	}

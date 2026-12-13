@@ -56,6 +56,15 @@ func (s *Service) ReadPublicationPost(ctx context.Context, db *gorm.DB, now time
 	return s.publicPostBase(ctx, db, now, id, audience{}, catalog)
 }
 
+// ReadInteractionPost 核对互动事务锁覆盖的公开悄悄话。
+func (s *Service) ReadInteractionPost(ctx context.Context, db *gorm.DB, now time.Time, id string) (PublicPost, error) {
+	catalog, err := s.resources(ctx)
+	if err != nil {
+		return PublicPost{}, err
+	}
+	return s.publicPostBase(ctx, db, now, id, audience{}, catalog)
+}
+
 // CountPublicationComments 使用后台详情投影的同一可见范围。
 func (s *Service) CountPublicationComments(ctx context.Context, db *gorm.DB, now time.Time, id string) (total int64, err error) {
 	ctx = context.WithValue(ctx, publicationReadKey{}, true)

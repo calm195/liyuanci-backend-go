@@ -118,15 +118,16 @@ type ProfileInput struct {
 
 // Service 不拥有连接池或适配器；外层先停止HTTP请求，再关闭注入资源。
 type Service struct {
-	publicText  command.PublicTextCheck
-	avatarSlots chan struct{}
-	db          *gorm.DB
-	engine      *command.Engine
-	logger      *zap.Logger
-	exchange    Exchanger
-	identity    Resolver
-	limiter     Limiter
-	config      Config
+	anonymousNameAssignment func(context.Context, *gorm.DB, string) error
+	publicText              command.PublicTextCheck
+	avatarSlots             chan struct{}
+	db                      *gorm.DB
+	engine                  *command.Engine
+	logger                  *zap.Logger
+	exchange                Exchanger
+	identity                Resolver
+	limiter                 Limiter
+	config                  Config
 }
 
 // New 仅构造显式服务，不初始化检索密钥、执行迁移或创建默认账号。
@@ -280,6 +281,11 @@ func (s *Service) Login(ctx context.Context, code, clientID, source, requestID s
 		}
 		if e != nil {
 			return e
+		}
+		if s.anonymousNameAssignment != nil {
+			if e = s.anonymousNameAssignment(ctx, db, id); e != nil {
+				return e
+			}
 		}
 		// 身份解析先取得全局身份锁和账号guard，随后才锁回执及会话，不逆序取得身份锁。
 		receipt, e := exchangeForUpdate(ctx, db, codeHash)
@@ -581,6 +587,11 @@ func (s *Service) project(ctx context.Context, db *gorm.DB, id string, at time.T
 		}
 	}
 	return out, e
+}
+
+// SetAnonymousNameAssignment 在注册路由前注入账号匿名码分配。
+func (s *Service) SetAnonymousNameAssignment(assign func(context.Context, *gorm.DB, string) error) {
+	s.anonymousNameAssignment = assign
 }
 
 // SetPublicTextCheck 在注册路由前装配公开内容检测。
