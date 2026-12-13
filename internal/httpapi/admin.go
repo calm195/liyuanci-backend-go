@@ -277,7 +277,20 @@ func adminResult(c *gin.Context, status int, data any) {
 
 func adminError(c *gin.Context, err error) {
 	status, code := http.StatusServiceUnavailable, "DEPENDENCY_UNAVAILABLE"
+	message := "请求未完成"
 	switch {
+	case errors.Is(err, command.ErrBannerUploadAssetChanged):
+		status, code, message = 409, "BANNER_UPLOAD_ASSET_CHANGED", command.ErrBannerUploadAssetChanged.Error()
+	case errors.Is(err, command.ErrBannerUploadAssetRemoved):
+		status, code, message = 404, "BANNER_UPLOAD_ASSET_REMOVED", command.ErrBannerUploadAssetRemoved.Error()
+	case errors.Is(err, command.ErrBannerUploadRecheckRequired):
+		status, code, message = 409, "BANNER_UPLOAD_RECHECK_REQUIRED", command.ErrBannerUploadRecheckRequired.Error()
+	case errors.Is(err, command.ErrBannerUploadNotCommitted):
+		code, message = "BANNER_UPLOAD_NOT_COMMITTED", command.ErrBannerUploadNotCommitted.Error()
+	case errors.Is(err, command.ErrBannerImageInvalid):
+		status, code, message = 409, "BANNER_IMAGE_INVALID", command.ErrBannerImageInvalid.Error()
+	case errors.Is(err, command.ErrBannerImageUnavailable):
+		code, message = "BANNER_IMAGE_UNAVAILABLE", command.ErrBannerImageUnavailable.Error()
 	case errors.Is(err, command.ErrMediaReviewPending):
 		status, code = 409, "MEDIA_REVIEW_PENDING"
 	case errors.Is(err, command.ErrContentViolation):
@@ -335,5 +348,5 @@ func adminError(c *gin.Context, err error) {
 	case errors.Is(err, command.ErrInternal):
 		status, code = 500, "INTERNAL_ERROR"
 	}
-	c.AbortWithStatusJSON(status, gin.H{"code": status, "message": "请求未完成", "error_code": code, "request_id": c.GetString("request_id")})
+	c.AbortWithStatusJSON(status, gin.H{"code": status, "message": message, "error_code": code, "request_id": c.GetString("request_id")})
 }

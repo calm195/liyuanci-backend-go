@@ -31,6 +31,7 @@ SUITES = {
     'wish_images_cleanup': ('./internal/modules/privacy', ('TestPostgresWishImageCleanup',)),
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
+    'collection_events': ('./internal/app', ('TestPostgresCollectionEvents',)),
     'feedback': ('./internal/app', ('TestPostgresFeedback',)),
     'publishing_policy': ('./internal/app', ('TestPostgresContentPublishingPolicy',)),
     'image_conversion': ('./internal/app', ('TestPostgresImageConversion',)),

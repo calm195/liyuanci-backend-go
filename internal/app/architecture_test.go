@@ -30,6 +30,7 @@ var allowedInternalImports = map[string][]string{
 	"adapters/redis/contentcache": {"contentquery"},
 	"adapters/redis/whisperrate":  {"execution/command", "modules/whisper"},
 	"app": {
+		"modules/collectionevent",
 		"contentquery",
 		"adapters/gateway",
 		"adapters/local",
@@ -77,6 +78,7 @@ var allowedInternalImports = map[string][]string{
 	"execution/durable":    {"entity", "execution/command"},
 	"execution/workrunner": {"execution/durable"},
 	"httpapi": {
+		"modules/collectionevent",
 		"contentquery",
 		"execution/command",
 		"modules/adminauth",
@@ -114,6 +116,7 @@ var allowedInternalImports = map[string][]string{
 	"modules/chat":               {"entity", "execution/command", "execution/durable", "modules/contentreview", "platform/securedata"},
 	"modules/contentreview":      {"execution/durable"},
 	"modules/contentinteraction": {"contentquery", "entity", "execution/command"},
+	"modules/collectionevent":    {"entity", "execution/command", "modules/adminauth", "platform/imageinput", "platform/securedata"},
 	"modules/feedback":           {"entity", "execution/command", "platform/securedata"},
 	"modules/identity":           {"entity", "platform/securedata"},
 	// 审核复核来源内容，调用处罚效果与树洞通知协作函数。

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
@@ -35,6 +36,8 @@ func requestBodyLimit(c *gin.Context) int64 {
 			return whisper.ImageMaxBytes + (64 << 10)
 		case "/api/v1/me/avatar":
 			return studentauth.AvatarMaxBytes + (64 << 10)
+		case "/api/v1/admin/home/banner-assets", "/api/v1/admin/home/banner-assets/:id/versions":
+			return collectionevent.AssetMaxBytes + (64 << 10)
 		}
 	}
 	if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/admin"+builtinWordlistDraftRoute {
