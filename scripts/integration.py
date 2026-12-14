@@ -40,6 +40,7 @@ SUITES = {
     'image_conversion': ('./internal/app', ('TestPostgresImageConversion',)),
     'learning_privacy': ('./internal/modules/privacy', ('TestPostgresLearningApplicationDeletion',)),
     'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP', 'TestPostgresLearningOfferingComments')),
+    'resource_import': ('./internal/app', ('TestPostgresResourceImportHTTP',)),
     'matchmaking_auto_concurrency': ('./internal/modules/matchmaking', ('TestPostgresAutoPairingConcurrentApply',)),
     'matchmaking_privacy': ('./internal/modules/privacy', ('TestMatchmakingAutoPreviewErasedOnDeletion',)),
     'matchmaking': ('./internal/modules/matchmaking', ('TestPostgresHTTP', 'TestPostgresHTTPTaskLibrary', 'TestPostgresHTTPTraits', 'TestPostgresHTTPTraitCategories', 'TestPostgresHTTPResultPublication', 'TestPostgresHTTPAutoPairing')),

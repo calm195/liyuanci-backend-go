@@ -778,6 +778,9 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
 		t.Logf("隔离串行查询 %s n=100 P95=%s", path, samples[94])
 	}
+	t.Run("批量导入", func(t *testing.T) {
+		exerciseResourceImport(t, root, admin, at, st, ct)
+	})
 	t.Logf("真实PG/HTTP完成15操作、认证/权限、版本/幂等、反馈换版清理、分类引用、屏障与并发；独立库 %s", name)
 }
 
