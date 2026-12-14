@@ -600,8 +600,7 @@ func TestPostgresWhisperText(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		occupancy := t.TempDir()
-		must(os.Chmod(occupancy, 0700))
+		occupancy := filepath.Join(t.TempDir(), "anonymous-codes")
 		must(service.ConfigureAnonymousNames(ctx, occupancy))
 		newAccount := func() (id, session string) {
 			t.Helper()
@@ -616,6 +615,17 @@ func TestPostgresWhisperText(t *testing.T) {
 		surviving, survivingSession := newAccount()
 		before := int64(0)
 		must(admin.Raw("SELECT generation FROM public.anonymous_code_watermark").Scan(&before).Error)
+		// 两次预占均回滚数据库事务，保留可通过旧版数量检查的真实历史归档。
+		for range 2 {
+			tx := api.WithContext(ctx).Begin()
+			must(tx.Error)
+			assignErr := service.PreassignAnonymousName(ctx, tx, retired)
+			must(tx.Rollback().Error)
+			must(assignErr)
+		}
+		archive := filepath.Join(occupancy, ".reservations")
+		stale, err := os.ReadFile(archive)
+		must(err)
 		type assigned struct {
 			value string
 			err   error
@@ -656,17 +666,39 @@ func TestPostgresWhisperText(t *testing.T) {
 		must(admin.Exec("UPDATE public.accounts SET anonymous_code=?,anonymous_code_generation=? WHERE id=?",
 			strings.TrimPrefix(survivor, "小鲤鱼"), code, surviving).Error)
 		must(admin.Exec("UPDATE public.anonymous_code_watermark SET generation=?", afterGeneration).Error)
+		// 已分配过匿名码的数据库不能在丢失独立目录后按首次启动重建清册。
+		missing := filepath.Join(t.TempDir(), "anonymous-codes")
+		if err := restored.ConfigureAnonymousNames(ctx, missing); !errors.Is(err, command.ErrUnavailable) {
+			t.Fatalf("已有分配记录却允许空目录启动：%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(missing, ".reservations")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("缺失独立目录时重建了占用清册：%v", err)
+		}
 		must(restored.ConfigureAnonymousNames(ctx, occupancy))
 		name, err := restored.AnonymousName(ctx, survivingSession, "anonymous-restored")
 		must(err)
 		if name != survivor {
 			t.Fatal("恢复时改变了存续账号匿名码")
 		}
-		archive := filepath.Join(occupancy, ".reservations")
 		backup, err := os.ReadFile(archive)
 		must(err)
 		// 退役码没有账号关联，故意删去其占用而保持两侧发行水位。
 		retiredCode := strings.TrimPrefix(first.value, "小鲤鱼")
+		if int64(bytes.Count(stale, []byte("\n"))) < afterGeneration || bytes.Contains(stale, []byte("\n"+retiredCode)) {
+			t.Fatal("历史归档应有足够预占项，且不包含后来退役的码")
+		}
+		must(os.WriteFile(archive, stale, 0600))
+		_, freshSession := newAccount()
+		if _, err := restored.AnonymousName(ctx, freshSession, "anonymous-stale"); !errors.Is(err, command.ErrUnavailable) {
+			t.Fatalf("有效旧归档仍允许预占新码：%v", err)
+		}
+		if err := restored.ConfigureAnonymousNames(ctx, occupancy); !errors.Is(err, command.ErrUnavailable) {
+			t.Fatalf("有效旧归档仍允许启动：%v", err)
+		}
+		must(os.WriteFile(archive, backup, 0600))
+		must(restored.ConfigureAnonymousNames(ctx, occupancy))
+		backup, err = os.ReadFile(archive)
+		must(err)
 		corrupt := strings.Replace(string(backup), "\n"+retiredCode, "", 1)
 		if corrupt == string(backup) {
 			t.Fatal("归档未保存退役码")

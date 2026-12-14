@@ -224,13 +224,19 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 		).Error)
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
-	request := func(method, path, tok string, body any, status int, out any) {
+	send := func(method, path, tok string, body any, status int, out any, currentClient bool) string {
 		t.Helper()
-		raw, _ := json.Marshal(body)
+		var raw []byte
+		if body != nil {
+			raw = mustJSON(t, body)
+		}
 		req, e := http.NewRequest(method, "http://"+address+"/api/v1"+path, bytes.NewReader(raw))
 		must(e)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", uuid.NewString())
+		if currentClient {
+			req.Header.Set("X-Whisper-Anonymous-Name-Version", "1")
+		}
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
@@ -239,7 +245,7 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 		defer response.Body.Close()
 		var envelope struct {
 			Data      json.RawMessage
-			ErrorCode string
+			ErrorCode string `json:"error_code"`
 		}
 		must(json.NewDecoder(response.Body).Decode(&envelope))
 		if response.StatusCode != status {
@@ -248,6 +254,11 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 		if out != nil {
 			must(json.Unmarshal(envelope.Data, out))
 		}
+		return envelope.ErrorCode
+	}
+	request := func(method, path, tok string, body any, status int, out any) {
+		t.Helper()
+		send(method, path, tok, body, status, out, true)
 	}
 	server := start(serverBin, "-config", appPath)
 	wait("正式API监听", func() bool {
@@ -275,6 +286,29 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 	if !module.Enabled || module.SemiAvailable {
 		t.Fatal("资料缺失边界错误")
 	}
+	// 启动前已存在的两个账号均应自动补码，不依赖首次请求本人署名。
+	var assigned int64
+	must(root.Model(&entity.Account{}).
+		Where("id IN ? AND anonymous_code IS NOT NULL AND anonymous_code_generation IS NOT NULL", []string{actor, peer}).
+		Count(&assigned).Error)
+	if assigned != 2 {
+		t.Fatal("启动时未补齐存量账号匿名码")
+	}
+	anonymousName := func(session string) string {
+		t.Helper()
+		var name struct {
+			DisplayName string `json:"display_name"`
+		}
+		request("POST", "/me/whispers/anonymous-name", session, nil, 200, &name)
+		if !strings.HasPrefix(name.DisplayName, "小鲤鱼") || len(name.DisplayName) != len("小鲤鱼")+6 {
+			t.Fatal("本人署名未返回小鲤鱼与六位编码")
+		}
+		return name.DisplayName
+	}
+	authorName, peerName := anonymousName(token), anonymousName(peerToken)
+	if authorName == peerName {
+		t.Fatal("不同账号的匿名署名相同")
+	}
 	content := start(contentBin, "-config", appPath, "-kind", "whispers")
 	wait("内容调度启动", func() bool { return strings.Contains(content.log.String(), "树洞内容进程启动完成") })
 	createPost := func(body string) whisper.OwnerPost {
@@ -287,14 +321,12 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 			201,
 			&post,
 		)
-		request(
-			"POST",
-			"/me/whispers/posts/"+post.ID+"/submit",
-			token,
-			map[string]any{"expected_version": post.Version},
-			202,
-			&post,
-		)
+		path := "/me/whispers/posts/" + post.ID + "/submit"
+		input := map[string]any{"expected_version": post.Version}
+		if send("POST", path, token, input, 409, nil, false) != "CLIENT_UPGRADE_REQUIRED" {
+			t.Fatal("旧版送审完全匿名稿件未提示升级")
+		}
+		request("POST", path, token, input, 202, &post)
 		return post
 	}
 	published := func(id string) {
@@ -307,6 +339,9 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 	published(p.ID)
 	var public whisper.PublicPost
 	request("GET", "/whispers/posts/"+p.ID, "", nil, 200, &public)
+	if public.Identity.Label != authorName {
+		t.Fatal("公开帖子与本人匿名署名不一致")
+	}
 	if public.Body != "合成人名 的运行装配验证" {
 		t.Fatal("未命中词库的正文未按当前策略原样通过")
 	}
@@ -327,6 +362,11 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 		var n int64
 		return root.Model(&entity.WhisperComment{}).Where("id=? AND review_state='approved'", comment.ID).Count(&n).Error == nil && n == 1
 	})
+	var comments whisper.Page[whisper.PublicComment]
+	request("GET", "/whispers/posts/"+p.ID+"/comments", "", nil, 200, &comments)
+	if len(comments.Items) != 1 || comments.Items[0].Identity.Label != peerName {
+		t.Fatal("公开暖评与本人匿名署名不一致")
+	}
 	var capsule whisper.Capsule
 	request(
 		"POST",
@@ -365,6 +405,10 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 	content = start(contentBin, "-config", appPath, "-kind", "whispers")
 	wait("补偿进程启动", func() bool { return strings.Contains(content.log.String(), "树洞内容进程启动完成") })
 	published(pending.ID)
+	request("GET", "/whispers/posts/"+pending.ID, "", nil, 200, &public)
+	if public.Identity.Label != authorName {
+		t.Fatal("同一账号跨帖匿名署名发生变化")
+	}
 	// 关闭模块只改变普通能力，不回退旧黑名单保护；密钥与历史引用保持原值。
 	server.stop(t)
 	cfg.Enabled = false
@@ -419,6 +463,9 @@ func TestPostgresWhisperRuntime(t *testing.T) {
 		return response.StatusCode == 200
 	})
 	request("GET", "/me/whispers/comments/"+comment.ID, peerToken, nil, 200, &comment)
+	if anonymousName(peerToken) != peerName {
+		t.Fatal("重启后存续账号匿名署名发生变化")
+	}
 	if comment.Body != nil || comment.PostID != nil || comment.RecoveryBody == nil {
 		t.Fatal("正式隐私进程未产生安全恢复候选")
 	}

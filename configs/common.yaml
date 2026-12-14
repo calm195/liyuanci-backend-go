@@ -147,8 +147,6 @@ business:
     providertimeout: 5s
     # 加密删除意图账本；相对configs目录解析，父目录0700，不能随业务数据库一并回滚。
     journalfile: ../.local/data/deletions.json
-    # 固定匿名码启用前准备账本旁 anonymous-codes 私有目录，并完成过渡客户端验证。
-    fixedanonymousnames: false
     # 隔离集成使用的本地对象目录；development环境仍使用真实供应商。
     objectdirectory: ../.local/data/objects
   # 真实小程序AppID；不使用示例用户绕过微信身份校验。

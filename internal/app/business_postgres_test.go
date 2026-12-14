@@ -284,6 +284,7 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 		must(e)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", uuid.NewString())
+		req.Header.Set("X-Whisper-Anonymous-Name-Version", "1")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -377,6 +378,13 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 	authorSession, peerSession := login(businessFixtureAuthor), login(businessFixturePeer)
 	actor, peer := authorSession.Me.ID, peerSession.Me.ID
 	token, peerToken := authorSession.Token, peerSession.Token
+	var assigned int64
+	must(root.Model(&entity.Account{}).
+		Where("id IN ? AND anonymous_code IS NOT NULL AND anonymous_code_generation IS NOT NULL", []string{actor, peer}).
+		Count(&assigned).Error)
+	if assigned != 2 {
+		t.Fatal("完整业务入口未在登录时分配匿名码")
+	}
 	must(root.Model(&entity.Account{}).Where("id=?", peer).Update("verification", "verified").Error)
 	const courseName = "隔离综合设计课程"
 	request("POST", "/learning/applications", peerToken, map[string]any{

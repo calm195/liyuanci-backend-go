@@ -62,15 +62,31 @@ func randomAnonymousCode() (string, error) {
 	}
 }
 
-// ConfigureAnonymousNames 核对预先准备的独立占用目录并补齐存量账号。
-// 目录只保存码值，不能跟业务库一同回滚或重建。
-func (s *Service) ConfigureAnonymousNames(ctx context.Context, occupancyDir string) error {
+// prepareAnonymousDirectory 只在删除账本已有的私有目录下创建末级目录。
+// 并发启动遇到已有路径时同样核对类型和权限，不跟随符号链接或改写旧目录权限。
+func prepareAnonymousDirectory(occupancyDir string) error {
 	if !filepath.IsAbs(occupancyDir) {
 		return command.ErrInvalid
 	}
-	info, err := os.Lstat(occupancyDir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if err := os.Mkdir(occupancyDir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return command.ErrUnavailable
+	}
+	info, err := os.Lstat(occupancyDir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return command.ErrUnavailable
+	}
+	if err := flushAnonymousDirectory(filepath.Dir(occupancyDir)); err != nil {
+		return command.ErrUnavailable
+	}
+	return nil
+}
+
+// ConfigureAnonymousNames 自动准备占用目录并补齐存量账号。
+// 即使目录是新建的，也须先核对数据库与独立清册，防止恢复时重新分配旧码。
+func (s *Service) ConfigureAnonymousNames(ctx context.Context, occupancyDir string) error {
+	occupancyDir = filepath.Clean(occupancyDir)
+	if err := prepareAnonymousDirectory(occupancyDir); err != nil {
+		return err
 	}
 	s.anonymousOccupancyDir = occupancyDir
 	if err := s.checkAnonymousRecovery(ctx); err != nil {
@@ -116,7 +132,7 @@ func (s *Service) backfillAnonymousNames(ctx context.Context) error {
 
 func (s *Service) reserveAnonymousCode(ctx context.Context, code string) (occupied bool, err error) {
 	err = s.withWatermarkLock(ctx, func() error {
-		codes, err := s.readReservations()
+		codes, previous, err := s.verifiedReservations(false)
 		if err != nil {
 			return command.ErrUnavailable
 		}
@@ -125,7 +141,7 @@ func (s *Service) reserveAnonymousCode(ctx context.Context, code string) (occupi
 		}
 		// 原子提交完整占用清册。数据库事务失败后也保留该码，不会再次发行。
 		codes[code] = struct{}{}
-		return s.writeReservations(codes)
+		return s.writeReservations(codes, previous)
 	})
 	return
 }
@@ -184,7 +200,7 @@ func (s *Service) assignAnonymousCode(ctx context.Context, db *gorm.DB, accountI
 }
 
 func (s *Service) checkCodeReservation(code string) error {
-	codes, err := s.readReservations()
+	codes, _, err := s.readReservations()
 	if _, found := codes[code]; err != nil || !found {
 		return command.ErrUnavailable
 	}

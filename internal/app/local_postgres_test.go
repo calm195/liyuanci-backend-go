@@ -135,6 +135,7 @@ func TestPostgresLocalBusiness(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", uuid.NewString())
 		req.Header.Set("X-Whisper-Media-Version", "1")
+		req.Header.Set("X-Whisper-Anonymous-Name-Version", "1")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
