@@ -316,7 +316,6 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 		Rules:       local.SchoolRules{Logger: logger},
 		Grades:      businessGrades{RuntimeSettings{LocalTest: cfg.LocalTest, ResourcesFile: cfg.ResourcesFile}},
 	}, ServiceConfig{
-		CommentWrites:          environment == "development" || environment == "integration",
 		CollectionEvents:       &cfg.CollectionEvents,
 		GuideSubmissionsPaused: &cfg.PauseGuideSubmissions,
 		Privacy:                accountCfg, EvidenceDeletion: evidenceCfg,

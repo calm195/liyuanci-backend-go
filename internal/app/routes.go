@@ -27,7 +27,7 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 	router.Use(httpapi.WishIdentityCapability())
 	router.Use(httpapi.CommentExperience(d.Objects, func() httpapi.CommentSwitches {
 		return httpapi.CommentSwitches{
-			Enabled: cfg.CommentWrites, Wish: s.wishes != nil && d.PublicContent != nil && d.PublicContent.whispers != nil,
+			Wish:    s.wishes != nil && d.PublicContent != nil && d.PublicContent.whispers != nil,
 			Whisper: d.PublicContent != nil && d.PublicContent.whispers != nil && d.PublicContent.whispers.CommentsEnabled(),
 			Guide:   cfg.GuideSubmissionsPaused != nil,
 		}

@@ -178,7 +178,6 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 		Rules:           local.SchoolRules{Logger: log},
 		Grades:          businessGrades{cfg.Runtime},
 	}, ServiceConfig{
-		CommentWrites:          environment == "development" || environment == "integration",
 		CollectionEvents:       &collectionevent.Config{ExternalDomains: cfg.EventExternalDomains, PauseSubmissions: cfg.PauseEventSubmissions},
 		GuideSubmissionsPaused: &cfg.PauseGuideSubmissions,
 

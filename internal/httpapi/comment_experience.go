@@ -26,17 +26,15 @@ func commentContext(c *gin.Context) context.Context {
 	return ctx
 }
 
-// CommentSwitches 按服务装配及环境控制新写入。不对旧包启用强制拒写。
-type CommentSwitches struct{ Enabled, Wish, Whisper, Guide bool }
+// CommentSwitches 按服务装配告知客户端可用板块。
+type CommentSwitches struct{ Wish, Whisper, Guide bool }
 
-func (v CommentSwitches) capability(on bool) map[string]int {
+func commentCapability(on bool) map[string]int {
 	out := map[string]int{"read": 0, "write": 0, "reconcile": 0, "min_write": 0}
 	if on {
 		out["read"] = 1
 		out["reconcile"] = 1
-		if v.Enabled {
-			out["write"] = 1
-		}
+		out["write"] = 1
 	}
 	return out
 }
@@ -107,7 +105,7 @@ func RegisterCommentIdentities(r *gin.Engine, s *wish.Service) {
 			if op == "comment-capabilities" {
 				v, _ := c.Get("commentSwitches")
 				settings, _ := v.(CommentSwitches)
-				result = gin.H{"wish": settings.capability(settings.Wish), "guide": settings.capability(settings.Guide), "whisper": settings.capability(settings.Whisper)}
+				result = gin.H{"wish": commentCapability(settings.Wish), "guide": commentCapability(settings.Guide), "whisper": commentCapability(settings.Whisper)}
 			}
 			adminResult(c, http.StatusOK, result)
 		})
@@ -130,7 +128,7 @@ func unwrapComment(c *gin.Context, ctx context.Context, data []byte) (context.Co
 	if commentExperienceV1(c) {
 		if raw, ok := c.Get("commentSwitches"); ok {
 			settings := raw.(CommentSwitches)
-			if !settings.handlesWrite(c) || !settings.Enabled {
+			if !settings.handlesWrite(c) {
 				return ctx, nil, command.ErrModeUnavailable
 			}
 		}

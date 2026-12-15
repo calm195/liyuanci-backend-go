@@ -147,7 +147,7 @@ func TestPostgresCommentCandidate(t *testing.T) {
 
 	router := httpapi.New(log, nil)
 	router.Use(httpapi.CommentExperience(nil, func() httpapi.CommentSwitches {
-		return httpapi.CommentSwitches{Enabled: true, Wish: true, Whisper: true}
+		return httpapi.CommentSwitches{Wish: true, Whisper: true}
 	}))
 	httpapi.RegisterCommentIdentities(router, wishes)
 	httpapi.RegisterWishComments(router, wishes)

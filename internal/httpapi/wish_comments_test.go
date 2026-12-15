@@ -59,20 +59,20 @@ func TestWishCommentOptionalFields(t *testing.T) {
 func TestCommentCommandProtocol(t *testing.T) {
 	service := &commentBoundaryService{}
 	router := New(zap.NewNop(), nil)
-	enabled := true
-	router.Use(CommentExperience(nil, func() CommentSwitches { return CommentSwitches{Enabled: enabled, Wish: true} }))
+	wishMounted := true
+	router.Use(CommentExperience(nil, func() CommentSwitches { return CommentSwitches{Wish: wishMounted} }))
 	RegisterWishComments(router, service)
 	original := `{"body":"评论","expected_profile_version":1,"expected_post_version":1,"expected_comments_epoch":1,"identity":{"mode":"anonymous"}}`
 	wrapped := `{"original_request":` + original + `}`
 	for _, test := range []struct {
 		version, probe []string
 		body           string
-		open           bool
+		mounted        bool
 		status         int
 	}{
 		{[]string{"1"}, nil, original, true, 202},
 		{[]string{"1"}, nil, original, false, 409},
-		{[]string{"1"}, []string{"1"}, wrapped, false, 202},
+		{[]string{"1"}, []string{"1"}, wrapped, true, 202},
 		{[]string{"1"}, []string{"1"}, original, true, 400},
 		{[]string{"1"}, nil, wrapped, true, 400},
 		{nil, []string{"1"}, wrapped, true, 400},
@@ -82,7 +82,7 @@ func TestCommentCommandProtocol(t *testing.T) {
 		{[]string{"1"}, nil, strings.Replace(original, `"anonymous"`, `"anonymous","label":"代传"`, 1), true, 400},
 		{[]string{"1"}, nil, `{"body":"缺失身份","expected_post_version":1,"expected_comments_epoch":1}`, true, 400},
 	} {
-		enabled = test.open
+		wishMounted = test.mounted
 		req := httptest.NewRequest("POST", "/api/v1/wishes/"+uuid.NewString()+"/comments", strings.NewReader(test.body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer synthetic")
