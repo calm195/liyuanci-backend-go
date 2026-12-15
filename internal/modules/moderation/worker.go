@@ -25,6 +25,8 @@ import (
 
 // Assessment 是安全处理器审查组合信息后产生的脱敏候选，未复核前不可公开。
 type Assessment struct {
+	CommentIdentity                       *contentquery.PublicCommentIdentity
+	NicknameProof                         *nicknameProof
 	Title                                 string
 	RewardText                            string
 	Body                                  string
@@ -377,6 +379,13 @@ func (w *Worker) prepareScan(ctx context.Context, event durable.Event) (out scan
 		if !ok || out.source.task.Status != "pending" {
 			return nil
 		}
+		if out.source.comment != nil && out.source.commentVersion.IdentityMode != nil {
+			// 身份密文只在审核工作进程读取，不向人工审核的数据库角色授权。
+			v := &out.source.commentVersion
+			if e = db.Select("identity_cipher").Where("comment_id=? AND content_version=?", v.CommentID, v.ContentVersion).Take(v).Error; e != nil {
+				return e
+			}
+		}
 		if out.source.registry.Kind == "wish" {
 			state, e := wish.ReviewImageState(ctx, db, out.source.wish.ID, out.source.task.ContentVersion)
 			if e != nil {
@@ -427,6 +436,33 @@ func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules
 		return nil, nil, durable.ErrTemporary
 	}
 	evidence.add("body", a.wordlistEvaluation)
+	a.CommentIdentity = nil
+	a.NicknameProof = nil
+	if source.comment != nil && source.commentVersion.IdentityMode != nil {
+		snap, e := wish.DecryptCommentIdentity(ctx, w.codec, source.commentVersion)
+		if e != nil {
+			return nil, nil, durable.ErrTemporary
+		}
+		id := &contentquery.PublicCommentIdentity{Mode: snap.Mode, Tags: snap.Tags}
+		var proposed string
+		if snap.Mode == "semi" && snap.ProfileNickname != "" {
+			result, failure := w.analyze(ctx, source, snapshot, wish.Content{Body: snap.ProfileNickname})
+			if failure != nil {
+				return nil, nil, durable.ErrTemporary
+			}
+			proposed = result.Body
+			evidence.add("nickname", result.wordlistEvaluation)
+			a.CrisisHit = a.CrisisHit || result.CrisisHit
+			a.SchoolRelated = a.SchoolRelated || result.SchoolRelated
+			a.OrdinaryHit = a.OrdinaryHit || result.OrdinaryHit
+		}
+		a.NicknameProof, id.Label, e = checkNickname(source.task, snap.ProfileNickname, proposed)
+		if e != nil {
+			// 昵称处理失败时仍须保留危机分类，非危机进入不可审批状态。
+			a.OrdinaryHit = true
+		}
+		a.CommentIdentity = id
+	}
 	if source.application == nil && source.message == nil && source.story == nil && source.comment == nil {
 		for _, field := range []struct {
 			value  string
@@ -468,7 +504,7 @@ func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules
 		return nil, nil, durable.ErrConfiguration
 	}
 
-	candidate, _ := json.Marshal(reviewProjection{Body: a.Body, Tags: a.Tags, Title: a.Title, RewardText: a.RewardText, WordlistEvidence: evidence})
+	candidate, _ := json.Marshal(reviewProjection{CommentIdentity: a.CommentIdentity, NicknameProof: a.NicknameProof, Body: a.Body, Tags: a.Tags, Title: a.Title, RewardText: a.RewardText, WordlistEvidence: evidence})
 	defer clear(candidate)
 	envelope, e := w.codec.Encrypt(ctx, securedata.Binding{
 		Purpose:  "moderation_projection",
@@ -578,7 +614,7 @@ func (w *Worker) applyScan(ctx context.Context, tx *command.Tx, work durable.Wor
 		status = "approved"
 		decision = "approved"
 		tags, _ := json.Marshal(a.Tags)
-		if e = setReview(db, w.codec, row, "approved", &a.Body, tags, reviewProjection{Title: a.Title, RewardText: a.RewardText, WordlistEvidence: a.wordlistEvidence}); e != nil {
+		if e = setReview(db, w.codec, row, "approved", &a.Body, tags, reviewProjection{CommentIdentity: a.CommentIdentity, NicknameProof: a.NicknameProof, Title: a.Title, RewardText: a.RewardText, WordlistEvidence: a.wordlistEvidence}); e != nil {
 			return "", e
 		}
 	}

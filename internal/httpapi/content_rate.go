@@ -33,6 +33,10 @@ func ContentRate(read, export ContentCounter, actor ContentActor, window time.Du
 				subject = "account:" + account
 			}
 		}
+		// 三个板块共享定位额度，键空间与公开读取、导出相互独立。
+		if isLocationPath(c.FullPath()) {
+			subject = "location:" + subject
+		}
 		allowed, err := counter.Allow(ctx, subject)
 		if err != nil {
 			if admin {
@@ -50,7 +54,12 @@ func ContentRate(read, export ContentCounter, actor ContentActor, window time.Du
 func contentCounter(method, path string, read, export ContentCounter) (ContentCounter, bool) {
 	switch method {
 	case http.MethodGet:
+		if isLocationPath(path) {
+			return read, false
+		}
 		switch path {
+		case "/api/v1/wishes/:id/comments/:root_id", "/api/v1/whispers/posts/:post_id/comments/:root_id", "/api/v1/guides/:id/comments/:comment_id":
+			return read, false
 		case "/api/v1/wishes", "/api/v1/stories", "/api/v1/whispers/posts", "/api/v1/content/hot", "/api/v1/content/hashtags",
 			"/api/v1/wishes/:id", "/api/v1/stories/:id", "/api/v1/whispers/posts/:post_id", "/api/v1/wishes/:id/comments", "/api/v1/whispers/posts/:post_id/comments", "/api/v1/me/favorites", "/api/v1/me/notifications/summary",
 			"/api/v1/whispers/posts/:post_id/share-code":
@@ -72,4 +81,12 @@ func abortContentRate(c *gin.Context, status int, code, message string) {
 		"code": status, "message": message, "error_code": code,
 		"request_id": c.GetString("request_id"),
 	})
+}
+
+func isLocationPath(path string) bool {
+	switch path {
+	case "/api/v1/me/comment-locations/wish/:target_id/:comment_id", "/api/v1/me/comment-locations/whisper/:target_id/:comment_id", "/api/v1/me/comment-locations/guide/:target_id/:comment_id":
+		return true
+	}
+	return false
 }

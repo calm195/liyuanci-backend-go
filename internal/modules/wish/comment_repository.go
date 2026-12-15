@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
@@ -21,15 +22,22 @@ func loadWishComment(ctx context.Context, db *gorm.DB, id string) (c entity.Wish
 		}
 		return
 	}
-	err = db.WithContext(ctx).Where("comment_id=? AND content_version=?", id, c.ContentVersion).Take(&v).Error
+	query := db.WithContext(ctx)
+	if adminCommentProjection(ctx) {
+		query = query.Omit("identity_cipher")
+	}
+	err = query.Where("comment_id=? AND content_version=?", id, c.ContentVersion).Take(&v).Error
 	return
 }
 
 // DiscoverWishComment 锁定评论双方与根楼后再锁审核任务，避免回复跨对象变更。
 func DiscoverWishComment(ctx context.Context, db *gorm.DB, wishID, commentID string, root, reply *string) (p command.Discovery, err error) {
 	if commentID != "" {
-		c, _, e := loadWishComment(ctx, db, commentID)
-		if e != nil {
+		var c entity.WishComment
+		if e := db.WithContext(ctx).Where("id=?", commentID).Take(&c).Error; e != nil {
+			if errors.Is(e, gorm.ErrRecordNotFound) {
+				return p, command.ErrNotFound
+			}
 			return p, e
 		}
 		wishID = c.WishID
@@ -74,11 +82,23 @@ func visibleWishComments(ctx context.Context, db *gorm.DB, now time.Time) *gorm.
 		Joins("JOIN public.accounts ca ON ca.id=c.author_id AND ca.lifecycle='active'").
 		Joins("JOIN public.accounts wa ON wa.id=w.owner_id AND wa.lifecycle='active' AND (wa.verification='verified' OR v.verification_waiver_version IS NOT NULL)").
 		Where(`c.status='published' AND c.published_at IS NOT NULL AND cv.public_body IS NOT NULL
+ AND (cv.nickname_version IS NULL OR EXISTS(SELECT 1 FROM public.whisper_nickname_versions n
+ WHERE n.account_id=c.author_id AND n.nickname_version=cv.nickname_version
+ AND n.review_state='approved' AND n.revoked_at IS NULL AND n.public_label IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=n.content_registry_id AND x.active)
+ AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.target_kind='whisper_nickname' AND h.target_id=n.content_registry_id AND h.status='active')))
  AND w.state='published' AND w.draft_deleted_at IS NULL AND w.expires_at>? AND v.moderation_status='approved' AND v.public_body IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM public.penalties p WHERE p.account_id IN(ca.id,wa.id) AND p.revoked_at IS NULL AND p.action_kind IN('mute','ban') AND p.starts_at<=? AND (p.ends_at IS NULL OR p.ends_at>?))
  AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x JOIN public.content_registry cr ON cr.id=x.content_id WHERE x.active AND ((cr.kind='wish' AND cr.entity_id=w.id) OR (cr.kind='wish_comment' AND cr.entity_id IN(c.id,c.root_comment_id,c.reply_to_comment_id))))
  AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.status='active' AND ((h.target_kind='wish' AND h.target_id=w.id) OR (h.target_kind='wish_comment' AND h.target_id IN(c.id,c.root_comment_id,c.reply_to_comment_id))))
- AND (c.root_comment_id IS NULL OR EXISTS(SELECT 1 FROM public.wish_comments root JOIN public.accounts ra ON ra.id=root.author_id AND ra.lifecycle='active' WHERE root.id=c.root_comment_id AND root.parent_content_version=c.parent_content_version AND root.status IN('published','withdrawn') AND NOT EXISTS(SELECT 1 FROM public.penalties rp WHERE rp.account_id=ra.id AND rp.revoked_at IS NULL AND rp.action_kind IN('mute','ban') AND rp.starts_at<=? AND (rp.ends_at IS NULL OR rp.ends_at>?))))
+ AND (c.root_comment_id IS NULL OR EXISTS(SELECT 1 FROM public.wish_comments root JOIN public.accounts ra ON ra.id=root.author_id AND ra.lifecycle='active' WHERE root.id=c.root_comment_id AND root.parent_content_version=c.parent_content_version AND root.wish_id=c.wish_id AND root.kind='comment' AND root.root_comment_id IS NULL AND root.published_at IS NOT NULL
+ AND (root.status='withdrawn' OR (root.status='published' AND EXISTS(
+ SELECT 1 FROM public.wish_comment_versions rv WHERE rv.comment_id=root.id AND rv.content_version=root.content_version
+ AND rv.public_body IS NOT NULL AND (rv.nickname_version IS NULL OR EXISTS(SELECT 1 FROM public.whisper_nickname_versions n
+ WHERE n.account_id=root.author_id AND n.nickname_version=rv.nickname_version
+ AND n.review_state='approved' AND n.revoked_at IS NULL AND n.public_label IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=n.content_registry_id AND x.active)
+ AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.target_kind='whisper_nickname' AND h.target_id=n.content_registry_id AND h.status='active')))))) AND NOT EXISTS(SELECT 1 FROM public.penalties rp WHERE rp.account_id=ra.id AND rp.revoked_at IS NULL AND rp.action_kind IN('mute','ban') AND rp.starts_at<=? AND (rp.ends_at IS NULL OR rp.ends_at>?))))
  `, now, now, now, now, now)
 }
 
@@ -177,7 +197,7 @@ func ApplyWishCommentReview(ctx context.Context, db *gorm.DB, c entity.WishComme
 	if decision == "approved" {
 		status = "published"
 	}
-	if e := db.WithContext(ctx).Model(&entity.WishCommentVersion{}).Where("comment_id=? AND content_version=?", c.ID, c.ContentVersion).Update("public_body", body).Error; e != nil {
+	if e := db.WithContext(ctx).Model(&entity.WishCommentVersion{}).Where("comment_id=? AND content_version=?", c.ID, c.ContentVersion).Updates(map[string]any{"public_body": body, "public_identity": v.PublicIdentity}).Error; e != nil {
 		return e
 	}
 	updates := map[string]any{"status": status, "version": gorm.Expr("version+1"), "updated_at": gorm.Expr("clock_timestamp()"), "published_at": nil}
@@ -186,6 +206,9 @@ func ApplyWishCommentReview(ctx context.Context, db *gorm.DB, c entity.WishComme
 	}
 	if e := db.Model(&entity.WishComment{}).Where("id=?", c.ID).Updates(updates).Error; e != nil {
 		return e
+	}
+	if decision == "rejected" {
+		return contentquery.NotifyRejectedComment(db, "wish", c.AuthorID, c.ID, c.ContentVersion)
 	}
 	if status != "published" {
 		return nil

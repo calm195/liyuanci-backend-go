@@ -243,6 +243,31 @@ func TestPostgresCommunityGuideInteractions(t *testing.T) {
 	must(err)
 	score(103)
 	replyInput := guide.CommentInput{Body: in.Body, ReplyToCommentID: &root.ID}
+	write, probe := command.WithCommentSave(ctx, false), command.WithCommentSave(ctx, true)
+	for _, call := range []context.Context{probe, write, probe} {
+		_, err = service.CreateComment(call, student, "guide-late-reply", "", guideID, replyInput)
+		expect(err, command.ErrCommentNotAccepted)
+	}
+	rejected, err := service.CreateComment(write, student, "rejected-reply", "", guideID, replyInput)
+	must(err)
+	replay, err := service.CreateComment(probe, student, "rejected-reply", "", guideID, replyInput)
+	must(err)
+	if replay.ID != rejected.ID {
+		t.Fatal("核实攻略回复应沿用原编号")
+	}
+	changed := replyInput
+	changed.Body = "改动后的回复"
+	_, err = service.CreateComment(probe, student, "rejected-reply", "", guideID, changed)
+	expect(err, command.ErrIdempotencyConflict)
+	for range 2 {
+		_, err = service.DecideComment(ctx, reviewer, "reply-rejected-review", "", rejected.ID, guide.CommentDecision{ExpectedVersion: 1, Decision: "reject", Reason: "测试意见"})
+		must(err)
+	}
+	var notices []entity.Notification
+	must(db.Where("target_ref=? AND type='guide_comment_rejected'", rejected.ID).Find(&notices).Error)
+	if len(notices) != 1 || notices[0].RecipientID != actor {
+		t.Fatal("攻略驳回通知应只到达本人一次")
+	}
 	reply, err := service.CreateComment(ctx, student, "reply", "", guideID, replyInput)
 	must(err)
 	if reply.RootID == nil || *reply.RootID != root.ID {
@@ -276,6 +301,20 @@ func TestPostgresCommunityGuideInteractions(t *testing.T) {
 	if location.Root == nil || location.Root.Body != nil || location.Replies[0].ReplyToLabel != "不可见的评论" {
 		t.Fatalf("撤回后应保留占位及回复：%+v", location)
 	}
+	thread, err := service.CommentThread(command.WithCommentExperience(ctx), student, "", guideID, root.ID)
+	must(err)
+	if !thread.Root.Tombstone || thread.Root.ReplyCount != 1 || len(thread.Replies) != 1 || thread.Replies[0].ID != reply.ID {
+		t.Fatal("撤回占位单根核对错误", thread)
+	}
+	_, err = service.CreateComment(ctx, student, "child-of-withdrawn", "", guideID, guide.CommentInput{Body: "不可再回复", ReplyToCommentID: &reply.ID})
+	expect(err, command.ErrNotFound)
+	// 被隐藏的根不能借撤回占位继续暴露子回复。
+	must(db.Model(&entity.CommunityGuideComment{}).Where("id=?", root.ID).Update("hidden", true).Error)
+	score(102)
+	_, err = service.CommentThread(command.WithCommentExperience(ctx), student, "", guideID, root.ID)
+	expect(err, command.ErrNotFound)
+	must(db.Model(&entity.CommunityGuideComment{}).Where("id=?", root.ID).Update("hidden", false).Error)
+	score(103)
 	hidden := true
 	_, err = service.SetCommentVisibility(ctx, moderator, "hide-reply", "", reply.ID, guide.CommentVisibilityInput{
 		Hidden: &hidden, Reason: "复核后隐藏", ExpectedVersion: 2,

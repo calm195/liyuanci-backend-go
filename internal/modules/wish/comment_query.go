@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -57,6 +58,17 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 	if e = db.Where("id=?", c.WishID).Take(&w).Error; e != nil {
 		return Comment{}, command.ErrNotFound
 	}
+	if own && command.CommentExperience(ctx) {
+		visible := false
+		if !w.OperationalHidden && c.Status == "published" {
+			var n int64
+			if e = visibleWishComments(ctx, db, now).Where("c.id=?", id).Count(&n).Error; e != nil {
+				return Comment{}, e
+			}
+			visible = n == 1
+		}
+		out.PublicVisible = &visible
+	}
 	var blocked int64
 	if e = db.Raw(`SELECT (SELECT count(*) FROM public.accounts WHERE id IN(?,?) AND lifecycle<>'active')+(SELECT count(*) FROM public.privacy_holds h WHERE h.status='active' AND ((h.target_kind='wish' AND h.target_id=?) OR(h.target_kind='wish_comment' AND h.target_id IN(?,?,?))))+(SELECT count(*) FROM public.content_restrictions x JOIN public.content_registry r ON r.id=x.content_id WHERE x.active AND ((r.kind='wish' AND r.entity_id=?) OR(r.kind='wish_comment' AND r.entity_id IN(?,?,?))))`, w.OwnerID, c.AuthorID, w.ID, c.ID, c.RootCommentID, c.ReplyToCommentID, w.ID, c.ID, c.RootCommentID, c.ReplyToCommentID).Scan(&blocked).Error; e != nil {
 		return Comment{}, e
@@ -64,7 +76,9 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 	if blocked > 0 || w.DraftDeletedAt != nil || !own && w.OperationalHidden && !adminCommentProjection(ctx) {
 		if own {
 			out.Status = "privacy_hold"
-			out.AllowedActions = []string{"wishCommentWithdraw"}
+			if c.Status != "withdrawn" {
+				out.AllowedActions = []string{"wishCommentWithdraw"}
+			}
 			return out, nil
 		}
 		return Comment{}, command.ErrNotFound
@@ -75,13 +89,38 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 			return Comment{}, e
 		}
 		out.Body = &body
-		out.AllowedActions = []string{"wishCommentWithdraw"}
+		if command.CommentExperience(ctx) && v.IdentityMode != nil {
+			identity, e := DecryptCommentIdentity(ctx, s.codec, v)
+			if e != nil {
+				return Comment{}, e
+			}
+			out.IdentityInput = &identity.IdentityInput
+			if identity.Mode == "semi" {
+				var a entity.Account
+				if e = db.Select("version,nickname").Where("id=?", actor).Take(&a).Error; e != nil {
+					return Comment{}, e
+				}
+				changed := strings.TrimSpace(a.Nickname) != identity.ProfileNickname
+				out.ComparedProfileVersion = a.Version
+				out.ProfileNicknameChanged = &changed
+			}
+		}
+		if c.Status != "withdrawn" {
+			out.AllowedActions = []string{"wishCommentWithdraw"}
+		}
 		if !w.OperationalHidden && w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion && w.CommentsOpen {
 			allowed, failure := wishCommentActorAllowed(ctx, db, c.AuthorID, w.OwnerID, now)
 			if failure != nil {
 				return Comment{}, failure
 			}
-			if allowed {
+			if allowed && c.RootCommentID != nil {
+				var n int64
+				if e = visibleWishComments(ctx, db, now).Where("c.id=?", *c.RootCommentID).Count(&n).Error; e != nil {
+					return Comment{}, e
+				}
+				allowed = n == 1
+			}
+			if allowed && (v.IdentityMode == nil || command.CommentExperience(ctx)) && c.Status != "withdrawn" {
 				out.AllowedActions = append(out.AllowedActions, "wishCommentUpdate")
 			}
 		} else if c.Status != "withdrawn" {
@@ -106,6 +145,7 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 					body := "该评论已删除"
 					out.Body = &body
 					out.Identity = CommentIdentity{Label: "已删除"}
+					out.Tombstone = command.CommentExperience(ctx)
 					out.ViewerIsAuthor = false
 					return out, nil
 				}
@@ -119,13 +159,30 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 		return Comment{}, e
 	}
 	out.Identity = CommentIdentity{Label: author.Nickname, IsAuthor: w.OwnerID == c.AuthorID}
+	if v.IdentityMode != nil {
+		out.Identity.Label = ""
+		if v.PublicBody != nil && (!own || out.PublicVisible != nil && *out.PublicVisible) {
+			if s.commentIdentities == nil {
+				return Comment{}, command.ErrUnavailable
+			}
+			identity, e := s.commentIdentities.WishCommentIdentity(ctx, db, c.AuthorID, v.PublicIdentity)
+			if e != nil {
+				return Comment{}, e
+			}
+			out.Identity.Label = identity.Label
+			if command.CommentExperience(ctx) {
+				out.Identity.Tags = identity.Tags
+			}
+		}
+	}
+	out.AvatarURL = contentquery.CommentAvatar(ctx, db, c.AuthorID, v.CommentExperience && (!own || out.PublicVisible != nil && *out.PublicVisible))
 	out.AuthorUnverified = c.Status == "published" && contentquery.ShowUnverifiedAuthor(ctx, !author.unverified)
 	if c.RootCommentID == nil {
 		if e = visibleWishComments(ctx, db, now).Where("c.root_comment_id=?", id).Count(&out.ReplyCount).Error; e != nil {
 			return Comment{}, e
 		}
 	}
-	if c.ReplyToCommentID != nil {
+	if c.ReplyToCommentID != nil && !w.OperationalHidden {
 		var target entity.WishComment
 		var visible int64
 		if e = visibleWishComments(ctx, db, now).Where("c.id=?", *c.ReplyToCommentID).Count(&visible).Error; e != nil {
@@ -140,6 +197,20 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 				return Comment{}, e
 			}
 			out.ReplyToLabel = identity.Nickname
+			var tv entity.WishCommentVersion
+			if e = db.Select("identity_mode,public_identity").Where("comment_id=? AND content_version=?", target.ID, target.ContentVersion).Take(&tv).Error; e != nil {
+				return Comment{}, e
+			}
+			if tv.IdentityMode != nil {
+				if s.commentIdentities == nil {
+					return Comment{}, command.ErrUnavailable
+				}
+				projected, e := s.commentIdentities.WishCommentIdentity(ctx, db, target.AuthorID, tv.PublicIdentity)
+				if e != nil {
+					return Comment{}, e
+				}
+				out.ReplyToLabel = projected.Label
+			}
 		}
 	}
 	return out, nil
@@ -164,6 +235,28 @@ func (s *Service) GetComment(ctx context.Context, token, rid, id string) (out Co
 
 // ListComments 公开根楼、楼内回复、补充分别分页；本人列表可包含待审或驳回记录。
 func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, own bool, q CommentQuery) (out CommentPage, err error) {
+	return s.listCommentPage(ctx, token, rid, wishID, own, q, nil)
+}
+
+// CommentThread 从一次可重复读事务返回可见根楼和第一批回复。
+func (s *Service) CommentThread(ctx context.Context, token, rid, wishID, rootID string) (out contentquery.CommentThread[Comment], err error) {
+	if rootID == "" {
+		return out, command.ErrInvalid
+	}
+	result, err := s.listCommentPage(ctx, token, rid, wishID, false, CommentQuery{RootCommentID: rootID, Limit: 20}, &out.Root)
+	if err != nil {
+		return out, err
+	}
+	page := result
+	out.ParentContentVersion = page.ParentContentVersion
+	out.Replies = page.Items
+	if page.NextCursor != nil {
+		out.RepliesAfterCursor = *page.NextCursor
+	}
+	return out, nil
+}
+
+func (s *Service) listCommentPage(ctx context.Context, token, rid, wishID string, own bool, q CommentQuery, root *Comment) (out CommentPage, err error) {
 	defer s.queryDone("wish.comments.list", rid, time.Now(), &err)
 	if q.Limit == 0 {
 		q.Limit = 20
@@ -184,10 +277,7 @@ func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, o
 			}
 		}
 		scope := s.commentListScope(actor, wishID+q.WishID, q.Kind, q.RootCommentID, own)
-		after, e := s.decodeCursor(q.Cursor, scope)
-		if e != nil {
-			return e
-		}
+		var e error
 		query := db.WithContext(ctx).Model(&entity.WishComment{})
 		column, order, compare := "published_at", "ASC", ">"
 		if own {
@@ -204,12 +294,30 @@ func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, o
 			if _, e = s.publicContent(ctx, rid, now, a); e != nil {
 				return e
 			}
+			scope = contentquery.CommentScope(scope, a.row.CurrentContentVersion, command.CommentExperience(ctx))
+			if command.CommentExperience(ctx) {
+				out.ParentContentVersion = a.row.CurrentContentVersion
+			}
+			if root != nil {
+				item, err := s.projectComment(ctx, db, q.RootCommentID, actor, false, now)
+				if err != nil {
+					return err
+				}
+				if item.RootCommentID != nil || item.WishID != wishID || item.Kind != "comment" || item.ParentContentVersion != a.row.CurrentContentVersion {
+					return command.ErrNotFound
+				}
+				*root = item
+			}
 			query = query.Where("wish_id=? AND parent_content_version=? AND kind=? AND published_at IS NOT NULL", wishID, a.row.CurrentContentVersion, q.Kind)
 			if q.RootCommentID == "" {
 				query = query.Where("root_comment_id IS NULL")
 			} else {
 				query = query.Where("root_comment_id=?", q.RootCommentID)
 			}
+		}
+		after, e := s.decodeCursor(q.Cursor, scope)
+		if e != nil {
+			return e
 		}
 		if after.Backward {
 			if own {
@@ -238,6 +346,7 @@ func (s *Service) ListComments(ctx context.Context, token, rid, wishID string, o
 		if after.Backward {
 			slices.Reverse(rows)
 		}
+		ctx = contentquery.WithCommentAuthors(ctx, db, rows, func(row entity.WishComment) string { return row.AuthorID })
 		for _, row := range rows {
 			v, e := s.projectComment(ctx, db, row.ID, actor, own, now)
 			if errors.Is(e, command.ErrNotFound) {

@@ -41,23 +41,24 @@ type CreatedDraft struct {
 
 // Service 不拥有数据库、密钥或字典生命周期；写入全部由命令引擎管理根事务。
 type Service struct {
-	publicImage      command.PublicImageCheck
-	publicText       command.PublicTextCheck
-	imageObjects     ImageObjects
-	imageScanner     ImageScanner
-	avatarReader     AvatarReader
-	imageSlots       chan struct{}
-	imageBudget      *imageinput.ContentImageBudget
-	imageReads       *imageCache
-	imageObjectSlots chan struct{}
-	candidateCache   contentquery.CandidateCache
-	shareCodes       ShareCodes
-	db               *gorm.DB
-	config           ServiceConfig
-	engine           *command.Engine
-	policy           *Policy
-	codec            *securedata.Codec
-	receiptKey       []byte
+	commentIdentities CommentIdentityService
+	publicImage       command.PublicImageCheck
+	publicText        command.PublicTextCheck
+	imageObjects      ImageObjects
+	imageScanner      ImageScanner
+	avatarReader      AvatarReader
+	imageSlots        chan struct{}
+	imageBudget       *imageinput.ContentImageBudget
+	imageReads        *imageCache
+	imageObjectSlots  chan struct{}
+	candidateCache    contentquery.CandidateCache
+	shareCodes        ShareCodes
+	db                *gorm.DB
+	config            ServiceConfig
+	engine            *command.Engine
+	policy            *Policy
+	codec             *securedata.Codec
+	receiptKey        []byte
 }
 
 // NewService 仅构造显式注入的心愿服务，不注册路由、不执行迁移。

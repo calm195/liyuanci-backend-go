@@ -160,6 +160,7 @@ var allowedInternalImports = map[string][]string{
 	"modules/verification": {"entity", "execution/command", "modules/identity", "platform/securedata"},
 	// 树洞复核黑名单与安全处罚，避免模块开关绕过限制。
 	"modules/whisper": {
+		"modules/education",
 		"contentquery",
 		"entity",
 		"execution/command",

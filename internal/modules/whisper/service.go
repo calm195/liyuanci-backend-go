@@ -96,7 +96,7 @@ func boundaryError(err error) error {
 		return rate
 	}
 	for _, known := range []error{
-		ErrModuleUnavailable,
+		command.ErrCommentNotAccepted, command.ErrCommentProfileConflict, ErrModuleUnavailable,
 		ErrCapsuleLimit,
 		ErrVerificationRequired,
 		ErrModeUnavailable,

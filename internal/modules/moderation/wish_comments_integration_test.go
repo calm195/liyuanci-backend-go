@@ -196,6 +196,28 @@ func verifyWishComments(t *testing.T, db *gorm.DB, s *wish.Service, reviews *mod
 			t.Fatal("关闭评论后迟到审核重新公开")
 		}
 	})
+	t.Run("作者补充核实不得新建或把迟到原命令写入", func(t *testing.T) {
+		_, token := student()
+		w := published(token)
+		ctx := context.Background()
+		key := uuid.NewString()
+		in := wish.CommentInput{Kind: "author_supplement", Body: "补充说明", ExpectedPostVersion: w.Version, ExpectedCommentsEpoch: 1}
+		for _, probe := range []bool{true, false, true} {
+			if _, e := s.SaveComment(command.WithCommentSave(ctx, probe), token, key, "", w.ID, "", in); !errors.Is(e, command.ErrCommentNotAccepted) {
+				t.Fatal("核实未封闭", e)
+			}
+		}
+		key = uuid.NewString()
+		saved, e := s.SaveComment(command.WithCommentSave(ctx, false), token, key, "", w.ID, "", in)
+		if e != nil || saved.AcceptedContentVersion != 1 || saved.IdentityInput != nil {
+			t.Fatal("补充应保留旧身份", e)
+		}
+		scan("wish_comment", saved.ID)
+		replay, e := s.SaveComment(command.WithCommentSave(ctx, true), token, key, "", w.ID, "", in)
+		if e != nil || replay.ID != saved.ID || replay.AcceptedContentVersion != 1 || replay.PublicVisible == nil || !*replay.PublicVisible {
+			t.Fatal("核实应返回已受理版本及当前公开结论", e)
+		}
+	})
 	t.Run("同一评论改稿纳入提交预算", func(t *testing.T) {
 		ctx := context.Background()
 		_, token := student()

@@ -59,8 +59,8 @@ func buildWhisperServices(ctx context.Context, runtime *apiRuntime) (out *whispe
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Enabled {
-		// 固定署名与悄悄话一起启用，独立占用记录须在开放读写前完成校验。
+	if cfg.Enabled || cfg.JournalFile != "" {
+		// 心愿与暖评共用固定署名，关闭悄悄话也要检查独立占用记录。
 		occupancy := filepath.Join(filepath.Dir(cfg.JournalFile), "anonymous-codes")
 		if err = a.service.ConfigureAnonymousNames(ctx, occupancy); err != nil {
 			return nil, err

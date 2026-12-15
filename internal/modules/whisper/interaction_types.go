@@ -2,8 +2,9 @@ package whisper
 
 // CommentInput 绑定当前父帖版本、评论代次与本人评论版本。
 type CommentInput struct {
-	RootCommentID    *string `json:"root_comment_id,omitempty"`
-	ReplyToCommentID *string `json:"reply_to_comment_id,omitempty"`
+	ExpectedProfileVersion int64   `json:"expected_profile_version,omitempty"`
+	RootCommentID          *string `json:"root_comment_id,omitempty"`
+	ReplyToCommentID       *string `json:"reply_to_comment_id,omitempty"`
 	ContentInput
 	ExpectedVersion       int64 `json:"expected_version,omitempty"`
 	ExpectedPostVersion   int64 `json:"expected_post_version"`
@@ -12,6 +13,11 @@ type CommentInput struct {
 
 // OwnerComment 仅向本人提供当前合法原稿，屏障与失效父上下文优先。
 type OwnerComment struct {
+	AcceptedContentVersion int64 `json:"accepted_content_version,omitempty"`
+	PublicVisible          *bool `json:"public_visible,omitempty"`
+	ComparedProfileVersion int64 `json:"compared_profile_version,omitempty"`
+	ProfileNicknameChanged *bool `json:"profile_nickname_changed,omitempty"`
+
 	RootCommentID        *string        `json:"root_comment_id"`
 	ReplyToCommentID     *string        `json:"reply_to_comment_id"`
 	ReplyToLabel         string         `json:"reply_to_label"`
@@ -34,6 +40,9 @@ type OwnerComment struct {
 
 // PublicComment 不包含作者账号或可跨帖关联的内部标识。
 type PublicComment struct {
+	AvatarURL string `json:"avatar_url,omitempty"`
+	Tombstone bool   `json:"tombstone,omitempty"`
+
 	AuthorUnverified     bool           `json:"author_unverified,omitempty"`
 	RootCommentID        *string        `json:"root_comment_id"`
 	ReplyToCommentID     *string        `json:"reply_to_comment_id"`

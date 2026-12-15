@@ -50,6 +50,9 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, wishID, id st
 			return command.ErrNotFound
 		}
 		out.State = "closed"
+		if !contentquery.MatchesCommentVersion(ctx, row.ContentVersion) {
+			return nil
+		}
 		if row.ParentContentVersion != parent.row.CurrentContentVersion {
 			return nil
 		}
@@ -75,6 +78,9 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, wishID, id st
 				return err
 			}
 			root, err = s.projectComment(ctx, db, rootRow.ID, actor, false, now)
+			if errors.Is(err, command.ErrNotFound) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -83,8 +89,12 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, wishID, id st
 		if row.Kind == "author_supplement" {
 			out.Section = "supplements"
 		}
+		if command.CommentExperience(ctx) {
+			out.ParentContentVersion = row.ParentContentVersion
+		}
 		out.State, out.Root, out.RootID, out.TargetID = "visible", &root, root.ID, id
 		rootScope := s.commentListScope(actor, wishID, row.Kind, "", false)
+		rootScope = contentquery.CommentScope(rootScope, row.ParentContentVersion, command.CommentExperience(ctx))
 		rootQuery := db.Model(&entity.WishComment{}).Where("wish_id=? AND parent_content_version=? AND kind=? AND root_comment_id IS NULL AND published_at IS NOT NULL", wishID, row.ParentContentVersion, row.Kind)
 		if out.BeforeCursor, out.AfterCursor, err = s.commentLocationBounds(rootQuery, rootScope, rootRow, rootRow); err != nil {
 			return err
@@ -98,10 +108,12 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, wishID, id st
 			return err
 		}
 		replyScope := s.commentListScope(actor, wishID, row.Kind, root.ID, false)
+		replyScope = contentquery.CommentScope(replyScope, row.ParentContentVersion, command.CommentExperience(ctx))
 		out.RepliesBeforeCursor, out.RepliesAfterCursor, err = s.commentLocationBounds(replyQuery, replyScope, replies[0], replies[len(replies)-1])
 		if err != nil {
 			return err
 		}
+		ctx = contentquery.WithCommentAuthors(ctx, db, replies, func(row entity.WishComment) string { return row.AuthorID })
 		for _, candidate := range replies {
 			if candidate.ID == id {
 				out.Replies = append(out.Replies, current)

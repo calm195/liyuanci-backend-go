@@ -51,6 +51,7 @@ func (s WhisperReviewSink) Append(ctx context.Context, db *gorm.DB, in whisper.R
 
 // WhisperAssessment 的 Body/Identity 仅用于公开内容；私密胶囊分类不得返回替换正文。
 type WhisperAssessment struct {
+	NicknameProof                         *nicknameProof `json:",omitempty"`
 	Title                                 string
 	Body                                  string
 	ProfileNickname                       string `json:",omitempty"`
@@ -73,13 +74,14 @@ type WhisperPrivateAnalyzer interface {
 
 // WhisperWorker 使用持久消费收据、事务外分析和锁内资格复核；不拥有连接池生命周期。
 type WhisperWorker struct {
-	db        *gorm.DB
-	logger    *zap.Logger
-	codec     *securedata.Codec
-	public    WhisperPublicAnalyzer
-	private   WhisperPrivateAnalyzer
-	cfg       WorkerConfig
-	wordlists wordlistCache
+	candidates candidateCursor
+	db         *gorm.DB
+	logger     *zap.Logger
+	codec      *securedata.Codec
+	public     WhisperPublicAnalyzer
+	private    WhisperPrivateAnalyzer
+	cfg        WorkerConfig
+	wordlists  wordlistCache
 }
 
 // NewWhisperWorker 要求两个不同的分析边界均显式注入；未配置审核时不能启动真实消费者。
@@ -235,9 +237,7 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 				if failure != nil {
 					return result, failure
 				}
-				if text(extra.Body, 40) {
-					result.ProfileNickname = extra.Body
-				}
+				result.ProfileNickname = extra.Body
 				evidence.add("nickname", extra.wordlistEvaluation)
 				result.CrisisHit = result.CrisisHit || extra.CrisisHit
 				result.OrdinaryHit = result.OrdinaryHit || extra.OrdinaryHit
@@ -245,6 +245,15 @@ func (w *WhisperWorker) Consume(ctx context.Context, event durable.Event) (out d
 			}
 			if e != nil {
 				return result, e
+			}
+			result.NicknameProof = nil
+			if r.registry.Kind == "whisper_comment" {
+				result.Identity = identity
+				result.NicknameProof, result.ProfileNickname, e = checkNickname(r.task, snapshot.ProfileNickname, result.ProfileNickname)
+				if e != nil {
+					// 不得因处理结果无效而抹去原始命中、跳过隔离或默认通过。
+					result.OrdinaryHit = true
+				}
 			}
 			school, ordinary, crisis, err := evidence.scanTopics(rules, topics)
 			evidence.WeChatManualReview = r.task.WeChatManualReview
@@ -523,6 +532,9 @@ func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Code
 	if e := db.Model(resource).Where("id=?", r.ID).Updates(updates).Error; e != nil {
 		return e
 	}
+	if r.registry.Kind == "whisper_comment" && state == "rejected" {
+		return contentquery.NotifyRejectedComment(db, "whisper", r.OwnerID, r.ID, r.ContentVersion)
+	}
 	if r.registry.Kind == "whisper_comment" && state == "approved" {
 		return whisper.AppendCommentNotice(ctx, db, r.ID, now)
 	}
@@ -531,6 +543,8 @@ func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Code
 
 // Maintain 由宿主在审核补偿之外独立驱动危机投递，停止时与消费一起等待退出。
 func (w *WhisperWorker) Maintain(ctx context.Context) error {
-	_, e := w.ProcessCrisisDelivery(ctx)
-	return e
+	if _, e := w.ProcessCrisisDelivery(ctx); e != nil {
+		return e
+	}
+	return w.backfillCandidate(ctx)
 }

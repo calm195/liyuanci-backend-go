@@ -47,7 +47,7 @@ const heatJoins = `
 			count(*) FILTER (WHERE c.published_at > score_clock.at - INTERVAL '7 days' AND c.published_at <= score_clock.at) AS heat
 		FROM public.community_guide_comments c
 		JOIN public.accounts a ON a.id=c.author_id AND a.lifecycle='active'
-		WHERE c.guide_id=community_guides.id AND c.status='approved' AND NOT c.hidden AND c.published_at IS NOT NULL
+		WHERE c.guide_id=community_guides.id AND ` + visibleCommentCondition + `
 	) AS comments`
 
 const interactionHeatSQL = "(likes.heat + favorites.heat + comments.heat)"

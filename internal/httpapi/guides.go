@@ -26,7 +26,7 @@ func RegisterGuides(router *gin.Engine, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.PublicGuides(c.Request.Context(), token, c.GetString("request_id"),
+		out, err := service.PublicGuides(commentContext(c), token, c.GetString("request_id"),
 			filters["category"], filters["keyword"], next, limit)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
@@ -35,7 +35,7 @@ func RegisterGuides(router *gin.Engine, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.Recommendations(c.Request.Context(), token, c.GetString("request_id"))
+		out, err := service.Recommendations(commentContext(c), token, c.GetString("request_id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guides/:id", func(c *gin.Context) {
@@ -43,7 +43,7 @@ func RegisterGuides(router *gin.Engine, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.PublicGuide(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+		out, err := service.PublicGuide(commentContext(c), token, c.GetString("request_id"), c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	registerGuideDrafts(g, service)
@@ -86,7 +86,7 @@ func registerGuideDrafts(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.OwnDrafts(c.Request.Context(), token, c.GetString("request_id"), next, limit)
+		out, err := service.OwnDrafts(commentContext(c), token, c.GetString("request_id"), next, limit)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/me/guides/:id", func(c *gin.Context) {
@@ -94,7 +94,7 @@ func registerGuideDrafts(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.OwnDraft(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+		out, err := service.OwnDraft(commentContext(c), token, c.GetString("request_id"), c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	save := func(c *gin.Context) {
@@ -117,7 +117,7 @@ func registerGuideDrafts(g *gin.RouterGroup, service *guide.Service) {
 		if in.ExpectedVersion != nil {
 			draft.ExpectedVersion = *in.ExpectedVersion
 		}
-		out, err := service.SaveDraft(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), draft)
+		out, err := service.SaveDraft(commentContext(c), token, key, c.GetString("request_id"), c.Param("id"), draft)
 		feedbackResult(c, createOrUpdateStatus(c), out, err)
 	}
 	g.POST("/me/guides", save)
@@ -132,7 +132,7 @@ func registerGuideDrafts(g *gin.RouterGroup, service *guide.Service) {
 			if !ok {
 				return
 			}
-			out, err := service.ApplyDraftAction(c.Request.Context(), token, key, c.GetString("request_id"),
+			out, err := service.ApplyDraftAction(commentContext(c), token, key, c.GetString("request_id"),
 				c.Param("id"), c.Param("attempt"), route.action, in)
 			if route.action == "delete" {
 				feedbackResult(c, http.StatusOK, gin.H{"id": out.ID, "version": out.Version, "status": out.Status}, err)
@@ -159,7 +159,7 @@ func registerGuideImages(g *gin.RouterGroup, service *guide.Service) {
 			adminError(c, err)
 			return
 		}
-		out, err := service.UploadImage(c.Request.Context(), token, key, c.GetString("request_id"), media, data)
+		out, err := service.UploadImage(commentContext(c), token, key, c.GetString("request_id"), media, data)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guide-images/:id", func(c *gin.Context) {
@@ -167,7 +167,7 @@ func registerGuideImages(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.OwnImage(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+		out, err := service.OwnImage(commentContext(c), token, c.GetString("request_id"), c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.POST("/guide-images/:id/retry", func(c *gin.Context) {
@@ -175,7 +175,7 @@ func registerGuideImages(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.RetryImage(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+		out, err := service.RetryImage(commentContext(c), token, c.GetString("request_id"), c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guide-images/:id/:variant", func(c *gin.Context) {
@@ -188,7 +188,7 @@ func registerGuideImages(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		data, err := service.ReadImage(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"),
+		data, err := service.ReadImage(commentContext(c), token, c.GetString("request_id"), c.Param("id"),
 			c.Param("variant"), guideID, attemptID)
 		defer clear(data)
 		if err != nil {
@@ -231,7 +231,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.AdminReviews(c.Request.Context(), token, filters["status"], next, limit)
+		out, err := service.AdminReviews(commentContext(c), token, filters["status"], next, limit)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guide-reviews/:id", func(c *gin.Context) {
@@ -239,7 +239,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.AdminReview(c.Request.Context(), token, c.Param("id"))
+		out, err := service.AdminReview(commentContext(c), token, c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.POST("/guide-reviews/:id/decision", func(c *gin.Context) {
@@ -247,7 +247,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.DecideReview(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in)
+		out, err := service.DecideReview(commentContext(c), token, key, c.GetString("request_id"), c.Param("id"), in)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guide-governance", func(c *gin.Context) {
@@ -259,7 +259,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.Governance(c.Request.Context(), token, filters["visibility"], next, limit)
+		out, err := service.Governance(commentContext(c), token, filters["visibility"], next, limit)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guide-governance/:id", func(c *gin.Context) {
@@ -267,7 +267,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.ReadGovernance(c.Request.Context(), token, c.Param("id"))
+		out, err := service.ReadGovernance(commentContext(c), token, c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	g.GET("/guide-governance/:id/images/:image_id/:variant", func(c *gin.Context) {
@@ -279,7 +279,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		data, err := service.ReadGovernanceImage(c.Request.Context(), token, c.Param("id"), c.Param("image_id"), c.Param("variant"))
+		data, err := service.ReadGovernanceImage(commentContext(c), token, c.Param("id"), c.Param("image_id"), c.Param("variant"))
 		defer clear(data)
 		if err != nil {
 			adminError(c, err)
@@ -293,7 +293,7 @@ func registerGuideReview(g *gin.RouterGroup, service *guide.Service) {
 		if !ok {
 			return
 		}
-		out, err := service.SetVisibility(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in)
+		out, err := service.SetVisibility(commentContext(c), token, key, c.GetString("request_id"), c.Param("id"), in)
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 }

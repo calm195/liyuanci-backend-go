@@ -255,6 +255,8 @@ func (s *Service) applyWhisperRedactions(ctx context.Context, db *gorm.DB, rows 
 			if e = db.Model(&entity.WhisperCommentVersion{}).Where("comment_id=? AND content_version=?", c.ID, v.ContentVersion).Updates(map[string]any{
 				"body_cipher":          raw,
 				"identity_cipher":      identity,
+				"identity_mode":        "anonymous",
+				"dictionary_version":   nil,
 				"nickname_version":     nil,
 				"public_body":          nil,
 				"public_identity":      nil,

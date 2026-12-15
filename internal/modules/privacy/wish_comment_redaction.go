@@ -61,7 +61,16 @@ func (s *Service) applyWishCommentRedactions(ctx context.Context, db *gorm.DB, r
 			if e != nil {
 				return e
 			}
-			if e = db.Model(&entity.WishCommentVersion{}).Where("comment_id=? AND content_version=?", c.ID, v.ContentVersion).Updates(map[string]any{"body_cipher": raw, "public_body": nil}).Error; e != nil {
+			fields := map[string]any{"body_cipher": raw, "public_body": nil, "public_identity": nil, "nickname_version": nil, "dictionary_version": nil}
+			if v.IdentityMode != nil {
+				cleared, e := s.encrypt(ctx, "wish_comment_identity", c.ID, v.ContentVersion, map[string]string{"mode": "anonymous"})
+				if e != nil {
+					return e
+				}
+				fields["identity_cipher"] = cleared
+				fields["identity_mode"] = "anonymous"
+			}
+			if e = db.Model(&entity.WishCommentVersion{}).Where("comment_id=? AND content_version=?", c.ID, v.ContentVersion).Updates(fields).Error; e != nil {
 				return e
 			}
 		}

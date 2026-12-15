@@ -68,7 +68,8 @@ func (s *Service) CreateComment(ctx context.Context, token, key, rid, guideID st
 			}
 			actor := tx.Actor().ID
 			row := entity.CommunityGuideComment{
-				ID: uuid.NewString(), GuideID: guideID, AuthorID: &actor, Body: in.Body,
+				CommentExperience: command.CommentExperience(ctx),
+				ID:                uuid.NewString(), GuideID: guideID, AuthorID: &actor, Body: in.Body,
 				Status: "pending", Version: 1, SubmittedAt: tx.Now(), PolicyVersion: policyVersion,
 				ReplyToCommentID: in.ReplyToCommentID,
 			}
@@ -77,6 +78,11 @@ func (s *Service) CreateComment(ctx context.Context, token, key, rid, guideID st
 				err = visibleCommentQuery(tx.DB(), guideID).Where("c.id=?", *row.ReplyToCommentID).Take(&target).Error
 				if err != nil {
 					return "", missing(err)
+				}
+				if target.RootID != nil {
+					if err := requireReplyRoot(tx.DB(), guideID, *target.RootID); err != nil {
+						return "", err
+					}
 				}
 				row.RootID = target.RootID
 				if row.RootID == nil {
@@ -154,4 +160,10 @@ func (s *Service) WithdrawComment(ctx context.Context, token, key, rid, guideID,
 		},
 	})
 	return
+}
+
+// requireReplyRoot 撤回占位只保留已公开回复，不能再接受新回复。
+func requireReplyRoot(db *gorm.DB, guideID, id string) error {
+	var root entity.CommunityGuideComment
+	return missing(visibleCommentQuery(db, guideID).Where("c.id=? AND c.root_id IS NULL", id).Take(&root).Error)
 }

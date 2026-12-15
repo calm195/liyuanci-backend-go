@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -102,9 +103,29 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 		}
 		c := entity.WishComment{ID: uuid.NewString(), WishID: wishID, AuthorID: tx.Actor().ID, Kind: in.Kind, RootCommentID: in.RootCommentID, ReplyToCommentID: in.ReplyToCommentID, Version: 1, ContentVersion: 1, ParentContentVersion: w.CurrentContentVersion, CommentsEpoch: in.ExpectedCommentsEpoch, Status: "pending_scan", CreatedAt: tx.Now(), UpdatedAt: tx.Now()}
 		if !create {
-			prior, _, e := loadWishComment(ctx, db, id)
+			prior, previous, e := loadWishComment(ctx, db, id)
 			if e != nil {
 				return "", e
+			}
+			if prior.Status == "withdrawn" {
+				return "", command.ErrConflict
+			}
+			if prior.ParentContentVersion != c.ParentContentVersion {
+				return "", command.ErrVersionConflict
+			}
+			if previous.IdentityMode != nil {
+				if !command.CommentExperience(ctx) {
+					return "", command.ErrClientUpgradeRequired
+				}
+				snapshot, e := DecryptCommentIdentity(ctx, s.codec, previous)
+				if e != nil {
+					return "", e
+				}
+				if !reflect.DeepEqual(in.Identity, &snapshot.IdentityInput) {
+					return "", command.ErrInvalid
+				}
+			} else if in.Identity != nil {
+				return "", command.ErrInvalid
 			}
 			if prior.Kind != in.Kind {
 				return "", command.ErrInvalid
@@ -151,6 +172,31 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 		if e != nil {
 			return "", e
 		}
+		var v entity.WishCommentVersion
+		if command.CommentExperience(ctx) && in.Kind == "comment" && create && in.Identity == nil || in.Kind == "author_supplement" && in.Identity != nil {
+			return "", command.ErrInvalid
+		}
+		if in.Identity != nil {
+			if s.commentIdentities == nil || !command.CommentExperience(ctx) {
+				return "", command.ErrModeUnavailable
+			}
+			identity, e := s.commentIdentities.CommentSnapshot(ctx, tx, *in.Identity, in.ExpectedProfileVersion)
+			if e != nil {
+				return "", e
+			}
+			v.IdentityMode = &identity.Mode
+			v.DictionaryVersion = identity.DictionaryVersion
+			v.NicknameVersion = identity.NicknameVersion
+			v.IdentityCipher, e = s.encryptCommentField(ctx, "wish_comment_identity", c.ID, c.ContentVersion, identity)
+			if e != nil {
+				return "", e
+			}
+		}
+		if command.CommentExperience(ctx) {
+			if e = tx.SetResultVersion(c.ID, c.ContentVersion); e != nil {
+				return "", e
+			}
+		}
 		if create {
 			if e = db.Create(&c).Error; e != nil {
 				return "", e
@@ -170,12 +216,14 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 			return "", e
 		}
 		if e = db.Create(&entity.WishCommentVersion{
+			CommentExperience: command.CommentExperience(ctx) && in.Identity != nil,
+			IdentityMode:      v.IdentityMode, IdentityCipher: v.IdentityCipher, DictionaryVersion: v.DictionaryVersion, NicknameVersion: v.NicknameVersion,
 			CommentID: c.ID, ContentVersion: c.ContentVersion, ContentRegistryID: task.ContentID,
 			BodyCipher: cipher, ReviewTaskID: task.ID, CreatedAt: tx.Now(), VerificationWaiverVersion: waiver,
 		}).Error; e != nil {
 			return "", e
 		}
-		if e = durable.Append(ctx, db, s.policy.logger, contentreview.Route(), durable.Draft{WorkID: uuid.NewString(), OperationID: uuid.NewString(), EventID: uuid.NewString(), AggregateID: task.ID, AggregateVersion: 1}); e != nil {
+		if e = durable.Append(ctx, db, s.policy.logger, contentreview.Route(), durable.Draft{WorkID: uuid.NewString(), OperationID: uuid.NewString(), EventID: uuid.NewString(), AggregateID: task.ID, AggregateVersion: task.ContentVersion}); e != nil {
 			return "", e
 		}
 		return c.ID, nil
@@ -183,6 +231,12 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 	d.Resolve = func(ctx context.Context, tx *command.Tx, ref string) error {
 		var e error
 		out, e = s.projectComment(ctx, tx.DB(), ref, tx.Actor().ID, true, tx.Now())
+		if original, version, ok := tx.ResultVersion(); ok && command.CommentExperience(ctx) {
+			if original != ref || version < 1 {
+				return command.ErrConflict
+			}
+			out.AcceptedContentVersion = version
+		}
 		return e
 	}
 	_, err = s.engine.Execute(ctx, d, command.Input{Token: token, IdempotencyKey: key, RequestID: rid, Request: s.commentDigest(in), Expectations: checks})
@@ -214,6 +268,9 @@ func (s *Service) WithdrawComment(ctx context.Context, token, key, rid, id strin
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
 		db := tx.DB().WithContext(ctx)
 		if e := db.Exec("UPDATE public.moderation_tasks SET status='cancelled',version=version+1 WHERE status IN('pending','human_required','machine_passed') AND content_id IN(SELECT id FROM public.content_registry WHERE kind='wish_comment' AND entity_id=?)", id).Error; e != nil {
+			return "", e
+		}
+		if e := s.clearHeldComment(ctx, db, token, id); e != nil {
 			return "", e
 		}
 		return id, db.Model(&entity.WishComment{}).Where("id=?", id).Updates(map[string]any{"status": "withdrawn", "version": gorm.Expr("version+1"), "updated_at": tx.Now()}).Error

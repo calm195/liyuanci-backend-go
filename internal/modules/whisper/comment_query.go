@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -87,20 +88,28 @@ func (s *Service) ownerComment(ctx context.Context, db *gorm.DB, now time.Time, 
 		PostID:               c.PostID,
 		ParentContentVersion: c.ParentContentVersion,
 	}
+	if c.Lifecycle == "withdrawn" {
+		out.AllowedActions = []string{}
+	}
 	if c.PublishedAt != nil {
 		v := timestamp(*c.PublishedAt)
 		out.PublishedAt = &v
 	}
 	if !slices.Contains([]string{"privacy_hold", "isolated", "restricted"}, state) {
 		var body string
-		var identity IdentityInput
+		var identity CommentIdentitySnapshot
 		if e = s.decrypt(ctx, "whisper_comment_body", id, c.ContentVersion, a.version.BodyCipher, &body); e != nil {
 			return OwnerComment{}, e
 		}
 		if e = s.decrypt(ctx, "whisper_comment_identity", id, c.ContentVersion, a.version.IdentityCipher, &identity); e != nil {
 			return OwnerComment{}, e
 		}
-		out.Body, out.IdentityInput = &body, &identity
+		out.Body, out.IdentityInput = &body, &identity.IdentityInput
+		if command.CommentExperience(ctx) && identity.Mode == "semi" {
+			changed := strings.TrimSpace(a.author.Nickname) != identity.ProfileNickname
+			out.ProfileNicknameChanged = &changed
+			out.ComparedProfileVersion = a.author.Version
+		}
 	}
 	if state != "privacy_hold" && a.version.ReviewTaskID != nil {
 		var task entity.ModerationTask
@@ -130,7 +139,13 @@ func (s *Service) ownerComment(ctx context.Context, db *gorm.DB, now time.Time, 
 			if failure != nil {
 				return OwnerComment{}, failure
 			}
-			if allowed {
+			if allowed && c.RootCommentID != nil {
+				allowed, e = ReplyContextEligible(ctx, db, c, now)
+				if e != nil {
+					return OwnerComment{}, e
+				}
+			}
+			if allowed && parent.CurrentContentVersion == c.ParentContentVersion && c.Lifecycle == "active" && (!a.version.CommentExperience || command.CommentExperience(ctx)) {
 				out.AllowedActions = append(out.AllowedActions, "whisperCommentUpdate")
 			}
 		} else if !errors.Is(e, command.ErrNotFound) && !errors.Is(e, command.ErrBlockedInteraction) {
@@ -146,6 +161,40 @@ func (s *Service) ownerComment(ctx context.Context, db *gorm.DB, now time.Time, 
 				return OwnerComment{}, e
 			}
 			out.RecoveryBody = &body
+		}
+	}
+	if command.CommentExperience(ctx) {
+		visible := false
+		out.PublicVisible = &visible
+		if out.PostID != nil && out.Body != nil {
+			parentOK, e := s.postPublicNow(ctx, db, now, *out.PostID)
+			if e != nil {
+				return OwnerComment{}, e
+			}
+			if parentOK {
+				parent, e := loadPost(ctx, db, *out.PostID)
+				if e != nil {
+					return OwnerComment{}, e
+				}
+				var n int64
+				if e = visibleCommentsQuery(ctx, db, *out.PostID, parent.post.CurrentContentVersion, now).Where("c.id=?", id).Count(&n).Error; e != nil {
+					return OwnerComment{}, e
+				}
+				visible = n == 1
+				if c.ReplyToCommentID != nil && c.ParentContentVersion == parent.post.CurrentContentVersion {
+					catalog, e := s.resources(ctx)
+					if e != nil {
+						return OwnerComment{}, e
+					}
+					target, e := s.publicComment(ctx, db, now, *c.ReplyToCommentID, parent, audience{}, catalog)
+					if e != nil && !errors.Is(e, command.ErrNotFound) {
+						return OwnerComment{}, e
+					}
+					if e == nil && !target.Tombstone {
+						out.ReplyToLabel = target.Identity.Label
+					}
+				}
+			}
 		}
 	}
 	return out, nil
@@ -166,7 +215,7 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 				return out, e
 			}
 			if n > 0 {
-				return PublicComment{ID: id, Version: root.comment.Version, ContentVersion: root.comment.ContentVersion, Body: "该评论已删除", Identity: PublicIdentity{Mode: "anonymous", Label: "已删除"}, PublishedAt: timestamp(*root.comment.PublishedAt), PostID: parent.post.ID, ParentContentVersion: parent.post.CurrentContentVersion, ReplyCount: n, NoticeCodes: []string{}, AllowedActions: []string{}}, nil
+				return PublicComment{Tombstone: command.CommentExperience(ctx), ID: id, Version: root.comment.Version, ContentVersion: root.comment.ContentVersion, Body: "该评论已删除", Identity: PublicIdentity{Mode: "anonymous", Label: "已删除"}, PublishedAt: timestamp(*root.comment.PublishedAt), PostID: parent.post.ID, ParentContentVersion: parent.post.CurrentContentVersion, ReplyCount: n, NoticeCodes: []string{}, AllowedActions: []string{}}, nil
 			}
 		}
 		return out, command.ErrNotFound
@@ -181,6 +230,7 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 	}
 
 	out = PublicComment{
+		AvatarURL:        contentquery.CommentAvatar(ctx, db, a.author.ID, a.version.CommentExperience),
 		AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.author.Verification == "verified"),
 		RootCommentID:    a.comment.RootCommentID, ReplyToCommentID: a.comment.ReplyToCommentID,
 		ID:                   id,
@@ -195,6 +245,9 @@ func (s *Service) publicComment(ctx context.Context, db *gorm.DB, now time.Time,
 		AllowedActions:       []string{},
 		PostID:               parent.post.ID,
 		ParentContentVersion: a.comment.ParentContentVersion,
+	}
+	if command.CommentExperience(ctx) {
+		out.PublishedAt = a.comment.PublishedAt.UTC().Format(time.RFC3339Nano)
 	}
 	if a.comment.RootCommentID == nil {
 		if e = visibleCommentsQuery(ctx, db, parent.post.ID, parent.post.CurrentContentVersion, now).Where("c.root_comment_id=?", id).Count(&out.ReplyCount).Error; e != nil {
@@ -290,6 +343,28 @@ func (s *Service) GetComment(ctx context.Context, token, rid, id string) (out Ow
 
 // ListComments 公开列表按发布时间正序，本人列表按创建时间倒序；候选游标独立于可见项。
 func (s *Service) ListComments(ctx context.Context, token, rid, postID string, own bool, q Query) (out any, err error) {
+	return s.listCommentPage(ctx, token, rid, postID, own, q, nil)
+}
+
+// CommentThread 从一次可重复读事务返回可见根楼和第一批回复。
+func (s *Service) CommentThread(ctx context.Context, token, rid, postID, rootID string) (out contentquery.CommentThread[PublicComment], err error) {
+	if rootID == "" {
+		return out, command.ErrInvalid
+	}
+	result, err := s.listCommentPage(ctx, token, rid, postID, false, Query{RootCommentID: rootID, Limit: 20}, &out.Root)
+	if err != nil {
+		return out, err
+	}
+	page := result.(Page[PublicComment])
+	out.ParentContentVersion = page.ParentContentVersion
+	out.Replies = page.Items
+	if page.NextCursor != nil {
+		out.RepliesAfterCursor = *page.NextCursor
+	}
+	return out, nil
+}
+
+func (s *Service) listCommentPage(ctx context.Context, token, rid, postID string, own bool, q Query, root *PublicComment) (out any, err error) {
 	defer s.completed("comments_list", rid, time.Now(), &err)
 	if !s.config.Enabled {
 		return nil, ErrModuleUnavailable
@@ -313,10 +388,6 @@ func (s *Service) ListComments(ctx context.Context, token, rid, postID string, o
 		if own {
 			scope = s.scope("comments/own", viewer.ID)
 		}
-		after, e := s.decodeCursor(q.Cursor, scope)
-		if e != nil {
-			return e
-		}
 		var parent aggregate
 		query := db.WithContext(ctx).Model(&entity.WhisperComment{})
 		column, order, compare := "published_at", "ASC", ">"
@@ -331,12 +402,28 @@ func (s *Service) ListComments(ctx context.Context, token, rid, postID string, o
 			if e != nil {
 				return e
 			}
+			scope = contentquery.CommentScope(scope, parent.post.CurrentContentVersion, command.CommentExperience(ctx))
+
+			if root != nil {
+				item, err := s.publicComment(ctx, db, now, q.RootCommentID, parent, viewer, c)
+				if err != nil {
+					return err
+				}
+				if item.RootCommentID != nil || item.PostID != postID || item.ParentContentVersion != parent.post.CurrentContentVersion {
+					return command.ErrNotFound
+				}
+				*root = item
+			}
 			query = query.Where("post_id=? AND parent_content_version=? AND published_at IS NOT NULL", postID, parent.post.CurrentContentVersion)
 			if q.RootCommentID == "" {
 				query = query.Where("root_comment_id IS NULL")
 			} else {
 				query = query.Where("root_comment_id=?", q.RootCommentID)
 			}
+		}
+		after, e := s.decodeCursor(q.Cursor, scope)
+		if e != nil {
+			return e
 		}
 		if after.Backward {
 			if own {
@@ -377,6 +464,10 @@ func (s *Service) ListComments(ctx context.Context, token, rid, postID string, o
 			out = page
 		} else {
 			page := Page[PublicComment]{Items: []PublicComment{}, NextCursor: next}
+			if command.CommentExperience(ctx) {
+				page.ParentContentVersion = parent.post.CurrentContentVersion
+			}
+			ctx = contentquery.WithCommentAuthors(ctx, db, rows, func(row entity.WhisperComment) string { return row.AuthorID })
 			for _, r := range rows {
 				v, e := s.publicComment(ctx, db, now, r.ID, parent, viewer, c)
 				if errors.Is(e, command.ErrNotFound) {

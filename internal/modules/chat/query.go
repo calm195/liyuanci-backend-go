@@ -421,6 +421,12 @@ func (s *Service) notification(ctx context.Context, db *gorm.DB, row entity.Noti
 		case "application_rejected":
 			out.Notice = "你对" + label + "的应愿留言审核未通过，可查看申请结果。"
 		}
+	case "wish_comment_rejected":
+		out.Notice = "你的心愿评论或回复审核未通过。"
+	case "whisper_comment_rejected":
+		out.Notice = "你的暖评或回复审核未通过。"
+	case "guide_comment_rejected":
+		out.Notice = "你的攻略评论或回复审核未通过。"
 	case "wish_comment":
 		if s.commentNotificationTarget != nil {
 			ref, comment, e := s.commentNotificationTarget(ctx, db, row, now)

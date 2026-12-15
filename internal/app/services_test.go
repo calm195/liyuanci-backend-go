@@ -257,8 +257,20 @@ func TestOptionalWishAssembly(t *testing.T) {
 	if cfg.Auth.Wishes {
 		t.Fatal("修改调用方配置")
 	}
-	if len(router.Routes()) != 77 {
+	if len(router.Routes()) != 80 {
 		t.Fatal("心愿路由不完整", len(router.Routes()))
+	}
+	for _, route := range []string{"/api/v1/me/comment-capabilities", "/api/v1/me/comment-identities", "/api/v1/wishes/:id/comments/:root_id"} {
+		registered := false
+		for _, r := range router.Routes() {
+			if r.Method == "GET" && r.Path == route {
+				registered = true
+				break
+			}
+		}
+		if !registered {
+			t.Fatal("缺少评论读取路由", route)
+		}
 	}
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest("GET", "/api/v1/content/hashtags", nil))
@@ -310,7 +322,7 @@ func TestOptionalChatAssembly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(router.Routes()) != 91 {
+	if len(router.Routes()) != 94 {
 		t.Fatal("聊天路由不完整", len(router.Routes()))
 	}
 	for _, tc := range []struct{ method, path string }{
@@ -354,7 +366,7 @@ func TestStoryAssembly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(router.Routes()) != 86 {
+	if len(router.Routes()) != 89 {
 		t.Fatal("故事路由不完整", len(router.Routes()))
 	}
 	for _, tc := range []struct{ method, path string }{

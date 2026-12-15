@@ -869,3 +869,25 @@ DO $$ BEGIN
         GRANT SELECT,UPDATE(generation) ON public.anonymous_code_watermark TO liyuanci_api;
     END IF;
 END $$;
+
+DO $$
+BEGIN
+    IF to_regclass('public.comment_seals') IS NOT NULL THEN
+        ALTER TABLE public.comment_seals OWNER TO liyuanci_migrator;
+        REVOKE SELECT ON public.wish_comment_versions FROM liyuanci_admin_api,liyuanci_crisis_api;
+        GRANT SELECT(comment_id,content_version,content_registry_id,body_cipher,public_body,review_task_id,created_at,
+             verification_waiver_version,comment_experience,identity_mode,dictionary_version,nickname_version,public_identity)
+             ON public.wish_comment_versions TO liyuanci_admin_api,liyuanci_crisis_api;
+        REVOKE UPDATE ON public.wish_comment_versions FROM liyuanci_api,liyuanci_admin_api,liyuanci_crisis_api,liyuanci_domain_worker;
+        GRANT UPDATE(public_body,public_identity) ON public.wish_comment_versions
+             TO liyuanci_api,liyuanci_admin_api,liyuanci_crisis_api,liyuanci_domain_worker;
+        GRANT UPDATE(review_task_id) ON public.wish_comment_versions TO liyuanci_crisis_api;
+        GRANT UPDATE(projection_cipher) ON public.moderation_scans TO liyuanci_domain_worker;
+        GRANT SELECT,INSERT ON public.comment_seals TO liyuanci_api;
+        GRANT SELECT,INSERT,DELETE ON public.comment_seals TO liyuanci_privacy_maintenance;
+        GRANT UPDATE(result_version_ref,result_version) ON public.command_receipts TO liyuanci_api;
+        GRANT UPDATE(identity_mode,dictionary_version) ON public.whisper_comment_versions TO liyuanci_privacy_maintenance;
+        ALTER FUNCTION public.clear_held_wish_comment(bytea,uuid,jsonb) OWNER TO liyuanci_migrator;
+        GRANT EXECUTE ON FUNCTION public.clear_held_wish_comment(bytea,uuid,jsonb) TO liyuanci_api;
+    END IF;
+END $$;

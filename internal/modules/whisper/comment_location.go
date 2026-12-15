@@ -50,11 +50,14 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, postID, id st
 		if row.AuthorID != viewer.ID || row.PostID == nil || *row.PostID != postID {
 			return command.ErrNotFound
 		}
+		out.State = "closed"
+		if !contentquery.MatchesCommentVersion(ctx, row.ContentVersion) {
+			return nil
+		}
 		status, err := s.commentState(ctx, db, now, a)
 		if err != nil {
 			return err
 		}
-		out.State = "closed"
 		if status == "scanning" || status == "review_pending" {
 			out.State = "pending"
 			return nil
@@ -78,12 +81,19 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, postID, id st
 			}
 			rootRow = rootAggregate.comment
 			root, err = s.publicComment(ctx, db, now, rootRow.ID, parent, viewer, catalog)
+			if errors.Is(err, command.ErrNotFound) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
 		}
+		if command.CommentExperience(ctx) {
+			out.ParentContentVersion = row.ParentContentVersion
+		}
 		out.State, out.Section, out.Root, out.RootID, out.TargetID = "visible", "comments", &root, root.ID, id
 		rootScope := s.scope("comments/public/"+postID+"/", viewer.ID)
+		rootScope = contentquery.CommentScope(rootScope, row.ParentContentVersion, command.CommentExperience(ctx))
 		rootQuery := db.Model(&entity.WhisperComment{}).Where("post_id=? AND parent_content_version=? AND root_comment_id IS NULL AND published_at IS NOT NULL", postID, row.ParentContentVersion)
 		if out.BeforeCursor, out.AfterCursor, err = s.commentLocationBounds(rootQuery, rootScope, rootRow, rootRow); err != nil {
 			return err
@@ -97,10 +107,12 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, postID, id st
 			return err
 		}
 		repliesScope := s.scope("comments/public/"+postID+"/"+root.ID, viewer.ID)
+		repliesScope = contentquery.CommentScope(repliesScope, row.ParentContentVersion, command.CommentExperience(ctx))
 		out.RepliesBeforeCursor, out.RepliesAfterCursor, err = s.commentLocationBounds(repliesQuery, repliesScope, replies[0], replies[len(replies)-1])
 		if err != nil {
 			return err
 		}
+		ctx = contentquery.WithCommentAuthors(ctx, db, replies, func(row entity.WhisperComment) string { return row.AuthorID })
 		for _, candidate := range replies {
 			if candidate.ID == id {
 				out.Replies = append(out.Replies, current)

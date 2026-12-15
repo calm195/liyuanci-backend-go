@@ -23,6 +23,7 @@ import (
 
 // Result 按当前权限选择互斥的本人或公开视图；从不回退到旧版本正文。
 type Result struct {
+	PublicVisible          *bool      `json:"public_visible,omitempty"`
 	LimitedRevision        bool       `json:"limited_revision,omitempty"`
 	Hidden                 bool       `json:"hidden,omitempty"`
 	AuthorUnverified       bool       `json:"author_unverified,omitempty"`
@@ -342,6 +343,14 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		AllowedActions:        []string{},
 		ExpiresAt:             a.row.ExpiresAt,
 		PrivacyReviewRequired: a.snapshot.PrivacyHeld,
+	}
+	if command.CommentExperience(ctx) {
+		_, failure := s.publicContent(ctx, rid, now, a)
+		if failure != nil && !errors.Is(failure, command.ErrNotFound) {
+			return Result{}, failure
+		}
+		visible := failure == nil && a.row.CurrentContentVersion == a.content.ContentVersion
+		out.PublicVisible = &visible
 	}
 	if a.task != nil {
 		decision := "pending"

@@ -29,6 +29,7 @@ func RegisterWhisperInteractions(r *gin.Engine, s WhisperInteractions) error {
 	if r == nil || s == nil {
 		return command.ErrInvalid
 	}
+	registerCommentThread[whisper.PublicComment](r, "whispers/posts/:post_id/comments/:root_id", "post_id", "root_id", s, whisperError)
 	if locator, ok := s.(interface {
 		CommentLocation(context.Context, string, string, string, string) (contentquery.CommentLocation[whisper.PublicComment], error)
 	}); ok {
@@ -43,7 +44,7 @@ func RegisterWhisperInteractions(r *gin.Engine, s WhisperInteractions) error {
 				whisperError(c, e)
 				return
 			}
-			ctx, rid := c.Request.Context(), c.GetString("request_id")
+			ctx, rid := commentContext(c), c.GetString("request_id")
 			if values := c.Request.Header.Values("X-Whisper-Anonymous-Name-Version"); len(values) == 1 && values[0] == "1" {
 				ctx = whisper.WithFixedAnonymousCapability(ctx)
 			}
@@ -93,7 +94,10 @@ func RegisterWhisperInteractions(r *gin.Engine, s WhisperInteractions) error {
 					switch op {
 					case "create", "update":
 						var in whisper.CommentInput
-						in, e = decodeWhisperComment(data, op == "update")
+						ctx, data, e = unwrapComment(c, ctx, data)
+						if e == nil {
+							in, e = decodeVersionedComment(data, op == "update", commentExperienceV1(c))
+						}
 						if e == nil {
 							out, e = s.SaveComment(ctx, token, key, rid, c.Param("post_id"), c.Param("comment_id"), in)
 							status = http.StatusAccepted
@@ -166,12 +170,22 @@ func RegisterWhisperInteractions(r *gin.Engine, s WhisperInteractions) error {
 }
 
 func decodeWhisperComment(data []byte, update bool) (out whisper.CommentInput, err error) {
+	return decodeVersionedComment(data, update, false)
+}
+
+func decodeVersionedComment(data []byte, update, versioned bool) (out whisper.CommentInput, err error) {
 	keys := []string{"expected_post_version", "expected_comments_epoch", "body", "identity", "root_comment_id", "reply_to_comment_id"}
 	if update {
 		keys = append(keys, "expected_version")
 	}
+	if versioned {
+		keys = append(keys, "expected_profile_version")
+	}
 	fields, e := wishObject(data, keys)
 	if e != nil || !strictWhisperUnicode(data) {
+		return out, command.ErrInvalid
+	}
+	if versioned && (json.Unmarshal(fields["expected_profile_version"], &out.ExpectedProfileVersion) != nil || out.ExpectedProfileVersion < 1) {
 		return out, command.ErrInvalid
 	}
 	if json.Unmarshal(fields["expected_post_version"], &out.ExpectedPostVersion) != nil || out.ExpectedPostVersion < 1 ||

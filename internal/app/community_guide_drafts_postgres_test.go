@@ -562,8 +562,13 @@ func TestPostgresCommunityGuideDrafts(t *testing.T) {
 	}
 	card, err := service.PublicGuide(ctx, "", "", saved.ID)
 	must(err)
-	if card.Title != first.Title || !card.RevisionPending || !card.AuthorUnverified {
+	if card.Title != first.Title || (card.RevisionPending == nil || *card.RevisionPending) || !card.AuthorUnverified {
 		t.Fatal("待审期间未保持旧公开版本", card)
+	}
+	privateReader, err := service.PublicGuide(command.WithCommentExperience(ctx), "", "", saved.ID)
+	must(err)
+	if privateReader.RevisionPending != nil || privateReader.Title != first.Title {
+		t.Fatal("新版攻略公共详情泄露新稿状态")
 	}
 	assertImages(a, true)
 	assertImages(b, true)
@@ -779,7 +784,7 @@ func TestPostgresCommunityGuideDrafts(t *testing.T) {
 	})
 	card, err = service.PublicGuide(ctx, "", "", saved.ID)
 	must(err)
-	if card.Title != second.Title || card.Category != "other" || card.RevisionPending || card.Images == nil || len(*card.Images) != 2 {
+	if card.Title != second.Title || card.Category != "other" || (card.RevisionPending == nil || *card.RevisionPending) || card.Images == nil || len(*card.Images) != 2 {
 		t.Fatal("未切换到已审核新稿", card)
 	}
 	assertImages(a, true)
@@ -890,7 +895,7 @@ func TestPostgresCommunityGuideDrafts(t *testing.T) {
 		updated, err := auto.PublicGuide(ctx, "", "", clean.ID)
 		must(err)
 		if next.Status != "published" || next.CommandAttempt == nil || !next.CommandAttempt.Automatic ||
-			updated.Title != revision.Title || updated.RevisionPending || !updated.FirstPublishedAt.Equal(view.FirstPublishedAt) ||
+			updated.Title != revision.Title || (updated.RevisionPending == nil || *updated.RevisionPending) || !updated.FirstPublishedAt.Equal(view.FirstPublishedAt) ||
 			updated.Images == nil || len(*updated.Images) != 1 || (*updated.Images)[0].ID != b {
 			t.Fatalf("干净改稿未保持稳定公开资格及首发时间：%+v %+v", next, updated)
 		}
@@ -913,7 +918,7 @@ func TestPostgresCommunityGuideDrafts(t *testing.T) {
 			oldView, err := auto.PublicGuide(ctx, "", "", clean.ID)
 			must(err)
 			if pending.Status != "pending" || pending.CommandAttempt == nil || pending.CommandAttempt.Automatic ||
-				oldView.Title != revision.Title || !oldView.RevisionPending {
+				oldView.Title != revision.Title || (oldView.RevisionPending == nil || *oldView.RevisionPending) {
 				t.Fatalf("命中后误公开改稿：%+v %+v", pending, oldView)
 			}
 			_, err = auto.ApplyDraftAction(ctx, author, uuid.NewString(), "", clean.ID, *pending.AttemptID,

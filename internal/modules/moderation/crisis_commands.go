@@ -359,6 +359,18 @@ func (s *Service) returnToOrdinary(ctx context.Context, db *gorm.DB, c entity.Ev
 	}
 	defer clear(plain)
 	id := uuid.NewString()
+	if row.comment != nil && row.commentVersion.IdentityMode != nil {
+		var projection reviewProjection
+		if json.Unmarshal(plain, &projection) != nil || projection.CommentIdentity == nil || !projection.NicknameProof.valid(row.task, projection.CommentIdentity.Label) {
+			return command.ErrUnavailable
+		}
+		projection.NicknameProof.Task = id
+		plain, e = json.Marshal(projection)
+		if e != nil {
+			return e
+		}
+		defer clear(plain)
+	}
 	next, e := s.codec.Encrypt(ctx, securedata.Binding{Purpose: "moderation_projection", ObjectID: id, Version: 1}, plain)
 	if e != nil {
 		return e
@@ -402,6 +414,7 @@ func (s *Service) returnToOrdinary(ctx context.Context, db *gorm.DB, c entity.Ev
 	updates := map[string]any{"review_task_id": id}
 	switch row.registry.Kind {
 	case "wish_comment":
+		updates["public_identity"] = nil
 		updates["public_body"] = nil
 		if e = db.Model(&entity.WishCommentVersion{}).Where("comment_id=? AND content_version=?", row.comment.ID, row.task.ContentVersion).Updates(updates).Error; e != nil {
 			return e

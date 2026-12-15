@@ -98,6 +98,9 @@ func (s *Service) draftProjection(ctx context.Context, db *gorm.DB, row entity.C
 	if err := draftAttempts(db, row, &out, view == draftDetail && row.Status == "pending"); err != nil {
 		return out, err
 	}
+	if command.CommentExperience(ctx) && out.PublicRevision != nil {
+		out.PublicVisible = new(!row.Hidden && row.FirstPublishedAt != nil && row.Status != "deleted")
+	}
 	var account entity.Account
 	if err := db.Select("verification").Where("id=? AND lifecycle='active'", row.OwnerID).Take(&account).Error; err != nil {
 		return out, missing(err)

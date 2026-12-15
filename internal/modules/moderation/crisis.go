@@ -182,7 +182,7 @@ func captureCrisis(ctx context.Context, db *gorm.DB, codec *securedata.Codec, ro
 	// 清除所有公开投影；已送达消息序号保留，由当前危机限制屏蔽正文。
 	switch row.registry.Kind {
 	case "wish_comment":
-		if e = db.Model(&entity.WishCommentVersion{}).Where("comment_id=?", row.comment.ID).Update("public_body", nil).Error; e != nil {
+		if e = db.Model(&entity.WishCommentVersion{}).Where("comment_id=?", row.comment.ID).Updates(map[string]any{"public_body": nil, "public_identity": nil}).Error; e != nil {
 			return "", e
 		}
 		e = db.Model(&entity.WishComment{}).Where("id=?", row.comment.ID).Updates(map[string]any{"status": "cancelled", "version": gorm.Expr("version+1")}).Error

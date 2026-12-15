@@ -2,6 +2,7 @@ package whisper
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"time"
 
@@ -155,6 +156,24 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 			if e != nil {
 				return "", e
 			}
+			if a.comment.Lifecycle != "active" {
+				return "", command.ErrConflict
+			}
+			if a.comment.ParentContentVersion != parent.post.CurrentContentVersion {
+				return "", command.ErrVersionConflict
+			}
+			if a.version.CommentExperience && !command.CommentExperience(ctx) {
+				return "", command.ErrClientUpgradeRequired
+			}
+			if command.CommentExperience(ctx) {
+				var original IdentityInput
+				if e = s.decrypt(ctx, "whisper_comment_identity", id, a.comment.ContentVersion, a.version.IdentityCipher, &original); e != nil {
+					return "", e
+				}
+				if !reflect.DeepEqual(in.Identity, original) {
+					return "", command.ErrInvalid
+				}
+			}
 			if a.privacy || a.isolated || a.restricted {
 				return "", command.ErrConflict
 			}
@@ -191,7 +210,15 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 			return "", e
 		}
 		snapshot := CommentIdentitySnapshot{IdentityInput: in.Identity}
-		if in.Identity.Mode == "semi" {
+		if command.CommentExperience(ctx) {
+			snapshot, e = s.CommentSnapshot(ctx, tx, in.Identity, in.ExpectedProfileVersion)
+			if e != nil {
+				return "", e
+			}
+			if e = tx.SetResultVersion(id, cv); e != nil {
+				return "", e
+			}
+		} else if in.Identity.Mode == "semi" {
 			var author entity.Account
 			if e = tx.DB().Select("nickname").Where("id=?", tx.Actor().ID).Take(&author).Error; e != nil {
 				return "", e
@@ -216,6 +243,7 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 			ctx,
 			tx.DB(),
 			&entity.WhisperCommentVersion{
+				CommentExperience:         command.CommentExperience(ctx),
 				VerificationWaiverVersion: waiver,
 				CommentID:                 id,
 				ContentVersion:            cv,
@@ -233,6 +261,12 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, postID, comm
 	d.Resolve = func(ctx context.Context, tx *command.Tx, ref string) error {
 		var e error
 		out, e = s.ownerComment(ctx, tx.DB(), tx.Now(), ref, tx.Actor().ID)
+		if original, version, ok := tx.ResultVersion(); ok && command.CommentExperience(ctx) {
+			if original != ref || version < 1 {
+				return command.ErrConflict
+			}
+			out.AcceptedContentVersion = version
+		}
 		return e
 	}
 	_, err = s.execute(ctx, d, token, key, rid, in, 0, "", "comment", checks...)

@@ -15,6 +15,9 @@ import (
 
 // Comment 是攻略中完整评论或保留楼层的占位。
 type Comment struct {
+	AvatarURL string `json:"avatar_url,omitempty"`
+
+	Tombstone        bool      `json:"tombstone,omitempty"`
 	ID               string    `json:"id"`
 	RootID           *string   `json:"root_id,omitempty"`
 	Body             *string   `json:"body"`
@@ -27,7 +30,14 @@ type Comment struct {
 	Status           string    `json:"status"`
 }
 
-const visibleCommentCondition = `
+// 只有仍可公开的根或曾公开且安全撤回的根能承载子回复。
+const readableRootCondition = `(c.root_id IS NULL OR EXISTS (
+ SELECT 1 FROM public.community_guide_comments rr
+ JOIN public.accounts ra ON ra.id=rr.author_id AND ra.lifecycle='active'
+ WHERE rr.id=c.root_id AND rr.guide_id=c.guide_id AND rr.root_id IS NULL
+ AND rr.status IN ('approved','withdrawn') AND NOT rr.hidden AND rr.published_at IS NOT NULL))`
+
+const visibleCommentCondition = readableRootCondition + ` AND
 	c.status='approved' AND NOT c.hidden AND c.published_at IS NOT NULL
 	AND EXISTS (SELECT 1 FROM public.accounts a WHERE a.id=c.author_id AND a.lifecycle='active')`
 
@@ -44,11 +54,13 @@ func commentPublicRows(db *gorm.DB, guideID, root string) *gorm.DB {
 		return visibleCommentQuery(db, guideID).Where("c.root_id=?", root)
 	}
 	return allGuideComments(db, guideID).Where("c.root_id IS NULL AND c.published_at IS NOT NULL").
-		Where("(" + visibleCommentCondition + `) OR EXISTS (
+		Where("(" + visibleCommentCondition + `) OR (c.status='withdrawn' AND NOT c.hidden
+ AND EXISTS (SELECT 1 FROM public.accounts owner WHERE owner.id=c.author_id AND owner.lifecycle='active')
+ AND EXISTS (
 			SELECT 1 FROM public.community_guide_comments r
 			JOIN public.accounts a ON a.id=r.author_id AND a.lifecycle='active'
 			WHERE r.root_id=c.id AND r.guide_id=c.guide_id
-			AND r.status='approved' AND NOT r.hidden AND r.published_at IS NOT NULL)`)
+			AND r.status='approved' AND NOT r.hidden AND r.published_at IS NOT NULL))`)
 }
 
 func commentAccount(row entity.CommunityGuideComment) string {
@@ -71,6 +83,8 @@ func projectPublicComment(db *gorm.DB, row entity.CommunityGuideComment, reader 
 	}
 	if row.Status == "withdrawn" {
 		out.Status = "withdrawn"
+
+		out.Tombstone = command.CommentExperience(db.Statement.Context)
 		return out, nil
 	}
 	if row.Status != "approved" || row.Hidden {
@@ -84,6 +98,7 @@ func projectPublicComment(db *gorm.DB, row entity.CommunityGuideComment, reader 
 		return out, err
 	}
 	out.Author, out.AuthorUnverified = author, unverified
+	out.AvatarURL = contentquery.CommentAvatar(db.Statement.Context, db, commentAccount(row), row.CommentExperience)
 	out.Body, out.CanWithdraw, out.Status = &row.Body, reader != "" && commentAccount(row) == reader, "approved"
 	if row.ReplyToCommentID != nil {
 		out.ReplyToLabel = "不可见的评论"
@@ -167,6 +182,24 @@ func (s *Service) publicCommentRead(ctx context.Context, token, rid, guideID str
 
 // ListComments 列出根楼或指定楼层的回复，窗口游标可以向前补齐记录。
 func (s *Service) ListComments(ctx context.Context, token, rid, guideID, root, value string, limit int) (out Page[Comment], err error) {
+	return s.listCommentPage(ctx, token, rid, guideID, root, value, limit, nil)
+}
+
+// CommentThread 在同一事务核对根楼和回复，避免两次读取之间发生撤回。
+func (s *Service) CommentThread(ctx context.Context, token, rid, guideID, rootID string) (out contentquery.CommentThread[Comment], err error) {
+	if !validID(rootID) {
+		return out, command.ErrInvalid
+	}
+	page, err := s.listCommentPage(ctx, token, rid, guideID, rootID, "", 20, &out.Root)
+	if err != nil {
+		return out, err
+	}
+	out.Replies = page.Items
+	out.RepliesAfterCursor = page.NextCursor
+	return out, nil
+}
+
+func (s *Service) listCommentPage(ctx context.Context, token, rid, guideID, root, value string, limit int, rootOut *Comment) (out Page[Comment], err error) {
 	if !validID(guideID) || (root != "" && !validID(root)) || limit < 1 || limit > 50 {
 		return out, command.ErrInvalid
 	}
@@ -176,6 +209,12 @@ func (s *Service) ListComments(ctx context.Context, token, rid, guideID, root, v
 			err := commentPublicRows(db, guideID, "").Where("c.id=?", root).Take(&parent).Error
 			if err != nil {
 				return missing(err)
+			}
+			if rootOut != nil {
+				*rootOut, err = projectPublicComment(db, parent, reader)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		base := commentPublicRows(db, guideID, root)
@@ -212,6 +251,7 @@ func (s *Service) ListComments(ctx context.Context, token, rid, guideID, root, v
 			slices.Reverse(rows)
 		}
 		out.Items = make([]Comment, 0, len(rows))
+		db = db.WithContext(contentquery.WithCommentAuthors(db.Statement.Context, db, rows, commentAccount))
 		for _, row := range rows {
 			item, err := projectPublicComment(db, row, reader)
 			if err != nil {
@@ -273,6 +313,7 @@ func (s *Service) CommentLocation(ctx context.Context, token, rid, guideID, id s
 		if err != nil {
 			return err
 		}
+		db = db.WithContext(contentquery.WithCommentAuthors(db.Statement.Context, db, replies, commentAccount))
 		for _, row := range replies {
 			item, err := projectPublicComment(db, row, reader)
 			if err != nil {

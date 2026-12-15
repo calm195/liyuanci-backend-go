@@ -429,6 +429,11 @@ func decodeWhisperPost(data []byte, action string) (out whisper.PostInput, err e
 func whisperError(c *gin.Context, err error) {
 	status, code := 503, "DEPENDENCY_UNAVAILABLE"
 	switch {
+	case errors.Is(err, command.ErrCommentNotAccepted):
+		adminResult(c, http.StatusOK, gin.H{"command_outcome": "not_accepted"})
+		return
+	case errors.Is(err, command.ErrCommentProfileConflict):
+		status, code = 409, "PROFILE_VERSION_CONFLICT"
 	case errors.Is(err, command.ErrContentViolation):
 		status, code = 422, "CONTENT_VIOLATION"
 	case errors.Is(err, command.ErrContentReview):

@@ -138,6 +138,50 @@ func testWhisperInteractions(
 		must(e)
 		return v
 	}
+	t.Run("新版暖评回执与未受理封闭", func(t *testing.T) {
+		p := createPost()
+		var a entity.Account
+		must(admin.Where("id=?", other).Take(&a).Error)
+		cfg, e := s.Configuration(ctx, "")
+		must(e)
+		must(admin.Model(&entity.Account{}).Where("id=?", other).Update("identity_tags", json.RawMessage(`{"campus":"wushan"}`)).Error)
+		t.Cleanup(func() {
+			must(admin.Model(&entity.Account{}).Where("id=?", other).Update("identity_tags", a.IdentityTags).Error)
+		})
+		in := whisper.CommentInput{ContentInput: whisper.ContentInput{Body: "新版暖评", Identity: whisper.IdentityInput{Mode: "semi", Tags: &whisper.Tags{Campus: "wushan"}, DictionaryVersion: cfg.GradeDictionary.Version}}, ExpectedProfileVersion: a.Version, ExpectedPostVersion: p.Version, ExpectedCommentsEpoch: p.CommentsEpoch}
+		write, probe := command.WithCommentSave(ctx, false), command.WithCommentSave(ctx, true)
+		key := uuid.NewString()
+		for _, call := range []context.Context{probe, write, probe} {
+			if _, e := s.SaveComment(call, otherToken, key, "", p.ID, "", in); !errors.Is(e, command.ErrCommentNotAccepted) {
+				t.Fatal("封闭键不应写入", e)
+			}
+		}
+		in.Body = "异载荷"
+		if _, e = s.SaveComment(probe, otherToken, key, "", p.ID, "", in); !errors.Is(e, command.ErrIdempotencyConflict) {
+			t.Fatal(e)
+		}
+		key = uuid.NewString()
+		c, e := s.SaveComment(write, otherToken, key, "", p.ID, "", in)
+		must(e)
+		if c.AcceptedContentVersion != 1 || c.PublicVisible == nil || *c.PublicVisible {
+			t.Fatal("新回执错误")
+		}
+		consume(c.ID)
+		edit := in
+		edit.ExpectedVersion = c.Version + 1
+		edit.Body = "第二版"
+		first, e := s.GetComment(write, otherToken, "", c.ID)
+		must(e)
+		edit.ExpectedVersion = first.Version
+		_, e = s.SaveComment(write, otherToken, uuid.NewString(), "", "", c.ID, edit)
+		must(e)
+		replay, e := s.SaveComment(probe, otherToken, key, "", p.ID, "", in)
+		must(e)
+		if replay.ID != c.ID || replay.AcceptedContentVersion != 1 || replay.ContentVersion != 2 {
+			t.Fatal("错把后续版本当作原回执")
+		}
+		consume(c.ID)
+	})
 	t.Run("半匿名暖评使用已审资料昵称快照并遵循全局隐藏", func(t *testing.T) {
 		var original entity.Account
 		must(admin.Where("id=?", other).Take(&original).Error)
@@ -195,12 +239,12 @@ func testWhisperInteractions(
 			t.Fatal("署名尚未审核，暖评已公开")
 		}
 		caseID := event(queued.ID).AggregateID
-		review, err := reviews.WhisperReview(ctx, adminToken, "", caseID)
+		review, err := reviews.WhisperReview(command.WithCommentExperience(ctx), adminToken, "", caseID)
 		must(err)
 		if review.ProfileNickname != "涉校样例 普通命中 [已脱敏]" || review.WordlistEvidence == nil || !review.SchoolRelated {
 			t.Fatal("人工审核未获得脱敏署名及命中记录")
 		}
-		_, err = reviews.DecideWhisper(ctx, adminToken, uuid.NewString(), "", caseID, moderation.WhisperReviewCommand{
+		_, err = reviews.DecideWhisper(command.WithCommentExperience(ctx), adminToken, uuid.NewString(), "", caseID, moderation.WhisperReviewCommand{CandidateToken: review.CandidateToken,
 			ExpectedVersion: review.Version, ExpectedContentVersion: 1, Decision: "approved",
 		})
 		must(err)
@@ -433,7 +477,10 @@ func testWhisperInteractions(
 				ExpectedCommentsEpoch: p.CommentsEpoch,
 			},
 		)
-		must(e)
+		if !errors.Is(e, command.ErrVersionConflict) {
+			t.Fatal("不得把旧评论移到新版父帖", e)
+		}
+		c = createComment(p, "在新正文下重新发言")
 		consume(c.ID)
 		p = current(p.ID)
 		if p.CommentCount != 1 {

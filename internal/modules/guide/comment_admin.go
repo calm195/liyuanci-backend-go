@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
@@ -160,6 +161,21 @@ func (s *Service) DecideComment(ctx context.Context, token, key, rid, id string,
 			status := "rejected"
 			updates := map[string]any{"reason": in.Reason, "decided_by": tx.Actor().ID, "version": row.Version + 1}
 			if in.Decision == "approve" {
+				if _, err := guideRow(tx.DB(), row.GuideID, "", true, false); err != nil {
+					return "", err
+				}
+				if row.RootID != nil {
+					if err := requireReplyRoot(tx.DB(), row.GuideID, *row.RootID); err != nil {
+						return "", err
+					}
+					if row.ReplyToCommentID == nil {
+						return "", command.ErrNotFound
+					}
+					var target entity.CommunityGuideComment
+					if err := visibleCommentQuery(tx.DB(), row.GuideID).Where("c.id=? AND COALESCE(c.root_id,c.id)=?", *row.ReplyToCommentID, *row.RootID).Take(&target).Error; err != nil {
+						return "", missing(err)
+					}
+				}
 				status = "approved"
 				updates["published_at"] = tx.Now()
 			}
@@ -169,6 +185,10 @@ func (s *Service) DecideComment(ctx context.Context, token, key, rid, id string,
 			}
 			if err := guideAudit(tx, "comment.review", id, in.Reason, row.Status, status); err != nil {
 				return "", err
+			}
+			if status == "rejected" {
+				// 攻略评论不可改稿，故原始内容版本恒为一。
+				err = contentquery.NotifyRejectedComment(tx.DB(), "guide", commentAccount(row), row.ID, 1)
 			}
 			if status == "approved" {
 				_, err = s.Metrics(ctx, tx.DB(), row.GuideID, "")

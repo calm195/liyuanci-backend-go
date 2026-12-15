@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
@@ -35,6 +36,9 @@ type Page struct {
 
 // Case 返回精确案件原版本正文，仅在访问审计提交后交付。
 type Case struct {
+	CommentReviewEvidence
+	Kind             string            `json:"kind,omitempty"`
+	ProfileNickname  string            `json:"profile_nickname,omitempty"`
 	Images           []wish.Image      `json:"images"`
 	WordlistEvidence *WordlistEvidence `json:"wordlist_evidence,omitempty"`
 	Title            string            `json:"title,omitempty"`
@@ -49,10 +53,12 @@ type Case struct {
 
 // Decision 使用独立案件版本，驳回原因和修改建议分别必填。
 type Decision struct {
-	Decision           string `json:"decision"`
-	Reason             string `json:"reason,omitempty"`
-	RevisionSuggestion string `json:"revision_suggestion,omitempty"`
-	ExpectedVersion    int64  `json:"expected_version"`
+	ExpectedContentVersion int64  `json:"expected_content_version,omitempty"`
+	CandidateToken         string `json:"candidate_token,omitempty"`
+	Decision               string `json:"decision"`
+	Reason                 string `json:"reason,omitempty"`
+	RevisionSuggestion     string `json:"revision_suggestion,omitempty"`
+	ExpectedVersion        int64  `json:"expected_version"`
 }
 
 // Outcome 区分内容判定与业务执行结果；心愿批准只到待上架，申请批准仍须复核当前交互资格。
@@ -188,6 +194,14 @@ func (s *Service) Case(ctx context.Context, token, rid, id string) (out Case, er
 			SchoolRelated: scan.SchoolRelated,
 			Status:        row.task.Status,
 		}
+		if row.comment != nil && command.CommentExperience(ctx) {
+			out.Kind = "wish_comment"
+			candidate, err := s.readReviewProjection(ctx, id, row, scan)
+			if err != nil {
+				return err
+			}
+			out.CommentReviewEvidence, out.ProfileNickname = s.wishCommentEvidence(actor, row, scan, candidate)
+		}
 		if row.application == nil && row.message == nil && row.story == nil && row.comment == nil {
 			out.Images, e = wish.ReadVersionImages(ctx, db, row.wish.ID, row.task.ContentVersion)
 			if e != nil {
@@ -273,6 +287,18 @@ func (s *Service) Decide(ctx context.Context, token, key, rid, id string, in Dec
 		}
 		if !currentBinding(row) {
 			return "", command.ErrVersionConflict
+		}
+		if row.comment != nil {
+			candidate, err := s.readReviewProjection(ctx, id, row, scan)
+			if err != nil {
+				return "", err
+			}
+			meta, _ := s.wishCommentEvidence(tx.Actor().ID, row, scan, candidate)
+			if err = meta.validateDecision(ctx, row.task.ContentVersion, in.ExpectedContentVersion, in.CandidateToken); err != nil {
+				return "", err
+			}
+		} else if in.CandidateToken != "" || in.ExpectedContentVersion != 0 {
+			return "", command.ErrInvalid
 		}
 		// 屏障代次变化不能被旧案件放行；故事只释放新稿已覆盖的本域屏障，父心愿屏障独立。
 		var epoch int64
@@ -452,7 +478,9 @@ func (s *Service) Decide(ctx context.Context, token, key, rid, id string, in Dec
 
 // reviewProjection 只表示扫描阶段保存的脱敏候选，不能绕过当前任务和隐私屏障复核。
 type reviewProjection struct {
-	WordlistEvidence *WordlistEvidence `json:",omitempty"`
+	CommentIdentity  *contentquery.PublicCommentIdentity `json:",omitempty"`
+	NicknameProof    *nicknameProof                      `json:",omitempty"`
+	WordlistEvidence *WordlistEvidence                   `json:",omitempty"`
 	Title            string
 	RewardText       string
 	Body             string

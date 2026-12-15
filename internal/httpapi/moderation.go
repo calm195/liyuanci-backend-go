@@ -200,7 +200,7 @@ func RegisterModeration(r *gin.Engine, s ModerationService) error {
 			return
 		}
 		var input moderation.Decision
-		if moderationJSON(c, &input, "decision", "reason", "revision_suggestion", "expected_version") != nil {
+		if moderationJSON(c, &input, "decision", "reason", "revision_suggestion", "expected_version", "expected_content_version", "candidate_token") != nil {
 			adminError(c, command.ErrInvalid)
 			return
 		}

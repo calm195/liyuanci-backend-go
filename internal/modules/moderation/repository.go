@@ -57,7 +57,7 @@ func load(db *gorm.DB, id string) (out current, err error) {
 			return fail(err)
 		}
 		out.comment = &c
-		if err = db.Where("comment_id=? AND content_version=?", c.ID, out.task.ContentVersion).Take(&out.commentVersion).Error; err != nil {
+		if err = db.Omit("identity_cipher").Where("comment_id=? AND content_version=?", c.ID, out.task.ContentVersion).Take(&out.commentVersion).Error; err != nil {
 			return fail(err)
 		}
 		if err = db.Where("id=?", c.WishID).Take(&out.wish).Error; err != nil {
@@ -214,6 +214,12 @@ func eligible(db *gorm.DB, row current) (bool, error) {
 		if !currentBinding(row) {
 			return false, nil
 		}
+		if version := row.commentVersion.NicknameVersion; version != nil {
+			var n int64
+			if err := approvedCommentNickname(db, row.comment.AuthorID, *version).Count(&n).Error; err != nil || n != 1 {
+				return false, err
+			}
+		}
 		return wish.WishCommentEligible(db.Statement.Context, db, *row.comment, row.task)
 	}
 	if row.story != nil {
@@ -297,6 +303,27 @@ func setReview(db *gorm.DB, codec *securedata.Codec, row current, decision strin
 	if row.comment != nil {
 		if e := db.Model(&entity.ContentRegistry{}).Where("id=?", row.registry.ID).Update("status", decision).Error; e != nil {
 			return e
+		}
+		row.commentVersion.PublicIdentity = nil
+		if decision == "approved" && row.commentVersion.IdentityMode != nil {
+			if len(extra) == 0 || extra[0].CommentIdentity == nil || extra[0].CommentIdentity.Mode != *row.commentVersion.IdentityMode {
+				return command.ErrUnavailable
+			}
+			identity := *extra[0].CommentIdentity
+			if !extra[0].NicknameProof.valid(row.task, identity.Label) {
+				return command.ErrUnavailable
+			}
+			if identity.Mode == "named" {
+				var n entity.WhisperNicknameVersion
+				if row.commentVersion.NicknameVersion == nil {
+					return command.ErrUnavailable
+				}
+				if e := approvedCommentNickname(db, row.comment.AuthorID, *row.commentVersion.NicknameVersion).Select("public_label").Take(&n).Error; e != nil {
+					return e
+				}
+				identity.Label = *n.PublicLabel
+			}
+			row.commentVersion.PublicIdentity, _ = json.Marshal(identity)
 		}
 		return wish.ApplyWishCommentReview(db.Statement.Context, db, *row.comment, row.commentVersion, decision, body)
 	}
@@ -448,4 +475,10 @@ func setReview(db *gorm.DB, codec *securedata.Codec, row current, decision strin
 		state = row.wish.State
 	}
 	return db.Model(&entity.Wish{}).Where("id=?", row.wish.ID).Updates(map[string]any{"state": state, "version": gorm.Expr("version+1")}).Error
+}
+
+func approvedCommentNickname(db *gorm.DB, owner string, version int64) *gorm.DB {
+	return db.Model(&entity.WhisperNicknameVersion{}).Where(`account_id=? AND nickname_version=? AND review_state='approved' AND revoked_at IS NULL AND public_label IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=content_registry_id AND x.active)
+ AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.target_kind='whisper_nickname' AND h.target_id=content_registry_id AND h.status='active')`, owner, version)
 }

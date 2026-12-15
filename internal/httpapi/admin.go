@@ -281,6 +281,11 @@ func adminError(c *gin.Context, err error) {
 	message := "请求未完成"
 	var rejection *command.LocatedRejection
 	switch {
+	case errors.Is(err, command.ErrCommentNotAccepted):
+		adminResult(c, http.StatusOK, gin.H{"command_outcome": "not_accepted"})
+		return
+	case errors.Is(err, command.ErrCommentProfileConflict):
+		status, code = 409, "PROFILE_VERSION_CONFLICT"
 	case errors.As(err, &rejection):
 		switch rejection.Code {
 		case "GUIDE_MARKDOWN_INVALID", "GUIDE_IMAGE_TARGET_INVALID", "GUIDE_IMAGE_LIST_INVALID":
@@ -346,6 +351,8 @@ func adminError(c *gin.Context, err error) {
 		status, code = 409, "ASSET_NOT_READY"
 	case errors.Is(err, command.ErrDictionaryChanged):
 		status, code = 409, "DICTIONARY_CHANGED"
+	case errors.Is(err, command.ErrNicknameNotReady):
+		status, code = 409, "NICKNAME_NOT_READY"
 	case errors.Is(err, command.ErrModeUnavailable):
 		status, code = 409, "MODE_UNAVAILABLE"
 	case errors.Is(err, command.ErrNotFound):

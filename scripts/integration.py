@@ -51,6 +51,7 @@ SUITES = {
     ),
     'whisper_review': ('./internal/modules/whisper', ('TestPostgresWhisperModeration',)),
     'studentauth': ('./internal/modules/studentauth', ('TestPostgresStudent',)),
+    'comment_candidate': ('./internal/app', ('TestPostgresCommentCandidate',)),
     'whisper_text': ('./internal/modules/whisper', ('TestPostgresWhisperText',)),
     'preview_shutdown': ('./internal/app', ('TestPostgresPreviewShutdown',)),
     'wechat_media': ('./internal/app', ('TestRedisWeChatMediaCheck',)),

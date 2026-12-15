@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -25,6 +24,7 @@ type WishComments interface {
 func RegisterWishComments(r *gin.Engine, s WishComments) {
 	g := r.Group("/api/v1")
 	g.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
+	registerCommentThread[wish.Comment](r, "wishes/:id/comments/:root_id", "id", "root_id", s, adminError)
 	if locator, ok := s.(interface {
 		CommentLocation(context.Context, string, string, string, string) (contentquery.CommentLocation[wish.Comment], error)
 	}); ok {
@@ -53,7 +53,7 @@ func RegisterWishComments(r *gin.Engine, s WishComments) {
 					}
 				}
 			}
-			out, e := s.ListComments(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"), own, q)
+			out, e := s.ListComments(commentContext(c), token, c.GetString("request_id"), c.Param("id"), own, q)
 			if e != nil {
 				adminError(c, e)
 				return
@@ -66,7 +66,7 @@ func RegisterWishComments(r *gin.Engine, s WishComments) {
 		if !ok {
 			return
 		}
-		out, e := s.GetComment(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"))
+		out, e := s.GetComment(commentContext(c), token, c.GetString("request_id"), c.Param("id"))
 		if e != nil {
 			adminError(c, e)
 			return
@@ -83,18 +83,16 @@ func RegisterWishComments(r *gin.Engine, s WishComments) {
 			if !ok {
 				return
 			}
-			var in wish.CommentInput
-			data, fields, e := readWishJSON(c, []string{"body", "kind", "expected_version", "expected_post_version", "expected_comments_epoch", "root_comment_id", "reply_to_comment_id"})
-			defer clear(data)
-			if e != nil || fields["body"] == nil || fields["expected_post_version"] == nil || fields["expected_comments_epoch"] == nil || update && fields["expected_version"] == nil || !update && fields["expected_version"] != nil || json.Unmarshal(data, &in) != nil || !strictWhisperUnicode(data) {
-				returnInvalid(c)
+			ctx, in, e := parseWishComment(c, update)
+			if e != nil {
+				adminError(c, e)
 				return
 			}
 			wishID, id := c.Param("id"), ""
 			if update {
 				wishID, id = "", wishID
 			}
-			out, e := s.SaveComment(c.Request.Context(), token, key, c.GetString("request_id"), wishID, id, in)
+			out, e := s.SaveComment(ctx, token, key, c.GetString("request_id"), wishID, id, in)
 			if e != nil {
 				adminError(c, e)
 				return
@@ -120,7 +118,7 @@ func RegisterWishComments(r *gin.Engine, s WishComments) {
 			returnInvalid(c)
 			return
 		}
-		out, e := s.WithdrawComment(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in.Version)
+		out, e := s.WithdrawComment(commentContext(c), token, key, c.GetString("request_id"), c.Param("id"), in.Version)
 		if e != nil {
 			adminError(c, e)
 			return
@@ -144,7 +142,7 @@ func RegisterWishComments(r *gin.Engine, s WishComments) {
 			returnInvalid(c)
 			return
 		}
-		out, e := s.SetComments(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in.Version, *in.Open)
+		out, e := s.SetComments(commentContext(c), token, key, c.GetString("request_id"), c.Param("id"), in.Version, *in.Open)
 		if e != nil {
 			adminError(c, e)
 			return

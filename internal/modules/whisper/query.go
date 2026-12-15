@@ -111,7 +111,26 @@ func (s *Service) ownerPost(ctx context.Context, db *gorm.DB, now time.Time, id,
 			}
 		}
 	}
+	if command.CommentExperience(ctx) {
+		visible, e := s.postPublicNow(ctx, db, now, id)
+		if e != nil {
+			return OwnerPost{}, e
+		}
+		out.PublicVisible = &visible
+	}
 	return out, nil
+}
+
+func (s *Service) postPublicNow(ctx context.Context, db *gorm.DB, now time.Time, id string) (bool, error) {
+	catalog, e := s.resources(ctx)
+	if e != nil {
+		return false, e
+	}
+	_, e = s.publicPostBase(ctx, db, now, id, audience{}, catalog)
+	if errors.Is(e, command.ErrNotFound) {
+		return false, nil
+	}
+	return e == nil, e
 }
 
 func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time, id string, viewer audience, c CatalogSnapshot) (out PublicPost, err error) {

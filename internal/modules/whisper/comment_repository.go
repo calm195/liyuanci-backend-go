@@ -144,7 +144,15 @@ func visibleComments(db *gorm.DB, now time.Time) *gorm.DB {
 	return db.Table("public.whisper_comments AS c").
 		Joins("JOIN public.whisper_comment_versions v ON v.comment_id=c.id AND v.content_version=c.content_version").
 		Joins("JOIN public.accounts a ON a.id=c.author_id").
-		Where(`(c.root_comment_id IS NULL OR EXISTS(SELECT 1 FROM public.whisper_comments root JOIN public.accounts ra ON ra.id=root.author_id AND ra.lifecycle='active' WHERE root.id=c.root_comment_id AND root.parent_content_version=c.parent_content_version AND root.lifecycle IN('active','withdrawn') AND NOT EXISTS(SELECT 1 FROM public.penalties rp WHERE rp.account_id=ra.id AND rp.revoked_at IS NULL AND rp.action_kind IN('mute','ban') AND rp.starts_at<=? AND (rp.ends_at IS NULL OR rp.ends_at>?))))
+		Where(`(c.root_comment_id IS NULL OR EXISTS(SELECT 1 FROM public.whisper_comments root JOIN public.accounts ra ON ra.id=root.author_id AND ra.lifecycle='active' WHERE root.id=c.root_comment_id AND root.parent_content_version=c.parent_content_version AND root.post_id=c.post_id AND root.root_comment_id IS NULL AND root.published_at IS NOT NULL
+ AND (root.lifecycle='withdrawn' OR (root.lifecycle='active' AND root.review_state='approved' AND EXISTS(
+ SELECT 1 FROM public.whisper_comment_versions rv WHERE rv.comment_id=root.id AND rv.content_version=root.content_version
+ AND rv.review_state='approved' AND rv.public_body IS NOT NULL AND rv.public_identity IS NOT NULL AND rv.school_related IS NOT NULL
+ AND (rv.nickname_version IS NULL OR EXISTS(SELECT 1 FROM public.whisper_nickname_versions n
+ WHERE n.account_id=root.author_id AND n.nickname_version=rv.nickname_version
+ AND n.review_state='approved' AND n.revoked_at IS NULL AND n.public_label IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=n.content_registry_id AND x.active)
+ AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.target_kind='whisper_nickname' AND h.target_id=n.content_registry_id AND h.status='active')))))) AND NOT EXISTS(SELECT 1 FROM public.penalties rp WHERE rp.account_id=ra.id AND rp.revoked_at IS NULL AND rp.action_kind IN('mute','ban') AND rp.starts_at<=? AND (rp.ends_at IS NULL OR rp.ends_at>?))))
  AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x JOIN public.content_registry r ON r.id=x.content_id WHERE x.active AND r.kind='whisper_comment' AND r.entity_id IN(c.root_comment_id,c.reply_to_comment_id))
  AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.status='active' AND h.target_kind='whisper_comment' AND h.target_id IN(c.root_comment_id,c.reply_to_comment_id))
  AND c.lifecycle='active' AND c.review_state='approved' AND c.published_at IS NOT NULL AND v.review_state='approved' AND v.public_body IS NOT NULL AND v.public_identity IS NOT NULL AND v.school_related IS NOT NULL AND a.lifecycle='active'

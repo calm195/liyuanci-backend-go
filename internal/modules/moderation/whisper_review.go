@@ -34,6 +34,7 @@ type WhisperReviewSummary struct {
 
 // WhisperReviewDetail 仅在精确当前普通命中案件并提交审计后返回。
 type WhisperReviewDetail struct {
+	CommentReviewEvidence
 	Images []whisper.Image `json:"images,omitempty"`
 	WhisperReviewSummary
 	WordlistEvidence *WordlistEvidence `json:"wordlist_evidence,omitempty"`
@@ -46,6 +47,7 @@ type WhisperReviewDetail struct {
 
 // WhisperReviewCommand 同时绑定案件版本和正文版本，拒绝覆盖迟到决定。
 type WhisperReviewCommand struct {
+	CandidateToken         string `json:"candidate_token,omitempty"`
 	ExpectedVersion        int64  `json:"expected_version"`
 	ExpectedContentVersion int64  `json:"expected_content_version"`
 	Decision               string `json:"decision"`
@@ -271,6 +273,15 @@ func (s *Service) WhisperReview(ctx context.Context, token, rid, id string) (out
 			return e
 		}
 		out = WhisperReviewDetail{WordlistEvidence: projection.WordlistEvidence, WhisperReviewSummary: whisperSummary(r), Body: body, Title: title, ProfileNickname: projection.ProfileNickname, SchoolRelated: scan.SchoolRelated, PrivacyRecheck: r.task.PrivacyRecheck}
+		if r.registry.Kind == "whisper_comment" {
+			out.ProfileNickname = ""
+			if command.CommentExperience(ctx) {
+				out.CommentReviewEvidence = s.commentEvidence(actor, r.task, scan, r.IdentityMode == "semi", projection.NicknameProof, projection.ProfileNickname)
+				if out.CandidateToken != "" {
+					out.ProfileNickname = projection.ProfileNickname
+				}
+			}
+		}
 		if r.registry.Kind == "whisper_post" {
 			out.Images, e = whisper.ProjectedImages(ctx, db, r.ID, r.ContentVersion, false)
 			if e != nil {
@@ -350,11 +361,21 @@ func (s *Service) DecideWhisper(ctx context.Context, token, key, rid, id string,
 			return "", e
 		}
 		status := in.Decision
-		if ok {
-			var a WhisperAssessment
+		var a WhisperAssessment
+		if ok || r.registry.Kind == "whisper_comment" {
 			if e = decryptEvidence(ctx, s.codec, "whisper_moderation_projection", id, scan.ProjectionCipher, &a); e != nil {
 				return "", e
 			}
+		}
+		if r.registry.Kind == "whisper_comment" {
+			meta := s.commentEvidence(tx.Actor().ID, r.task, scan, r.IdentityMode == "semi", a.NicknameProof, a.ProfileNickname)
+			if e = meta.validateDecision(ctx, r.ContentVersion, in.ExpectedContentVersion, in.CandidateToken); e != nil {
+				return "", e
+			}
+		} else if in.CandidateToken != "" {
+			return "", command.ErrInvalid
+		}
+		if ok {
 			if e = applyWhisperReview(ctx, db, s.codec, r, a, status, status == "approved", tx.Now()); e != nil {
 				return "", e
 			}

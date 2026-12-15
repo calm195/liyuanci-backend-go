@@ -85,7 +85,7 @@ func RegisterWhisperGovernance(r *gin.Engine, s *moderation.Service, crisis *mod
 						"expected_content_version",
 						"decision",
 						"reason",
-						"revision_suggestion",
+						"revision_suggestion", "candidate_token",
 					)
 					if e == nil {
 						out, e = s.DecideWhisper(ctx, token, key, rid, id, v)

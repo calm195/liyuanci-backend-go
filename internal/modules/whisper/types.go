@@ -7,29 +7,18 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
 
 // Tags 是用户显式选择的受控标签，不推断学生资料。
-type Tags struct {
-	Campus string `json:"campus,omitempty"`
-	Grade  string `json:"grade,omitempty"`
-	Gender string `json:"gender,omitempty"`
-}
+type Tags = contentquery.CommentTags
 
 // IdentityInput 三种互斥档位由 HTTP 与领域共同校验。
-type IdentityInput struct {
-	Mode              string `json:"mode"`
-	Tags              *Tags  `json:"tags,omitempty"`
-	DictionaryVersion *int64 `json:"dictionary_version,omitempty"`
-	NicknameVersion   *int64 `json:"nickname_version,omitempty"`
-}
+type IdentityInput = contentquery.CommentIdentityInput
 
 // CommentIdentitySnapshot 是评论密文的内部结构。历史密文仍可按内嵌的身份字段读取。
-type CommentIdentitySnapshot struct {
-	IdentityInput
-	ProfileNickname string `json:"profile_nickname,omitempty"`
-}
+type CommentIdentitySnapshot = contentquery.CommentIdentitySnapshot
 
 // ContentInput 保留原文空白，只限制码点与纯空白。
 type ContentInput struct {
@@ -63,6 +52,7 @@ type ReviewResult struct {
 
 // OwnerPost 与公开投影独立，屏障优先遮蔽原稿。
 type OwnerPost struct {
+	PublicVisible    *bool          `json:"public_visible,omitempty"`
 	Hidden           bool           `json:"hidden,omitempty"`
 	AuthorUnverified bool           `json:"author_unverified,omitempty"`
 	Images           []Image        `json:"images,omitzero"`
@@ -85,12 +75,7 @@ type OwnerPost struct {
 }
 
 // PublicIdentity 不包含账号、别名行或昵称版本的可反查引用。
-type PublicIdentity struct {
-	Mode     string `json:"mode"`
-	Label    string `json:"label"`
-	Tags     *Tags  `json:"tags"`
-	IsAuthor bool   `json:"is_author"`
-}
+type PublicIdentity = contentquery.PublicCommentIdentity
 
 // HugState 是本人抱抱目标态，不输出互动者列表。
 type HugState struct {
@@ -128,8 +113,9 @@ type PublicPost struct {
 
 // Page 保留有界扫描后可能为空且仍有游标的页面。
 type Page[T any] struct {
-	Items      []T     `json:"items"`
-	NextCursor *string `json:"next_cursor"`
+	ParentContentVersion int64   `json:"parent_content_version,omitempty"`
+	Items                []T     `json:"items"`
+	NextCursor           *string `json:"next_cursor"`
 }
 
 // Query 只允许公开帖子匹配标题和正文，不支持作者检索。

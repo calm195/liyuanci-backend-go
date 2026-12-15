@@ -33,7 +33,7 @@ type PublicGuide struct {
 	Images           *[]Image     `json:"images,omitempty"`
 	Author           Author       `json:"author"`
 	AuthorUnverified bool         `json:"author_unverified"`
-	RevisionPending  bool         `json:"revision_pending"`
+	RevisionPending  *bool        `json:"revision_pending,omitempty"`
 	FirstPublishedAt time.Time    `json:"first_published_at"`
 	Metrics
 }
@@ -57,7 +57,10 @@ func (s *Service) publicProjection(ctx context.Context, db *gorm.DB, row entity.
 	}
 	out.ID, out.PublicRevision, out.Title, out.Category = row.ID, snapshot.Revision, snapshot.Title, snapshot.Category
 	out.FirstPublishedAt = row.FirstPublishedAt.UTC()
-	out.RevisionPending = row.Status == "pending"
+	// 旧客户端依赖布尔字段，但读者无权获知另一个版本的送审进度。
+	if !command.CommentExperience(ctx) {
+		out.RevisionPending = new(false)
+	}
 	out.Author, out.AuthorUnverified, err = authorProjection(db, row.OwnerID)
 	if err != nil {
 		return out, err
