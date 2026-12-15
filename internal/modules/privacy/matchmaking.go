@@ -92,6 +92,7 @@ func AccountRemaining(ctx context.Context, db *gorm.DB, id string) (int64, error
 		{&entity.MatchmakingMember{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingOpen{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingAudit{}, "actor_id=? OR subject_ref=?", []any{id, id}},
+		{&entity.CommentSeal{}, "actor_id=?", []any{id}},
 		{&entity.CommandReceipt{}, "actor_kind='student' AND actor_id=?", []any{id}},
 	} {
 		var count int64

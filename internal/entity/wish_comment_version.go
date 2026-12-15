@@ -7,6 +7,13 @@ import (
 
 // WishCommentVersion 保存逐版原稿及审核后的公开正文。
 type WishCommentVersion struct {
+	CommentExperience bool            `gorm:"column:comment_experience;not null;default:false;comment:本版启用评论展示新规则" json:"-"`
+	IdentityMode      *string         `gorm:"column:identity_mode;comment:评论署名档位" json:"-"`
+	IdentityCipher    json.RawMessage `gorm:"column:identity_cipher;type:jsonb;comment:署名快照密文" json:"-"`
+	DictionaryVersion *int64          `gorm:"column:dictionary_version;comment:标签字典版本" json:"-"`
+	NicknameVersion   *int64          `gorm:"column:nickname_version;comment:已审昵称版本" json:"-"`
+	PublicIdentity    json.RawMessage `gorm:"column:public_identity;type:jsonb;comment:已审核公开署名" json:"-"`
+
 	VerificationWaiverVersion *int64          `gorm:"column:verification_waiver_version;type:bigint;comment:免认证送审采用的策略版本" json:"-"`
 	CommentID                 string          `gorm:"column:comment_id;type:uuid;primaryKey;autoIncrement:false;comment:所属评论" json:"-"`
 	ContentVersion            int64           `gorm:"column:content_version;primaryKey;autoIncrement:false;comment:不可变正文版本" json:"-"`

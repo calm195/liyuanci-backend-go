@@ -4,6 +4,8 @@ import "time"
 
 // CommunityGuideComment 保留稳定评论、回复与各自独立的审核和治理状态。
 type CommunityGuideComment struct {
+	CommentExperience bool `gorm:"column:comment_experience;not null;default:false;comment:本版启用评论展示新规则" json:"-"`
+
 	ID               string     `gorm:"comment:评论或回复标识"`
 	GuideID          string     `gorm:"comment:所评攻略的稳定标识"`
 	AuthorID         *string    `gorm:"comment:发言账号"`

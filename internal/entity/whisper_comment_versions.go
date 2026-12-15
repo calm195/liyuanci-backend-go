@@ -7,6 +7,8 @@ import (
 
 // WhisperCommentVersion 映射 public.whisper_comment_versions，传输层不得直接序列化实体。
 type WhisperCommentVersion struct {
+	CommentExperience bool `gorm:"column:comment_experience;not null;default:false;comment:本版启用评论展示新规则" json:"-"`
+
 	VerificationWaiverVersion *int64          `gorm:"column:verification_waiver_version;type:bigint;comment:免认证送审采用的策略版本" json:"-"`
 	CommentID                 string          `gorm:"column:comment_id;type:uuid;primaryKey;autoIncrement:false;not null;comment:所属暖评" json:"-"`
 	ContentVersion            int64           `gorm:"column:content_version;type:bigint;primaryKey;autoIncrement:false;not null;comment:评论正文版本" json:"-"`

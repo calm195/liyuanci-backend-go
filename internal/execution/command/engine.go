@@ -208,6 +208,7 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 	if !validDefinition(d) || input.Token == "" || input.IdempotencyKey == "" {
 		return out, ErrInvalid
 	}
+	sealedResult := false
 	safeKind = d.Kind
 	if input.RequestID != "" {
 		valid, _ := regexp.MatchString(`^[A-Za-z0-9_-]{1,128}$`, input.RequestID)
@@ -220,11 +221,22 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 	if err != nil {
 		return out, err
 	}
+	commentWrite := d.ActorKind == "student" && d.RetainReceipt && slices.Contains([]string{"guide.comment.create", "wish.comment.save", "whisper.comment.create", "whisper.comment.update"}, d.Kind)
+	if isCommentSave(ctx) && !commentWrite {
+		return out, ErrInvalid
+	}
+	if isCommentProbe(ctx) {
+		// 核实只锁当前发言人。原目标撤回或禁言不应阻止读取自己的回执。
+		d.Access = Restricted
+		d.Discover = func(context.Context, *gorm.DB, Subject) (Discovery, error) { return Discovery{}, nil }
+		d.Authorize = func(context.Context, *Tx) error { return nil }
+	}
 	key := sha256.Sum256([]byte(input.IdempotencyKey))
 	token := sha256.Sum256([]byte(input.Token))
 	ctx, cancel := context.WithTimeout(ctx, e.config.Timeout)
 	defer cancel()
 	for attempt := 1; attempt <= e.config.MaxAttempts; attempt++ {
+		sealedResult = false
 		out.Attempts = attempt
 		if err = ctx.Err(); err != nil {
 			return out, err
@@ -302,6 +314,20 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 					out.Replayed = true
 					return nil
 				}
+				if commentWrite {
+					if len(receipts) != 0 {
+						return ErrConflict
+					}
+					sealed, err := checkCommentSeal(ctx, db, subject.ID, scope, key[:], digest)
+					if err != nil {
+						return err
+					}
+					if sealed {
+						sealedResult = true
+						out.Ref = ""
+						return nil
+					}
+				}
 				if failure = verifyExpectations(tx, input.Expectations); failure != nil {
 					return failure
 				}
@@ -362,6 +388,9 @@ func (e *Engine) Execute(ctx context.Context, d Definition, input Input) (out Ou
 			}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		}
 		err = normalizeError(err)
+		if err == nil && sealedResult {
+			return out, ErrCommentNotAccepted
+		}
 		if err == nil {
 			return out, nil
 		}
@@ -459,6 +488,7 @@ func normalizeError(err error) error {
 		return rejection
 	}
 	for _, known := range []error{
+		ErrCommentProfileConflict,
 		ErrClientUpgradeRequired,
 		ErrVerificationRequired,
 		ErrModeUnavailable,

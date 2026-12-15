@@ -144,6 +144,7 @@ func businessModels() []any {
 		&entity.DeliveryAttempt{},
 
 		&entity.CommandReceipt{},
+		&entity.CommentSeal{},
 
 		&entity.LearningCollege{},
 		&entity.LearningTeacher{},

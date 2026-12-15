@@ -167,6 +167,19 @@ func cleanAccount(db *gorm.DB, id string) error {
 	if e = db.Model(&entity.Penalty{}).Where("account_id<>? AND content_id IN ?", id, g.contents).Update("content_id", nil).Error; e != nil {
 		return e
 	}
+	// 关联内容注销会清除其他作者的回执。只保留失效标志与散列，避免后续核实误报未受理。
+	if e = db.Exec(`INSERT INTO public.comment_seals(actor_id,command_kind,key_hash,request_hash)
+ SELECT r.actor_id,'erased:'||encode(sha256(convert_to(r.command_kind,'UTF8')),'hex'),r.key_hash,r.request_hash
+ FROM public.command_receipts r JOIN public.accounts a ON a.id=r.actor_id
+ WHERE r.actor_kind='student' AND r.actor_id<>? AND r.result_ref IN ?
+ AND (r.command_kind LIKE 'POST /api/v1/wishes/%/comments'
+ OR r.command_kind LIKE 'POST /api/v1/guides/%/comments'
+ OR r.command_kind LIKE 'POST /api/v1/whispers/posts/%/comments'
+ OR r.command_kind LIKE 'PUT /api/v1/me/wish-comments/%'
+ OR r.command_kind LIKE 'PUT /api/v1/me/whispers/comments/%')
+ ON CONFLICT DO NOTHING`, id, g.refs).Error; e != nil {
+		return e
+	}
 	if e = cleanGuides(db, id); e != nil {
 		return e
 	}
@@ -196,6 +209,7 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.LearningApplication{}, "applicant_id=?", []any{id}},
 		{&entity.LearningOfferingComment{}, "author_id=?", []any{id}},
 		{&entity.LearningStyleIntent{}, "account_id=?", []any{id}},
+		{&entity.CommentSeal{}, "actor_id=?", []any{id}},
 		{&entity.LearningStyleVote{}, "account_id=?", []any{id}},
 		{
 			&entity.CommandReceipt{},
