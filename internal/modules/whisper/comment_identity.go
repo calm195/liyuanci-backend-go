@@ -40,7 +40,7 @@ func (s *Service) CommentChoices(ctx context.Context, db *gorm.DB, owner string,
 		return nil, err
 	}
 	dict := Dictionary{Items: []Item{}}
-	if c, e := s.resources(ctx); e == nil && c.Grades.Version != nil {
+	if c, e := s.resourcesWithDB(ctx, db); e == nil && c.Grades.Version != nil {
 		dict = c.Grades
 	}
 	tags := commentTags(a, dict, now)
@@ -104,7 +104,7 @@ func (s *Service) CommentSnapshot(ctx context.Context, tx *command.Tx, input Ide
 			return out, command.ErrInvalid
 		}
 		// 认证状态只影响发言资格。评论标签一律从本人已有的有效资料里逐项启用。
-		c, e := s.resources(ctx)
+		c, e := s.resourcesWithDB(ctx, tx.DB())
 		if e != nil {
 			return out, e
 		}
@@ -132,7 +132,7 @@ func (s *Service) WishCommentIdentity(ctx context.Context, db *gorm.DB, author s
 	}
 	var dict Dictionary
 	if id.Mode == "semi" {
-		c, _ := s.resources(ctx)
+		c, _ := s.resourcesWithDB(ctx, db)
 		dict = c.Grades
 	}
 	final, e := projectIdentity(id, a.HideIdentityTags, dict)

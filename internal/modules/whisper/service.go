@@ -151,6 +151,21 @@ func (s *Service) resources(ctx context.Context) (CatalogSnapshot, error) {
 	return normalizeCatalog(c)
 }
 
+// resourcesWithDB 复用当前事务。纯内存目录仍沿用原有读取接口。
+func (s *Service) resourcesWithDB(ctx context.Context, db *gorm.DB) (CatalogSnapshot, error) {
+	catalog, ok := s.catalog.(interface {
+		LoadWithDB(context.Context, *gorm.DB) (CatalogSnapshot, error)
+	})
+	if !ok {
+		return s.resources(ctx)
+	}
+	c, e := catalog.LoadWithDB(ctx, db)
+	if e != nil {
+		return CatalogSnapshot{}, command.ErrUnavailable
+	}
+	return normalizeCatalog(c)
+}
+
 // Configuration 返回当前资料可用性，缺资料不伪造标签或援助号码。
 func (s *Service) Configuration(ctx context.Context, rid string) (out ModuleConfig, err error) {
 	defer s.completed("configuration", rid, time.Now(), &err)

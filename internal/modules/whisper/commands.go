@@ -518,7 +518,7 @@ func (s *Service) validateIdentity(ctx context.Context, db *gorm.DB, owner strin
 	}
 	switch i.Mode {
 	case "semi":
-		c, e := s.resources(ctx)
+		c, e := s.resourcesWithDB(ctx, db)
 		if e != nil {
 			return e
 		}

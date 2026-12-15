@@ -111,6 +111,34 @@ func TestPostgresCommentCandidate(t *testing.T) {
 	})
 	must(err)
 	wishes.SetCommentIdentities(whispers)
+	t.Run("本人身份预览复用唯一数据库连接", func(t *testing.T) {
+		pool, e := db.DB()
+		if e != nil {
+			t.Fatal(e)
+		}
+		previous := pool.Stats().MaxOpenConnections
+		pool.SetMaxOpenConns(1)
+		defer pool.SetMaxOpenConns(previous)
+		catalog := runtimeCatalog{cfg: RuntimeSettings{ResourcesFile: "../../configs/resources.yaml"}, db: db}
+		scoped, e := whisper.NewService(db, log, codec, catalog, adapter, nil, whisper.Config{
+			Command: cfg, Enabled: true, ReceiptKey: bytes.Repeat([]byte{73}, 32), CursorKey: bytes.Repeat([]byte{74}, 32),
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		wishes.SetCommentIdentities(scoped)
+		defer wishes.SetCommentIdentities(whispers)
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		out, e := wishes.CommentIdentities(readCtx, author, "", false)
+		if e != nil {
+			t.Fatal(e)
+		}
+		fields, ok := out.(map[string]any)
+		if !ok || !reflect.DeepEqual(fields["semi"], map[string]any{"state": "ready"}) {
+			t.Fatal("单连接下应能读取本人有效资料候选")
+		}
+	})
 	review, err := moderation.New(db, log, codec, moderation.Config{Command: cfg, CursorKey: bytes.Repeat([]byte{75}, 32), MaxEntries: 50})
 	must(err)
 	for _, kind := range []string{"crisis", "school", "ordinary_violation"} {

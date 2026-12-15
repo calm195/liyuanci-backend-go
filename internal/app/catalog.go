@@ -16,13 +16,18 @@ type runtimeCatalog struct {
 
 // Load 每次读取当前资源快照，版本和可用性由领域投影再次判断。
 func (c runtimeCatalog) Load(ctx context.Context) (whisper.CatalogSnapshot, error) {
+	return c.LoadWithDB(ctx, c.db)
+}
+
+// LoadWithDB 在调用方的快照内读取举报类型，避免持有事务时再借连接。
+func (c runtimeCatalog) LoadWithDB(ctx context.Context, db *gorm.DB) (whisper.CatalogSnapshot, error) {
 	r, e := loadResources(ctx, c.cfg)
 	if e != nil {
 		return r.Catalog, e
 	}
 	// 举报类型以数据库发布状态为权威；资源文件中的旧字段仅为配置兼容保留。
 	var rows []entity.ReportType
-	if e = c.db.WithContext(ctx).Where("published AND scope=?", entity.GeneralReportScope).Order("sort_order,code").Find(&rows).Error; e != nil {
+	if e = db.WithContext(ctx).Where("published AND scope=?", entity.GeneralReportScope).Order("sort_order,code").Find(&rows).Error; e != nil {
 		return r.Catalog, e
 	}
 	r.Catalog.Reports = make([]whisper.Item, 0, len(rows))

@@ -182,7 +182,7 @@ func (s *Service) ownerComment(ctx context.Context, db *gorm.DB, now time.Time, 
 				}
 				visible = n == 1
 				if c.ReplyToCommentID != nil && c.ParentContentVersion == parent.post.CurrentContentVersion {
-					catalog, e := s.resources(ctx)
+					catalog, e := s.resourcesWithDB(ctx, db)
 					if e != nil {
 						return OwnerComment{}, e
 					}

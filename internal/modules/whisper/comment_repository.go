@@ -118,7 +118,7 @@ func interactionBlocked(ctx context.Context, db *gorm.DB, actor, owner string) e
 }
 
 func (s *Service) commentContext(ctx context.Context, db *gorm.DB, now time.Time, id, actor string, epoch int64) (aggregate, error) {
-	c, e := s.resources(ctx)
+	c, e := s.resourcesWithDB(ctx, db)
 	if e != nil {
 		return aggregate{}, e
 	}
