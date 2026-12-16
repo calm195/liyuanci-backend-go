@@ -27,14 +27,14 @@ type EvidenceJobPage struct {
 }
 
 // ListEvidenceDeletionJobs 先复核超管权限，再在同一只读快照中计数与读取证据任务。
-func (s *Service) ListEvidenceDeletionJobs(ctx context.Context, token, rid string, page, limit int) (out EvidenceJobPage, err error) {
+func (s *Service) ListEvidenceDeletionJobs(ctx context.Context, token, rid string, page, limit int, source string) (out EvidenceJobPage, err error) {
 	defer func() {
 		if err != nil {
 			out = EvidenceJobPage{}
 		}
 	}()
 	defer s.done("evidence.list_jobs", rid, time.Now(), &err)
-	if page < 1 || page > 1000000 || limit < 1 || limit > 50 {
+	if (source != "" && source != "legacy" && source != "whispers") || page < 1 || page > 1000000 || limit < 1 || limit > 50 {
 		return out, command.ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Command.Timeout)
@@ -45,6 +45,9 @@ func (s *Service) ListEvidenceDeletionJobs(ctx context.Context, token, rid strin
 		}
 		// 过期时间使用事务时间，防止任务刚好过期时计数与结果的条件不同。
 		base := db.Model(&entity.DeletionJob{}).Where("scope='evidence' AND expires_at>CURRENT_TIMESTAMP")
+		if source != "" {
+			base = base.Where("source_module = ?", source)
+		}
 		query, meta, e := command.NumberedPage(base, page, limit)
 		if e != nil {
 			return e

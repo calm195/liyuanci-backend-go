@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -27,7 +28,7 @@ type EvidenceDeletionAPI interface {
 
 // EvidenceDeletionJobsAPI 在完整业务及独立树洞装配中共享超管任务的只读能力。
 type EvidenceDeletionJobsAPI interface {
-	ListEvidenceDeletionJobs(context.Context, string, string, int, int) (privacy.EvidenceJobPage, error)
+	ListEvidenceDeletionJobs(context.Context, string, string, int, int, string) (privacy.EvidenceJobPage, error)
 	EvidenceStatus(context.Context, string, string, string) (privacy.Receipt, error)
 }
 
@@ -118,12 +119,19 @@ func RegisterEvidenceDeletionJobs(r *gin.Engine, s EvidenceDeletionJobsAPI) erro
 		if !ok {
 			return
 		}
-		cursor, limit, page, _, e := adminPageQuery(c.Request.URL.RawQuery, 50, false)
+		values, parseErr := url.ParseQuery(c.Request.URL.RawQuery)
+		source := values.Get("source_module")
+		if parseErr != nil || (values.Has("source_module") && (len(values["source_module"]) != 1 || (source != "legacy" && source != "whispers"))) {
+			returnInvalid(c)
+			return
+		}
+		values.Del("source_module")
+		cursor, limit, page, _, e := adminPageQuery(values.Encode(), 50, false)
 		if e != nil || cursor != "" {
 			returnInvalid(c)
 			return
 		}
-		out, e := s.ListEvidenceDeletionJobs(c.Request.Context(), token, c.GetString("request_id"), max(1, page), limit)
+		out, e := s.ListEvidenceDeletionJobs(c.Request.Context(), token, c.GetString("request_id"), max(1, page), limit, source)
 		if e != nil {
 			adminError(c, e)
 			return

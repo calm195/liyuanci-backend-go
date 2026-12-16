@@ -121,6 +121,13 @@ func checkEvidenceDeletionJobs(t *testing.T, db *gorm.DB, evidence *privacy.Serv
 			}
 		}
 	}
+	filtered := readPage(call(superToken, "?page=1&limit=2&source_module=whispers", 200), 1, 1, 1)
+	if filtered[0].ID != whisper.JobID {
+		t.Fatal("来源过滤返回了其他任务")
+	}
+	readPage(call(superToken, "?limit=2&source_module=legacy", 200), 1, 2, 2)
+	call(superToken, "?source_module=account", 400)
+	call(superToken, "?source_module=legacy&source_module=whispers", 400)
 	rows := readPage(first, 1, 3, 2)
 	if rows[0].ID != whisper.JobID || rows[0].SourceModule != "whispers" || rows[0].Status != "completed" || rows[0].RetryableError != "" || !rows[0].CreatedAt.Equal(now) {
 		t.Fatal("树洞记录或同时间排序不正确", rows[0])
