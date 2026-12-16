@@ -542,6 +542,28 @@ func TestStorySharing(t *testing.T) {
 			t.Fatal("故事公开时间缺失或早于提交")
 		}
 		profileRouter := httpapi.New(logger, func(context.Context) error { return nil })
+		must(httpapi.RegisterAdminWishContent(profileRouter, reviews, wishes))
+		storyRequest := func(method, path, body string, status int) string {
+			t.Helper()
+			req := httptest.NewRequest(method, "/api/v1/admin/content/stories/"+path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+adminToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			profileRouter.ServeHTTP(rec, req)
+			if rec.Code != status || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("后台还愿故事读取失败：%d %s", rec.Code, rec.Body.String())
+			}
+			return rec.Body.String()
+		}
+		list := storyRequest("POST", "search", `{"keyword":"鲤鲤鲤","page":1,"limit":10}`, 200)
+		if !strings.Contains(list, f.w.ID) || strings.Contains(list, f.ownerID) {
+			t.Fatal("后台公开故事检索或身份范围不符")
+		}
+		detailPath := f.w.ID + "?expected_story_version=1"
+		detail := storyRequest("GET", detailPath, "", 200)
+		if !strings.Contains(detail, public.Body) || !strings.Contains(detail, `"original"`) {
+			t.Fatal("缺少公开故事或已审心愿")
+		}
 		must(httpapi.RegisterPublicProfile(profileRouter, wishes))
 		profileHTTP := httptest.NewRecorder()
 		profileRouter.ServeHTTP(profileHTTP, httptest.NewRequest("GET", "/api/v1/users/"+f.ownerID+"/public-profile", nil))
@@ -571,6 +593,7 @@ func TestStorySharing(t *testing.T) {
 		}
 		update(f, "普通命中 学校命中 新稿")
 		invisible(f.w.ID)
+		storyRequest("GET", detailPath, "", 404)
 		pendingProfile, e := wishes.PublicProfile(ctx, f.owner, "profile-pending", f.ownerID, "", 20)
 		must(e)
 		if len(pendingProfile.Items) != 0 || storyVersion(f.w.ID).PublishedAt != nil {
@@ -584,6 +607,7 @@ func TestStorySharing(t *testing.T) {
 		if publishedAt := storyVersion(f.w.ID).PublishedAt; publishedAt == nil || !publishedAt.After(*firstPublication) {
 			t.Fatal("新版本未获得独立公开时间")
 		}
+		storyRequest("GET", detailPath, "", 409)
 		public, e = wishes.Story(ctx, "", "school", f.w.ID)
 		must(e)
 		legacy, e := wishes.Story(contentquery.WithNoticeVersion(ctx, false), "", "legacy", f.w.ID)

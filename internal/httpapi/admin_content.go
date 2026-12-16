@@ -20,7 +20,11 @@ func RegisterAdminWishContent(r *gin.Engine, review *moderation.Service, wishes 
 	if err != nil {
 		return err
 	}
-	return registerAdminContent(r, "/api/v1/admin/content/wishes", s)
+	if err = registerAdminContent(r, "/api/v1/admin/content/wishes", s); err != nil {
+		return err
+	}
+	registerStoryReads(r, s)
+	return nil
 }
 
 // RegisterAdminWhisperContent 注册树洞筛选、评论查询和公众号草稿导出。
@@ -188,4 +192,46 @@ func parseAdminContentQuery(raw string) (out moderation.AdminContentQuery, err e
 		return out, command.ErrInvalid
 	}
 	return out, nil
+}
+
+// registerStoryReads 将检索词留在请求体，不接收地址上的正文或身份筛选。
+func registerStoryReads(r *gin.Engine, s *moderation.AdminContent) {
+	group := r.Group("/api/v1/admin/content/stories")
+	group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") })
+	group.POST("/search", func(c *gin.Context) {
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		var in moderation.StorySearch
+		if c.Request.URL.RawQuery != "" || strictJSON(c, &in) != nil {
+			adminError(c, command.ErrInvalid)
+			return
+		}
+		out, err := s.SearchStories(c.Request.Context(), token, c.GetString("request_id"), in)
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		adminResult(c, 200, out)
+	})
+	group.GET("/:id", func(c *gin.Context) {
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		q, err := url.ParseQuery(c.Request.URL.RawQuery)
+		value := q.Get("expected_story_version")
+		version, parseErr := strconv.ParseInt(value, 10, 64)
+		if err != nil || parseErr != nil || len(q) != 1 || len(q["expected_story_version"]) != 1 || version <= 0 || strconv.FormatInt(version, 10) != value {
+			adminError(c, command.ErrInvalid)
+			return
+		}
+		out, err := s.ReadStory(c.Request.Context(), token, c.GetString("request_id"), c.Param("id"), version)
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		adminResult(c, 200, out)
+	})
 }
