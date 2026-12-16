@@ -1,5 +1,7 @@
 # 鲤源池 Go 后端
 
+使用[管理端统计、故事与关怀配置](../docs/contracts/admin-optimization.v1.md)前，依次应用 0064、0065，按环境角色核对 `internal/testconfig/sql/restricted_roles.sql` 末尾两段增量授权。先升级 API 和全部投递进程，再开放管理端发布。0064 不推测历史首发时间。首次统一发布前保留原关怀配置，发布后不能退回只读取静态资料的进程。
+
 面向校园用户的心愿互助、匿名交流与资料服务。API 与后台任务独立运行，PostgreSQL 保存业务权威数据及持久任务，Redis 提供共享限流和公开候选缓存。工程使用 Go 1.27.4+
 
 开发入门与工程约定见 [开发者指南](DEVELOPER_GUIDE.md)，配置字段见 [配置说明](CONFIGURATION.md)，详细业务状态见 [功能链路](FUNCTIONALITY.md)，实际验证与交付边界见 [后端现状](../docs/development/backend/README.md)。

@@ -100,7 +100,7 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 		if e = r.rules(startup, db); e != nil {
 			return e
 		}
-		catalog, e := businessResources(startup, c.Runtime)
+		catalog, e := businessResources(startup, db, c.Runtime)
 		if e != nil {
 			return e
 		}

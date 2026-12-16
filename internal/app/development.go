@@ -370,6 +370,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 	if e = httpapi.RegisterAdmin(router, admin); e != nil {
 		return nil, closeAll, e
 	}
+	httpapi.RegisterAdminCare(router, admin, legacyCare(RuntimeSettings{LocalTest: cfg.LocalTest, ResourcesFile: cfg.ResourcesFile}))
 	if e = httpapi.RegisterAdminDashboard(router, admin); e != nil {
 		return nil, closeAll, e
 	}

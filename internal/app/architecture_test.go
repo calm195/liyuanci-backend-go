@@ -30,6 +30,7 @@ var allowedInternalImports = map[string][]string{
 	"adapters/redis/contentcache": {"contentquery"},
 	"adapters/redis/whisperrate":  {"execution/command", "modules/whisper"},
 	"app": {
+		"modules/care", // 将生效资料投影为两类读取格式。
 		"modules/guide",
 		"modules/collectionevent",
 		"contentquery",
@@ -112,7 +113,9 @@ var allowedInternalImports = map[string][]string{
 	"modules/randomprofile": {"entity", "execution/command", "platform/imageinput"},
 	// 包分配通过注入词库检查复用审核规则，资料仅以信封密文保存。
 	"modules/matchmaking": {"modules/education", "entity", "execution/command", "execution/durable", "platform/securedata"},
-	"modules/adminauth":   {"entity", "execution/command"},
+	// 关怀配置仅由超管发布，投递任务按已提交版本读快照。
+	"modules/care":        {"entity", "execution/command"},
+	"modules/adminauth":   {"entity", "execution/command", "modules/care"},
 	"modules/blockpolicy": {"execution/command"},
 	// 聊天通过独立审核协议发布工作和读取结果，不依赖心愿生命周期实现。
 	"modules/chat":               {"entity", "execution/command", "execution/durable", "modules/contentreview", "platform/securedata"},
@@ -124,6 +127,7 @@ var allowedInternalImports = map[string][]string{
 	"modules/identity":           {"entity", "platform/securedata"},
 	// 审核复核来源内容，调用处罚效果与树洞通知协作函数。
 	"modules/moderation": {
+		"modules/care",
 		"contentquery",
 		// 举报写入与运营发布共用场景字典和事务锁。
 		"modules/dictionary",

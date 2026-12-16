@@ -70,7 +70,7 @@ func buildWhisperServices(ctx context.Context, runtime *apiRuntime) (out *whispe
 		return nil, err
 	}
 	if cfg.Enabled {
-		resources, e := loadResources(ctx, cfg)
+		resources, e := runtimeCareResources(ctx, api, cfg)
 		if e != nil || !cfg.LocalTest && !moderation.CareResourcesReady(resources.Care) {
 			return nil, command.ErrUnavailable
 		}

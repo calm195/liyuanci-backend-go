@@ -189,6 +189,7 @@ func businessModels() []any {
 
 		&entity.SchemaMigration{},
 
+		&entity.CareResourceVersion{},
 		&entity.CareCard{},
 
 		&entity.CrisisDelivery{},

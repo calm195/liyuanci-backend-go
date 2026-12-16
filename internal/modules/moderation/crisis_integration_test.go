@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -378,6 +379,12 @@ func TestCrisisCare(t *testing.T) {
 	})
 	t.Run("重启及租约过期补偿与关怀本人投影", func(t *testing.T) {
 		worker = makeWorker(resources)
+		// 已启动的进程在投递时读取最新版本，后续发布不得改写已发卡片。
+		publish := func(version int64, notice string) {
+			snapshot := fmt.Sprintf(`{"verified_on":"2026-01-01","notice":"%s","channels":[{"kind":"hotline","label":"合成","contact":"测试渠道","source_url":"https://example.invalid/a","use":"hotline_24_hours"},{"kind":"school_appointment","label":"合成","contact":"测试预约","source_url":"https://example.invalid/b","use":"appointment"}]}`, notice)
+			must(root.Exec("INSERT INTO public.care_resource_versions(version,resource,actor_id,key_hash,body_hash) VALUES (?,?::jsonb,?,'a','b')", version, snapshot, uuid.NewString()).Error)
+		}
+		publish(1, "已发送文案")
 		makeDue()
 		must(root.Exec(
 			"UPDATE evidence.crisis_deliveries SET status='leased',lease_id=?,lease_until=clock_timestamp()-interval '1 second' WHERE case_id=? AND kind='care'",
@@ -391,6 +398,7 @@ func TestCrisisCare(t *testing.T) {
 		if count("evidence.crisis_deliveries", "case_id=? AND status='sent'", c.ID) != 1 {
 			t.Fatal("补偿未完成")
 		}
+		publish(2, "新配置")
 		chats, e := chat.New(
 			api,
 			logger,
@@ -409,7 +417,7 @@ func TestCrisisCare(t *testing.T) {
 				}
 				card, e := chats.Care(ctx, token, "care", *n.TargetRef)
 				must(e)
-				if len(card.Resources) == 0 {
+				if !strings.Contains(string(card.Resources), "已发送文案") || strings.Contains(string(card.Resources), "新配置") {
 					t.Fatal("援助资料缺失")
 				}
 

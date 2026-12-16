@@ -42,7 +42,7 @@ func runContentSettings(ctx context.Context, cfg RuntimeSettings, environment st
 			return e
 		}
 	}
-	resources, e := loadResources(startup, cfg)
+	resources, e := runtimeCareResources(startup, db, cfg)
 	if e != nil {
 		return e
 	}

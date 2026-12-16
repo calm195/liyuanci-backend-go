@@ -60,8 +60,8 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	if err != nil {
 		return err
 	}
-	// 字典和关怀资料统一从版本化资源文件读取，不再接受内联或单个联系方式。
-	resources, err := loadResources(ctx, RuntimeSettings{LocalTest: cfg.LocalTest, ResourcesFile: cfg.ResourcesFile})
+	// 关怀配置采用与正式投递相同的版本选择。
+	resources, err := runtimeCareResources(ctx, db, RuntimeSettings{LocalTest: cfg.LocalTest, ResourcesFile: cfg.ResourcesFile})
 	if err != nil {
 		return err
 	}

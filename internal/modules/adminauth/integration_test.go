@@ -125,6 +125,24 @@ func TestPostgresAdmin(t *testing.T) {
 	if err = httpapi.RegisterAdmin(router, service); err != nil {
 		t.Fatal(err)
 	}
+	// 账号维护角色不读取学生数据，首页单独以业务 API 角色验证聚合权限。
+	overviewDB, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn + " options='-c role=liyuanci_admin_api'", PreferSimpleProtocol: true}), &gorm.Config{Logger: gormlog.Default.LogMode(gormlog.Silent)})
+	if err != nil {
+		t.Fatal("首页测试连接失败")
+	}
+	overviewPool, err := overviewDB.DB()
+	if err != nil {
+		t.Fatal("首页测试连接池不可用")
+	}
+	defer overviewPool.Close()
+	overviewService, err := adminauth.New(overviewDB, limiter, logger, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = httpapi.RegisterAdminDashboard(router, overviewService); err != nil {
+		t.Fatal(err)
+	}
+	httpapi.RegisterAdminCare(router, service, func(context.Context) (adminauth.CareView, error) { return adminauth.CareView{}, nil })
 	request := func(method, path, token, key, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
@@ -180,6 +198,44 @@ func TestPostgresAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("普通审核会话可读新旧统计", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/admin/dashboard", "/api/v1/admin/dashboard/overview"} {
+			response := request("GET", path+"?range=year", operator.Token, "", "")
+			var stats struct {
+				Data adminauth.Overview `json:"data"`
+			}
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &stats) != nil || len(stats.Data.Series) != 12 || stats.Data.Range != "year" {
+				t.Fatalf("读取统计 %s 失败 %s", path, response.Body.String())
+			}
+		}
+	})
+
+	t.Run("关怀发布权限冲突及回执", func(t *testing.T) {
+		const path = "/api/v1/admin/care-resources"
+		if request("GET", path, operator.Token, "", "").Code != 403 {
+			t.Fatal("非超管可访问关怀资料")
+		}
+		initial := request("GET", path, session.Token, "", "")
+		var view struct {
+			Data adminauth.CareView `json:"data"`
+		}
+		if initial.Code != 200 || json.Unmarshal(initial.Body.Bytes(), &view) != nil || view.Data.Revision == "" {
+			t.Fatal(initial.Body.String())
+		}
+		payload := fmt.Sprintf(`{"expected_version":0,"revision":"%s","confirmed_24_hours":true,"verified_on":"2026-01-01","notice":"合成卡片","channels":[{"kind":"hotline","label":"测试专线","contact":"演示全天渠道","source_url":"https://example.invalid/help","use":"hotline_24_hours"},{"kind":"school_appointment","label":"预约","contact":"测试预约","source_url":"https://example.invalid/school","use":"appointment"}]}`, view.Data.Revision)
+		put := func(key, text string) int { return request("PUT", path, session.Token, key, text).Code }
+		if status := put("care-publish", payload); status != 200 {
+			t.Fatal("发布", status)
+		}
+		defer db.Exec("DELETE FROM public.care_resource_versions WHERE version=1")
+		if put("care-publish", payload) != 200 || put("care-next", payload) != 409 || put("care-publish", strings.Replace(payload, "合成卡片", "不同文案", 1)) != 409 {
+			t.Fatal("重放、版本冲突或异内容校验错误")
+		}
+		latest := request("GET", path, session.Token, "", "")
+		if latest.Code != 200 || json.Unmarshal(latest.Body.Bytes(), &view) != nil || view.Data.Version.Version != 1 || view.Data.Notice != "合成卡片" {
+			t.Fatal("未读取到同一已发布版本")
+		}
+	})
 	// T008/REQ-018、019：角色管理与分页使用真实受限数据库身份；不进行跨端联调。
 	t.Run("账号列表与角色修改", func(t *testing.T) {
 		page, e := service.ListAccounts(ctx, session.Token, "", "accounts_first", 1)

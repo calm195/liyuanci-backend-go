@@ -892,6 +892,15 @@ BEGIN
     END IF;
 END $$;
 
+DO $$
+BEGIN
+    IF to_regclass('public.care_resource_versions') IS NOT NULL THEN
+        ALTER TABLE public.care_resource_versions OWNER TO liyuanci_migrator;
+        GRANT SELECT, INSERT ON public.care_resource_versions TO liyuanci_admin_api, liyuanci_admin_maintenance;
+        GRANT SELECT ON public.care_resource_versions TO liyuanci_api, liyuanci_worker, liyuanci_domain_worker;
+    END IF;
+END $$;
+
 -- 复核自动与人工审核首次公开的写入权限。
 DO $$
 BEGIN

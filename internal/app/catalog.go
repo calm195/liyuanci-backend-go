@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/care"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
 )
 
@@ -24,6 +25,13 @@ func (c runtimeCatalog) LoadWithDB(ctx context.Context, db *gorm.DB) (whisper.Ca
 	r, e := loadResources(ctx, c.cfg)
 	if e != nil {
 		return r.Catalog, e
+	}
+	// 公共目录不含收件人或卡片文案，单独不可用时不影响其他字典。
+	published, readErr := care.Latest(ctx, db)
+	if readErr != nil {
+		r.Catalog.Help = whisper.HelpDirectory{Status: "unavailable", Items: []whisper.HelpItem{}}
+	} else if published.Version > 0 {
+		r.Catalog.Help = careDirectory(published)
 	}
 	// 举报类型以数据库发布状态为权威；资源文件中的旧字段仅为配置兼容保留。
 	var rows []entity.ReportType

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/care"
 )
 
 // CareResources 由宿主注入已核验资料；没有内置热线或预约地址，来源与版本随关怀保存。
@@ -146,7 +148,15 @@ func (w *Worker) ProcessCrisisDelivery(ctx context.Context) (processed bool, err
 		if c.Status == "false_positive" {
 			status = "cancelled"
 		} else if job.Kind == "care" {
-			if w.cfg.Care == nil {
+			snapshot := w.cfg.Care
+			published, readErr := care.Latest(finish, db)
+			if readErr != nil {
+				return readErr
+			}
+			if published.Version > 0 {
+				snapshot = ProjectPublishedCare(published)
+			}
+			if snapshot == nil {
 				sendErr = command.ErrUnavailable
 			} else {
 				var n int64
@@ -156,7 +166,7 @@ func (w *Worker) ProcessCrisisDelivery(ctx context.Context) (processed bool, err
 				if n != 1 {
 					status = "cancelled"
 				} else {
-					resources, _ := json.Marshal(w.cfg.Care)
+					resources, _ := json.Marshal(snapshot)
 					if e = db.Create(&entity.CareCard{ID: job.ID, RecipientID: subject.AccountID, Resources: resources}).Error; e != nil {
 						return e
 					}
@@ -203,4 +213,25 @@ func (w *Worker) Maintain(ctx context.Context) error {
 func deliveryCrisisRow(db *gorm.DB, id string) (c entity.EvidenceCrisisCase, err error) {
 	err = db.Where("id=?", id).Take(&c).Error
 	return c, err
+}
+
+// ProjectPublishedCare 在实际投递时固定版本，后续读取本人卡不再查生效配置。
+func ProjectPublishedCare(v care.Version) *CareResources {
+	out := &CareResources{Version: strconv.FormatInt(v.Version, 10), VerifiedAt: v.VerifiedOn, Notice: v.Notice}
+	var line, school string
+	for _, ch := range v.Channels {
+		switch ch.Use {
+		case "hotline_24_hours":
+			out.Hotline24Hours = ch.Contact
+			line = ch.SourceURL
+		case "appointment":
+			out.Appointment = ch.Contact
+			school = ch.SourceURL
+		}
+	}
+	out.Source = line + " · " + school
+	if !CareResourcesReady(out) {
+		return nil
+	}
+	return out
 }

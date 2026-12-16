@@ -234,6 +234,7 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 	if e = httpapi.RegisterAdmin(router, admin); e != nil {
 		return nil, e
 	}
+	httpapi.RegisterAdminCare(router, admin, legacyCare(cfg.Runtime))
 	if e = httpapi.RegisterAdminDashboard(router, admin); e != nil {
 		return nil, e
 	}
@@ -266,7 +267,7 @@ func (b *BusinessAPI) Ready(ctx context.Context) error {
 	if e := lookupReady(ctx, b.identityDB, b.keys); e != nil {
 		return e
 	}
-	if _, e := businessResources(ctx, b.cfg.Runtime); e != nil {
+	if _, e := businessResources(ctx, b.runtime.database, b.cfg.Runtime); e != nil {
 		return e
 	}
 	return nil
@@ -329,8 +330,8 @@ func businessCardConfig(c config.Business) studentcard.Config {
 	}
 }
 
-func businessResources(ctx context.Context, cfg RuntimeSettings) (ResourcesFile, error) {
-	r, e := loadResources(ctx, cfg)
+func businessResources(ctx context.Context, db *gorm.DB, cfg RuntimeSettings) (ResourcesFile, error) {
+	r, e := runtimeCareResources(ctx, db, cfg)
 	if e != nil || !moderation.CareResourcesReady(r.Care) || r.Catalog.Grades.Version == nil || len(r.Catalog.Grades.Items) == 0 ||
 		r.Catalog.Help.Status != "ready" ||
 		r.Catalog.Help.Version == nil ||
