@@ -23,6 +23,7 @@ type WhisperPost struct {
 	ReviewRound             int64      `gorm:"column:review_round;type:bigint;not null;default:0;comment:独立送审轮次" json:"-"`
 	CreatedAt               time.Time  `gorm:"column:created_at;type:timestamptz;not null;default:CURRENT_TIMESTAMP;autoCreateTime:false;autoUpdateTime:false;comment:创建时间，本人列表排序依据" json:"-"`
 	UpdatedAt               time.Time  `gorm:"column:updated_at;type:timestamptz;not null;default:CURRENT_TIMESTAMP;autoCreateTime:false;autoUpdateTime:false;comment:最近持久状态修改时间" json:"-"`
+	FirstPublishedAt        *time.Time `gorm:"column:first_published_at;type:timestamptz;comment:主帖首次实际公开时间" json:"-"`
 	PublishedAt             *time.Time `gorm:"column:published_at;type:timestamptz;autoCreateTime:false;autoUpdateTime:false;comment:当前版本最终公开时间" json:"-"`
 }
 

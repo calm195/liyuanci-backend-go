@@ -891,3 +891,13 @@ BEGIN
         GRANT EXECUTE ON FUNCTION public.clear_held_wish_comment(bytea,uuid,jsonb) TO liyuanci_api;
     END IF;
 END $$;
+
+-- 复核自动与人工审核首次公开的写入权限。
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.whisper_posts'::regclass AND attname='first_published_at' AND NOT attisdropped) THEN
+        GRANT SELECT(id,owner_id,first_published_at) ON public.community_guides TO liyuanci_admin_api;
+        GRANT SELECT(first_published_at), UPDATE(first_published_at) ON public.whisper_posts
+            TO liyuanci_admin_api, liyuanci_crisis_api, liyuanci_domain_worker;
+    END IF;
+END $$;

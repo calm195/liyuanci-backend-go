@@ -71,9 +71,57 @@ func TestPostgresDashboard(t *testing.T) {
 				}
 			}
 		}
-		return nil
+		return testOverview(t, tx, now)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// testOverview 在同一个临时快照里覆盖首次认证、跨日、隐藏、清理和删除回溯。
+func testOverview(t *testing.T, db *gorm.DB, now time.Time) error {
+	t.Helper()
+	q := strings.ReplaceAll(overviewSQL, "public.", "pg_temp.dashboard_")
+	err := db.Exec(`
+ ALTER TABLE dashboard_wishes ADD COLUMN owner_id text, ADD COLUMN first_published_at timestamptz;
+ UPDATE dashboard_accounts SET verification='verified' WHERE id='b';
+ ALTER TABLE dashboard_resource_materials ADD COLUMN first_published_at timestamptz, ADD COLUMN privacy_blocked boolean NOT NULL DEFAULT false;
+ INSERT INTO dashboard_resource_materials (first_published_at, privacy_blocked) VALUES ('2026-11-07T01:00Z',true);
+ CREATE TEMP TABLE dashboard_privacy_holds(target_kind text,target_id text,status text) ON COMMIT DROP;
+ CREATE TEMP TABLE dashboard_whisper_posts(id text,owner_id text,first_published_at timestamptz) ON COMMIT DROP;
+ CREATE TEMP TABLE dashboard_community_guides(id text,owner_id text,first_published_at timestamptz) ON COMMIT DROP;
+ UPDATE dashboard_wishes SET owner_id='a', first_published_at='2026-11-06T16:00:00Z';
+ INSERT INTO dashboard_whisper_posts VALUES ('1','a','2026-11-06T15:59:59Z'),('2','a',NULL),('3','a','2026-11-07T10:00Z');
+ INSERT INTO dashboard_community_guides VALUES ('4','a','2026-07-01'),('5','a','2026-11-07');
+ INSERT INTO dashboard_privacy_holds VALUES ('guide','5','active');
+ INSERT INTO dashboard_resource_materials (first_published_at) VALUES ('2026-11-07T02:00Z'),('2026-11-07T01:00Z');
+ INSERT INTO dashboard_identity_reviews VALUES ('a','2026-11-07','approved');
+ `).Error
+	if err != nil {
+		return err
+	}
+	for period, n := range map[string]int{"month": 30, "year": 12} {
+		result, err := scanOverview(db, now, period, q)
+		if err != nil {
+			return err
+		}
+		if len(result.Series) != n || result.Summary != (OverviewSummary{RegisteredUsers: 2, VerifiedUsers: 2, TodayRegisteredUsers: 1, Wishes: 1, Whispers: 1, Guides: 1, Resources: 2}) {
+			t.Fatalf("留存统计不符：%+v", result)
+		}
+		last := result.Series[n-1]
+		if last.NewRegisteredUsers != 1 || last.FirstVerifiedUsers != 0 || last.NewWishes != 1 || last.NewResources != 2 || last.NewGuides != 0 {
+			t.Fatalf("末期计数错误：%+v", last)
+		}
+		if n == 30 && (last.NewWhispers != 0 || result.Series[n-2].NewWhispers != 1) || n == 12 && last.NewWhispers != 1 {
+			t.Fatalf("日月分桶错误：%+v", result.Series)
+		}
+	}
+	if err := db.Exec("DELETE FROM dashboard_wishes WHERE id='w'").Error; err != nil {
+		return err
+	}
+	out, err := scanOverview(db, now, "month", q)
+	if err == nil && (out.Summary.Wishes != 0 || out.Series[29].NewWishes != 0) {
+		t.Fatal("已删除心愿仍计入留存或新增")
+	}
+	return err
 }

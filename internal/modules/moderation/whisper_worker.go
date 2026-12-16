@@ -526,6 +526,7 @@ func applyWhisperReview(ctx context.Context, db *gorm.DB, codec *securedata.Code
 	if state == "approved" {
 		updates["published_at"] = now
 		if r.registry.Kind == "whisper_post" {
+			updates["first_published_at"] = gorm.Expr("COALESCE(first_published_at, ?)", now)
 			updates["published_content_version"] = r.ContentVersion
 		}
 	}

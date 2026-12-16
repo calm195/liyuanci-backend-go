@@ -152,7 +152,7 @@ func testResourceImportRollback(t *testing.T, db *gorm.DB, service *resourceplaz
 	if !errors.Is(err, command.ErrIdempotencyConflict) {
 		t.Fatalf("同键不同发布模式应冲突：%v", err)
 	}
-	assertImportDomainCount(t, db, &entity.ResourceMaterial{}, 4, "id IN ? AND status='published' AND version=2", committed.ResourceIDs)
+	assertImportDomainCount(t, db, &entity.ResourceMaterial{}, 4, "id IN ? AND status='published' AND version=2 AND first_published_at=published_at", committed.ResourceIDs)
 	assertImportDomainCount(t, db, &entity.ResourceAudit{}, 8, "target_id IN ? AND operation IN ('create','publish')", committed.ResourceIDs)
 	assertImportDomainCount(t, db, &entity.ResourceCategory{}, 1, "name_key=? AND enabled", "atomic import")
 	assertImportDomainCount(t, db, &entity.LearningCourse{}, 1, "name=? AND enabled", "Atomic Course")

@@ -591,6 +591,11 @@ func TestPostgresWhisperModeration(t *testing.T) {
 		if out.BusinessOutcome != "published" {
 			t.Fatal(out)
 		}
+		var published entity.WhisperPost
+		must(admin.Take(&published, "id=?", v.ID).Error)
+		if published.FirstPublishedAt == nil || published.PublishedAt == nil || !published.FirstPublishedAt.Equal(*published.PublishedAt) {
+			t.Fatal("主帖首次公开时刻不符")
+		}
 		control, e := reviews.WhisperContent(ctx, adminToken, "", "whisper_post", v.ID)
 		must(e)
 		control, e = reviews.SetWhisperRestriction(

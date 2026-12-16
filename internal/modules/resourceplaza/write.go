@@ -368,6 +368,9 @@ func (s *Service) changeMaterial(ctx context.Context, db *gorm.DB, a actor, op s
 		}
 		r.Status = "published"
 		r.PublishedAt = &a.Now
+		if r.FirstPublishedAt == nil {
+			r.FirstPublishedAt = &a.Now
+		}
 	} else {
 		r.Status = "offline"
 	}

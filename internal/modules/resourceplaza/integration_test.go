@@ -391,6 +391,11 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 	}
 	assertInteractionFields(call("GET", "/admin/resources/"+id, at, "", nil, 200).Data, false)
 	call("POST", "/admin/resources/"+id+"/publish", at, "pub1", map[string]any{"expected_version": 1}, 200)
+	var initial entity.ResourceMaterial
+	must(root.Take(&initial, "id=?", id).Error)
+	if initial.FirstPublishedAt == nil || initial.PublishedAt == nil || !initial.FirstPublishedAt.Equal(*initial.PublishedAt) {
+		t.Fatal("首次上架时刻不符")
+	}
 	replay := call("POST", "/admin/resources", at, "r1", input, 201).Data
 	assertInteractionFields(replay, false)
 	if replay["id"] != id || replay["status"] != "published" {
@@ -547,6 +552,11 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 		t.Fatal("旧反馈回执未删除")
 	}
 	call("POST", "/admin/resources/"+id+"/publish", at, "pub2", map[string]any{"expected_version": 4}, 200)
+	var republished entity.ResourceMaterial
+	must(root.Take(&republished, "id=?", id).Error)
+	if republished.FirstPublishedAt == nil || !republished.FirstPublishedAt.Equal(*initial.FirstPublishedAt) {
+		t.Fatal("再次上架改写了首次时间")
+	}
 	if r := call("PUT", feedbackPath, ut, "first-empty", emptyFeedback, 409); r.Error != "VERSION_CONFLICT" {
 		t.Fatal("旧内容版本的空反馈回执应拒绝重放", r)
 	}
