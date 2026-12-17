@@ -155,6 +155,7 @@ func businessModels() []any {
 		&entity.LearningStyleVote{},
 		&entity.LearningApplication{},
 		&entity.LearningOfferingComment{},
+		&entity.LearningCourseComment{},
 		&entity.LearningStyleIntent{},
 		&entity.ResourceCategory{},
 		&entity.ResourceSubmissionQR{},
@@ -182,6 +183,8 @@ func businessModels() []any {
 		&entity.AccessAudit{},
 
 		&entity.DeletionJob{},
+		&entity.DeletionObjectItem{},
+		&entity.StudentMediaReservation{},
 
 		&entity.AdminAccountAction{},
 

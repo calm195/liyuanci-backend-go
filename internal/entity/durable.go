@@ -110,6 +110,10 @@ func (AccessAudit) TableName() string { return "public.access_audits" }
 
 // DeletionJob 映射 public.deletion_jobs，字段注释描述数据库持久化语义。
 type DeletionJob struct {
+	RecoveryRound   *string         `gorm:"type:uuid;comment:最近显式重验轮次" json:"-"`
+	OnlineCleanup   bool            `gorm:"comment:按线上对象口径核验注销" json:"-"`
+	ManifestHash    []byte          `gorm:"comment:对象恢复清单认证摘要" json:"-"`
+	ObjectsVerified bool            `gorm:"comment:外部对象已核验" json:"-"`
 	SourceModule    string          `gorm:"column:source_module;type:text;not null;default:legacy;comment:删除回执投影命名空间，普通和树洞后台不得跨域读取" json:"-"`
 	Scope           string          `gorm:"column:scope;type:text;not null;default:account;comment:删除范围，普通账号或独立证据" json:"-"`
 	TargetRef       *string         `gorm:"column:target_ref;type:uuid;comment:清理期间技术目标，完成后清空，不绑定普通身份外键" json:"-"`

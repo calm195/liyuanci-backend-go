@@ -754,7 +754,7 @@ CREATE POLICY learning_votes_review ON public.learning_style_votes TO liyuanci_a
 GRANT SELECT,INSERT,UPDATE ON public.learning_style_votes TO liyuanci_admin_api;
 DROP POLICY IF EXISTS learning_audit_cleanup ON public.resource_audits;
 CREATE POLICY learning_audit_cleanup ON public.resource_audits TO liyuanci_privacy_maintenance
-    USING(operation LIKE 'learning.application.%' OR operation LIKE 'learning.comment.%');
+    USING(operation LIKE 'learning.application.%' OR operation LIKE 'learning.comment.%' OR operation LIKE 'learning.course.comment.%');
 GRANT SELECT,DELETE ON public.resource_audits TO liyuanci_privacy_maintenance;
 
 -- 独立账号清理身份可移除已注销学生的任课评论。
@@ -910,3 +910,31 @@ BEGIN
             TO liyuanci_admin_api, liyuanci_crisis_api, liyuanci_domain_worker;
     END IF;
 END $$;
+
+-- 对象清理进度仅供隐私工作进程读取和更新。
+ALTER TABLE public.deletion_object_items OWNER TO liyuanci_migrator;
+REVOKE ALL ON public.deletion_object_items FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.deletion_object_items TO liyuanci_privacy_maintenance;
+DROP POLICY IF EXISTS deletion_object_scope ON public.deletion_object_items;
+CREATE POLICY deletion_object_scope ON public.deletion_object_items TO liyuanci_privacy_maintenance USING(true) WITH CHECK(true);
+
+DO $$
+BEGIN
+    IF to_regclass('public.learning_course_comments') IS NOT NULL THEN
+        ALTER TABLE public.learning_course_comments OWNER TO liyuanci_migrator;
+        DROP POLICY IF EXISTS application_account ON public.learning_course_comments;
+        DROP POLICY IF EXISTS learning_course_comments_cleanup ON public.learning_course_comments;
+        CREATE POLICY learning_course_comments_cleanup ON public.learning_course_comments TO liyuanci_privacy_maintenance USING(true);
+        DROP POLICY IF EXISTS course_disable ON public.learning_course_comments;
+        CREATE POLICY course_disable ON public.learning_course_comments TO liyuanci_admin_api USING(true);
+        GRANT SELECT(course_id,status,version),UPDATE(version) ON public.learning_course_comments TO liyuanci_admin_api;
+        GRANT SELECT,DELETE ON public.learning_course_comments TO liyuanci_privacy_maintenance;
+    END IF;
+END $$;
+
+ALTER TABLE public.student_media_reservations OWNER TO liyuanci_migrator;
+REVOKE ALL ON public.student_media_reservations FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE ON public.student_media_reservations TO liyuanci_api,liyuanci_identity_maintenance;
+GRANT SELECT,UPDATE,DELETE ON public.student_media_reservations TO liyuanci_privacy_maintenance;
+DROP POLICY IF EXISTS student_media_reservations_scope ON public.student_media_reservations;
+CREATE POLICY student_media_reservations_scope ON public.student_media_reservations TO liyuanci_api,liyuanci_identity_maintenance,liyuanci_privacy_maintenance USING(true) WITH CHECK(true);
