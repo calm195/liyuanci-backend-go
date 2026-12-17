@@ -69,4 +69,30 @@ func TestFoundationTemplate(t *testing.T) {
 	if c.Mode != "foundation" || c.Database.Driver != "" || c.Database.DSN != "" || c.Redis.Enabled {
 		t.Fatal("基础模式启用了中间件")
 	}
+	if c.Business.Runtime.Tencent.Enabled || !c.Business.Runtime.Tencent.DirectUploads {
+		t.Fatal("COS 启用状态或直传默认值错误")
+	}
+}
+
+// TestTencentDirectUploadDefault 验证公共默认直传、新旧私有开关和未启用 COS 的兼容。
+func TestTencentDirectUploadDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting string
+		enabled       bool
+	}{
+		{"缺省", "", true},
+		{"显式开启", "      directuploads: true\n", true},
+		{"显式关闭", "      directuploads: false\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			common := "mode: foundation\n"
+			private := "business:\n  runtime:\n    tencent:\n" +
+				"      enabled: true\n      bucket: private-1234567890\n      region: ap-shanghai\n" +
+				"      secretid: synthetic-id\n      secretkey: synthetic-key\n      biztype: synthetic-biz\n" + tc.setting
+			value, err := Load(fixture(t, common, private))
+			if err != nil || !value.Business.Runtime.Tencent.Enabled || value.Business.Runtime.Tencent.DirectUploads != tc.enabled {
+				t.Fatal("直传配置与默认值不符", err)
+			}
+		})
+	}
 }

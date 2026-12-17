@@ -14,6 +14,8 @@ type Tencent struct {
 
 func validateTencent(c Tencent) error {
 	if !c.Enabled {
+		// 直传默认值可由公共配置继承；没有启用 COS 时不装配任何直传服务。
+		c.DirectUploads = false
 		if c != (Tencent{}) {
 			return ErrInvalid
 		}

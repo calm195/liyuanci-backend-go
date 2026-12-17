@@ -114,5 +114,6 @@ func Defaults() Config {
 	c.Database.MaxOpen, c.Database.MaxIdle, c.Database.MaxLifetime = 10, 2, 30*time.Minute
 	c.Content = DefaultContent()
 	c.Redis.Address = "127.0.0.1:6379"
+	c.Business.Runtime.Tencent.DirectUploads = true
 	return c
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -114,7 +115,11 @@ func (t *Tencent) ReadMediaUpload(ctx context.Context, key string, size int64) (
 		clear(data)
 		return nil, command.ErrNotFound
 	}
-	if err != nil || status != http.StatusOK || int64(len(data)) != size || headers.Get("x-cos-version-id") != "" {
+	if status == http.StatusOK && (errors.Is(err, errTencentResponseTooLarge) || err == nil && int64(len(data)) != size) {
+		clear(data)
+		return nil, command.ErrInvalid
+	}
+	if err != nil || status != http.StatusOK || headers.Get("x-cos-version-id") != "" {
 		clear(data)
 		return nil, command.ErrUnavailable
 	}

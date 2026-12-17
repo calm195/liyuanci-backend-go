@@ -43,6 +43,11 @@ func (s *Service) AuthorizeBannerUpload(ctx context.Context, token string) error
 	return s.admin(ctx, token, adminauth.ManageHomeBanners, func(*gorm.DB, command.Actor) error { return nil })
 }
 
+// ValidAssetUploadTitle 统一校验普通上传与直传预约使用的素材名称。
+func ValidAssetUploadTitle(title string) bool {
+	return boundedText(strings.TrimSpace(title), 120)
+}
+
 // UploadAsset 扫描并保存新素材或新版本。现有发布始终保持原图片版本。
 func (s *Service) UploadAsset(ctx context.Context, token, key, rid, id, mime string, raw []byte, in AssetRename) (_ LibraryAsset, err error) {
 	started := time.Now()
@@ -55,7 +60,7 @@ func (s *Service) UploadAsset(ctx context.Context, token, key, rid, id, mime str
 	}()
 	in.Title = strings.TrimSpace(in.Title)
 	switch {
-	case id == "" && in.ExpectedVersion == 0 && boundedText(in.Title, 120):
+	case id == "" && in.ExpectedVersion == 0 && ValidAssetUploadTitle(in.Title):
 	case validID(id) && in.ExpectedVersion > 0 && in.Title == "":
 	default:
 		return LibraryAsset{}, command.ErrInvalid

@@ -66,8 +66,11 @@ func TestTencentDirectUploadPolicy(t *testing.T) {
 			if err != nil || string(payload) != body {
 				t.Fatal("合法临时对象读回失败", err)
 			}
-			if _, err := client.ReadMediaUpload(ctx, key, int64(len(body)-1)); !errors.Is(err, command.ErrUnavailable) {
+			if _, err := client.ReadMediaUpload(ctx, key, int64(len(body)-1)); !errors.Is(err, command.ErrInvalid) {
 				t.Fatal("允许回读与预约长度不符的临时对象", err)
+			}
+			if _, err := client.ReadMediaUpload(ctx, key, int64(len(body)+1)); !errors.Is(err, command.ErrInvalid) {
+				t.Fatal("允许回读小于预约长度的临时对象", err)
 			}
 		})
 	}

@@ -164,8 +164,10 @@ python3 scripts/manage.py switch-image-conversion --config "$media_target_config
 
 ### 启用 COS 直传
 
-旧图完成转换和切换后，在隔离环境验证直传。新开关 `business.runtime.tencent.directuploads` 默认为 `false`。先核对目标私有桶从未开启版本控制，配置只覆盖 `media-staging/` 的启用规则，按最后修改时间满 1 天过期。使用环境对象前缀时，规则也包含该前缀，例如 `preview/media-staging/`。用于直传的子账号需能查询版本和生命周期配置，并能写入与读取该前缀。管理端源站需要 COS 跨域 POST 权限，小程序需要 COS 官方桶域名的 `uploadFile` 合法域名。 [COS 生命周期配置](https://cloud.tencent.com/document/product/436/17029) · [COS POST Object](https://cloud.tencent.com/document/product/436/14690)
+完整业务模式启用 COS 后默认开放直传预约。核对目标私有桶从未开启版本控制，配置只覆盖 `media-staging/` 的启用规则，按最后修改时间满 1 天过期。使用环境对象前缀时，规则也包含该前缀，例如 `preview/media-staging/`。用于直传的子账号需能查询版本和生命周期配置，并能写入与读取该前缀。管理端源站需要 COS 跨域 POST 权限，小程序需要 COS 官方桶域名的 `uploadFile` 合法域名。 [COS 生命周期配置](https://cloud.tencent.com/document/product/436/17029) · [COS POST Object](https://cloud.tencent.com/document/product/436/14690)
 
-在服务端开启直传，然后用 `VITE_MEDIA_DIRECT_UPLOAD=true` 构建配套管理端和小程序。心愿、悄悄话、个人头像、随机头像、投稿二维码和资料附件先获取限时表单，将文件上传到私有临时对象，再用同一幂等键确认。表单限定对象键、精确字节数、私有 ACL 和禁止覆盖，5 分钟内可上传。确认票据有效期 30 分钟，绑定原会话、幂等键及请求。业务接口仍回读校验、审核并确认正式对象。学生卡沿用加密上传。
+心愿、悄悄话、个人头像、随机头像、投稿二维码、资料附件和首页素材先获取限时表单，将文件上传到私有临时对象，再用同一幂等键确认。表单限定对象键、精确字节数、私有 ACL 和禁止覆盖，5 分钟内可上传。确认票据有效期 30 分钟，绑定原会话、幂等键及请求。业务接口仍回读校验、审核并确认正式对象。学生卡沿用加密上传。
 
-公开头像和授权资料附件沿用 5 分钟 COS 签名读地址。心愿、悄悄话、审核图片及投稿二维码继续通过业务接口鉴权和读取。心愿、悄悄话大图元数据只在当前访问权限有效时返回版本摘要。切换直传能力时可先关闭客户端构建开关，再关闭后端开关。仍在使用已开启直传的客户端会在预约接口返回 404 时改用原上传接口，已发签名表单按各自有效期失效，已上传的临时对象随生命周期回收。
+公开头像和授权资料附件沿用 5 分钟 COS 签名读地址。心愿、悄悄话、审核图片及投稿二维码继续通过业务接口鉴权和读取。心愿、悄悄话大图元数据只在当前访问权限有效时返回版本摘要。
+
+将 `business.runtime.tencent.directuploads` 设为 `false` 可关闭新预约。预约接口返回 404 后客户端改用原上传入口，有效的已发票据可继续确认。签发或暂存对象回读不可用返回 `MEDIA_UPLOAD_DIRECT_UNAVAILABLE`，暂存对象缺失返回 `MEDIA_UPLOAD_STAGING_MISSING`。票据通过授权及签名校验后才可确认过期，返回 `MEDIA_UPLOAD_TICKET_EXPIRED`。这些确认错误发生在正式业务处理前。已发过确认且结果未知时，客户端使用原幂等键核实，保留同一个文件和业务字段。临时对象随生命周期回收。

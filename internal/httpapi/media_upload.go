@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -22,9 +23,11 @@ import (
 	"unicode"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/adminauth"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/randomprofile"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
@@ -41,10 +44,12 @@ type MediaUploadStore interface {
 
 // MediaUploads 只为已知媒体入口派发直传授权，最终回执仍由原业务处理器生成。
 type MediaUploads struct {
-	ReserveStudent func(context.Context, string, string, string, string, time.Time) error
-	Store          MediaUploadStore
-	Key            []byte
-	Allow          func(context.Context, string) (bool, error)
+	// PreparationDisabled 停止新签发，仍允许确认既有预约。
+	PreparationDisabled bool
+	ReserveStudent      func(context.Context, string, string, string, string, time.Time) error
+	Store               MediaUploadStore
+	Key                 []byte
+	Allow               func(context.Context, string) (bool, error)
 }
 
 type mediaUploadInput struct {
@@ -69,6 +74,8 @@ type mediaUploadRoute struct {
 
 var randomAvatarReplaceUpload = regexp.MustCompile(`^/api/v1/admin/random-profiles/avatars/[0-9a-f-]{36}/image$`)
 
+const bannerAssetUploadPath = "/api/v1/admin/home/banner-assets"
+
 func mediaUploadTarget(method, target string) mediaUploadRoute {
 	path, query, _ := strings.Cut(target, "?")
 	if path == "/api/v1/admin/resource-submission-qr" && method == http.MethodPut {
@@ -91,9 +98,19 @@ func mediaUploadTarget(method, target string) mediaUploadRoute {
 		return mediaUploadRoute{"resource", "", resourceplaza.FileMaxBytes}
 	case "/api/v1/admin/random-profiles/avatars":
 		return mediaUploadRoute{"random_avatar", "name", randomprofile.MaxAvatarBytes}
+	case bannerAssetUploadPath:
+		return mediaUploadRoute{"banner_asset", "title", collectionevent.AssetMaxBytes}
 	default:
 		if randomAvatarReplaceUpload.MatchString(path) {
 			return mediaUploadRoute{"random_avatar", "expected_version", randomprofile.MaxAvatarBytes}
+		}
+		if tail, ok := strings.CutPrefix(path, bannerAssetUploadPath+"/"); ok {
+			if id, ok := strings.CutSuffix(tail, "/versions"); ok {
+				parsed, err := uuid.Parse(id)
+				if err == nil && parsed != uuid.Nil && id == parsed.String() {
+					return mediaUploadRoute{"banner_asset", "expected_version", collectionevent.AssetMaxBytes}
+				}
+			}
 		}
 	}
 	return mediaUploadRoute{}
@@ -110,6 +127,7 @@ func (route mediaUploadRoute) valid(input mediaUploadInput) bool {
 	}
 	if route.Field == "expected_version" && !validMediaVersion(input.FormValue, false) ||
 		route.Field == "name" && (strings.TrimSpace(input.FormValue) == "" || len(input.FormValue) > 1024) ||
+		route.Field == "title" && (len(input.FormValue) > 480 || !collectionevent.ValidAssetUploadTitle(input.FormValue)) ||
 		route.Field == "" && input.FormValue != "" {
 		return false
 	}
@@ -138,9 +156,11 @@ func (u MediaUploads) Register(r *gin.Engine, authorize func(context.Context, st
 			c.Next()
 		}
 	})
-	prepare := func(c *gin.Context) { u.prepare(c, authorize) }
-	r.POST("/api/v1/media-upload-intents", prepare)
-	r.POST("/api/v1/admin/media-upload-intents", prepare)
+	if !u.PreparationDisabled {
+		prepare := func(c *gin.Context) { u.prepare(c, authorize) }
+		r.POST("/api/v1/media-upload-intents", prepare)
+		r.POST("/api/v1/admin/media-upload-intents", prepare)
+	}
 }
 
 func (u MediaUploads) admit(c *gin.Context, route mediaUploadRoute, authorize func(context.Context, string, string, string) error) (string, string, bool) {
@@ -214,7 +234,11 @@ func (u MediaUploads) prepare(c *gin.Context, authorize func(context.Context, st
 	}
 	location, fields, err := u.Store.MediaUploadPolicy(c.Request.Context(), staged, input.Size, now, expires)
 	if err != nil {
-		adminError(c, err)
+		if errors.Is(err, command.ErrUnavailable) {
+			mediaUploadFailure(c, http.StatusServiceUnavailable, "MEDIA_UPLOAD_DIRECT_UNAVAILABLE")
+		} else {
+			adminError(c, err)
+		}
 		return
 	}
 	adminResult(c, http.StatusOK, gin.H{"url": location, "fields": fields, "ticket": ticket})
@@ -236,9 +260,13 @@ func (u MediaUploads) confirm(c *gin.Context, ticket string, authorize func(cont
 	encoded, signature, _ := strings.Cut(ticket, ".")
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil || !hmac.Equal([]byte(signature), []byte(u.objectMAC(token, "ticket\x00"+key, raw))) ||
-		json.Unmarshal(raw, &signed) != nil || signed.Expires <= time.Now().Unix() ||
+		json.Unmarshal(raw, &signed) != nil || signed.Expires <= 0 ||
 		signed.Target != target || signed.Method != c.Request.Method || !route.valid(signed.mediaUploadInput) {
 		adminError(c, command.ErrInvalid)
+		return
+	}
+	if signed.Expires <= time.Now().Unix() {
+		mediaUploadFailure(c, http.StatusServiceUnavailable, "MEDIA_UPLOAD_TICKET_EXPIRED")
 		return
 	}
 	allowed, err := u.Allow(c.Request.Context(), u.objectMAC(token, "confirm-rate", nil))
@@ -252,7 +280,15 @@ func (u MediaUploads) confirm(c *gin.Context, ticket string, authorize func(cont
 	data, err := u.Store.ReadMediaUpload(c.Request.Context(), u.stagedKey(token, key, signed.mediaUploadInput), signed.Size)
 	defer clear(data)
 	if err != nil {
-		adminError(c, err)
+		// 仅临时对象回读失败使用这些错误码。正式入口的错误与回执仍由业务处理器返回。
+		switch {
+		case errors.Is(err, command.ErrNotFound):
+			mediaUploadFailure(c, http.StatusNotFound, "MEDIA_UPLOAD_STAGING_MISSING")
+		case errors.Is(err, command.ErrUnavailable):
+			mediaUploadFailure(c, http.StatusServiceUnavailable, "MEDIA_UPLOAD_DIRECT_UNAVAILABLE")
+		default:
+			adminError(c, err)
+		}
 		return
 	}
 	if int64(len(data)) != signed.Size {
@@ -287,6 +323,15 @@ func (u MediaUploads) confirm(c *gin.Context, ticket string, authorize func(cont
 	}
 	setUploadBody(c, body.Bytes(), writer.FormDataContentType())
 	c.Next()
+}
+
+func mediaUploadFailure(c *gin.Context, status int, code string) {
+	c.AbortWithStatusJSON(status, gin.H{
+		"code":       status,
+		"message":    "直传未完成",
+		"error_code": code,
+		"request_id": c.GetString("request_id"),
+	})
 }
 
 func emptyUploadConfirmation(body io.Reader) bool {

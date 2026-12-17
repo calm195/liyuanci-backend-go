@@ -45,6 +45,11 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 				return err
 			case "random_avatar":
 				return s.randomProfiles.AuthorizeAvatarUpload(ctx, token)
+			case "banner_asset":
+				if s.collectionEvents == nil {
+					return command.ErrNotFound
+				}
+				return s.collectionEvents.AuthorizeBannerUpload(ctx, token)
 			default:
 				me, err := s.auth.Current(ctx, token, rid)
 				if err != nil {
@@ -171,8 +176,8 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 			return nil, e
 		}
 	}
-	if e = s.registerCollectionEvents(router, d, cfg); e != nil {
-		return nil, e
+	if s.collectionEvents != nil {
+		httpapi.RegisterCollectionEvents(router, s.collectionEvents)
 	}
 	if e = s.registerGuides(router, d, cfg); e != nil {
 		return nil, e

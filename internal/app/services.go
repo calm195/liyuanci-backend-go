@@ -104,6 +104,7 @@ type serviceSet struct {
 	dictionaries                      *dictionary.Service
 	randomProfiles                    *randomprofile.Service
 	avatars                           bool
+	collectionEvents                  *collectionevent.Service
 	auth                              *studentauth.Service
 	cards                             *studentcard.Service
 	students, reviews                 *verification.Service
@@ -177,6 +178,13 @@ func buildServices(d ServiceDependencies, cfg ServiceConfig) (out *serviceSet, e
 	}
 	if err = out.buildMatchmaking(d, cfg); err != nil {
 		return nil, err
+	}
+	if cfg.CollectionEvents != nil {
+		out.collectionEvents, err = collectionevent.New(d.StudentDB, d.Logger, cfg.Auth.Command, *cfg.CollectionEvents, cfg.Verification.ReceiptKey, studentauth.AuthorizeRead)
+		if err != nil {
+			return nil, err
+		}
+		out.collectionEvents.SetBannerMedia(d.Objects, d.Scanner)
 	}
 	return out, nil
 }

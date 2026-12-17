@@ -348,6 +348,9 @@ func TestPostgresCollectionEvents(t *testing.T) {
 		token := createActor("", []byte(`["banner_configuration"]`))
 		checkBannerUploadRecovery(t, db, newService(feature), token)
 	})
+	t.Run("素材直传确认丢包及中转共用原回执", func(t *testing.T) {
+		checkBannerDirectUpload(t, db, newService(feature), banners, activities)
+	})
 	t.Run("多批慢图不会耗尽后续健康图的检查时间", func(t *testing.T) {
 		checkBannerListAfterSlowImages(t, newService(feature), banners, event.ID)
 	})
