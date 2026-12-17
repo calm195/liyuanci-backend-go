@@ -156,6 +156,7 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		}
 	}
 	if s.studentResources != nil {
+		httpapi.RegisterCommentHistory(router, s.studentResources, s.historyProvider(d, cfg))
 		if e = httpapi.RegisterResources(router, s.studentResources, s.adminResources); e != nil {
 			return nil, e
 		}

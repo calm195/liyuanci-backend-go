@@ -481,3 +481,8 @@ func (s *Service) ReadInteractionContent(ctx context.Context, db *gorm.DB, now t
 	}
 	return s.publicContent(ctx, "", now, a)
 }
+
+// HistoryComment 在调用方的读快照内复用本人详情的权限、解密与可见性规则。
+func (s *Service) HistoryComment(ctx context.Context, db *gorm.DB, now time.Time, owner, id string) (Comment, error) {
+	return s.projectComment(ctx, db, id, owner, true, now)
+}

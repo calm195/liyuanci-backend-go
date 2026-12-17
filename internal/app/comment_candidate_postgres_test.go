@@ -320,6 +320,9 @@ func TestPostgresCommentCandidate(t *testing.T) {
 			})
 		}
 	}
+	t.Run("同秒五源本人历史", func(t *testing.T) {
+		exerciseCommentHistory(t, db, codec, cfg, wishes, whispers, reader)
+	})
 	t.Run("拒绝通知只给当事人且不附带私有内容", func(t *testing.T) {
 		messages, e := chat.New(db, log, codec, chat.Config{Command: cfg, Key: bytes.Repeat([]byte{76}, 32), MaxBodyBytes: 1000})
 		if e != nil {

@@ -342,3 +342,46 @@ func commentReplyWindow(base *gorm.DB, target entity.CommunityGuideComment) ([]e
 	slices.Reverse(before)
 	return slices.Concat(before, []entity.CommunityGuideComment{target}, after), nil
 }
+
+// HistoryComment 仅返回本人可读字段，标题取公开快照，隐藏和已失效引用不补正文。
+func HistoryComment(db *gorm.DB, owner, id string) (row entity.CommunityGuideComment, title string, visible, withdraw bool, err error) {
+	if err = db.Where("id=? AND author_id=?", id, owner).Take(&row).Error; err != nil {
+		return
+	}
+	parent, e := guideRow(db, row.GuideID, "", false, false)
+	if e != nil && !errors.Is(e, command.ErrNotFound) {
+		err = e
+		return
+	}
+	withdraw = e == nil && (row.Status == "pending" || row.Status == "approved")
+	if row.Status == "closed" {
+		row.Status, row.Body, row.Reason = "unavailable", "", ""
+		return
+	}
+	if row.Status == "withdrawn" {
+		row.Body = ""
+		return
+	}
+	if e != nil || parent.Hidden || parent.PublicAttempt == nil || row.Hidden {
+		row.Body, row.Reason, row.Status = "", "", "unavailable"
+		return
+	}
+	if row.Status == "approved" {
+		var count int64
+		if err = visibleCommentQuery(db, row.GuideID).Where("c.id=?", id).Count(&count).Error; err != nil {
+			return
+		}
+		if count == 0 {
+			row.Body, row.Reason, row.Status = "", "", "unavailable"
+			return
+		}
+		visible = true
+	}
+	attempt, e := attemptRow(db, *parent.PublicAttempt, false)
+	if e != nil {
+		err = e
+		return
+	}
+	title = attempt.Title
+	return
+}

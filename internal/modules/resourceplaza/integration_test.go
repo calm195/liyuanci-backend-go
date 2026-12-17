@@ -162,6 +162,7 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 	must(e)
 	r := httpapi.New(log, func(context.Context) error { return nil })
 	must(httpapi.RegisterResources(r, student, admin))
+	httpapi.RegisterCommentHistory(r, student, nil)
 	if comments {
 		s, err := safety.New(root, log, codec, safety.Config{
 			Command: cfg.Command, Key: bytes.Repeat([]byte{93}, 32), MaxTextBytes: 2000,

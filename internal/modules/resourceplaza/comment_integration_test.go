@@ -148,6 +148,18 @@ func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staf
 	if other := call("GET", isolatedFeed, peer, "", nil, 200).Data; other["total"] != float64(0) {
 		t.Fatal("不同任课记录串评论", other)
 	}
+	history := call("GET", "/me/comment-history?limit=2", student, "", nil, 200).Data
+	if len(history["items"].([]any)) != 2 {
+		t.Fatal("本人历史首页不完整", history)
+	}
+	cursor := history["next_cursor"].(string)
+	call("GET", "/me/comment-history?limit=2&cursor="+cursor, peer, "", nil, 400)
+	call("GET", "/me/comment-history?limit=2&source=course&cursor="+cursor, student, "", nil, 400)
+	tail := call("GET", "/me/comment-history?limit=2&cursor="+cursor, student, "", nil, 200).Data
+	last := tail["items"].([]any)[0].(map[string]any)
+	if last["id"] != cid || last["body"] != "" || last["status"] != "withdrawn" || tail["next_cursor"] != nil {
+		t.Fatal("撤回后的历史投影错误", tail)
+	}
 	t.Run("跨来源分页、在途停课和重提", func(t *testing.T) {
 		p := call("POST", courseFeed, student, uuid.NewString(), fields{"body": "提交人工复核的课程短评"}, 201).Data
 		current := p["id"].(string)

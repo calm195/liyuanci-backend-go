@@ -487,3 +487,8 @@ func (s *Service) listCommentPage(ctx context.Context, token, rid, postID string
 	}
 	return
 }
+
+// HistoryComment 在调用方的读快照内复用本人详情的权限、解密与可见性规则。
+func (s *Service) HistoryComment(ctx context.Context, db *gorm.DB, now time.Time, owner, id string) (OwnerComment, error) {
+	return s.ownerComment(ctx, db, now, id, owner)
+}

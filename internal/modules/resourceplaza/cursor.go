@@ -26,6 +26,8 @@ type cursor struct {
 	Binding, ID string
 	At, Expires time.Time
 	Sort        int
+	Cutoff      *time.Time        `json:",omitempty"`
+	Sources     map[string]string `json:",omitempty"`
 }
 
 func (s *Service) aead() (cipher.AEAD, error) {

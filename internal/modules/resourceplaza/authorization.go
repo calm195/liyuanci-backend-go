@@ -18,9 +18,10 @@ import (
 
 // actor 只在完成会话、资格和岗位复核的事务内使用，Now来自持锁后的数据库时间。
 type actor struct {
-	ID           string
-	Admin, Muted bool
-	Now          time.Time
+	ID                     string
+	Admin, Muted, Verified bool
+	Epoch                  int64
+	Now                    time.Time
 }
 
 // transaction 先锁主体重验当前会话，再执行领域锁，避免对象存在性泄露。
@@ -31,6 +32,11 @@ func (s *Service) transaction(ctx context.Context, token string, admin, write bo
 
 // transactionAccess 只为授课体验开放禁言本人撤回和既有安全治理岗位。
 func (s *Service) transactionAccess(ctx context.Context, token string, admin, write, allowMuted, allowCrisis bool, run func(*gorm.DB, actor) error) error {
+	return s.authorize(ctx, token, admin, write, allowMuted, allowCrisis, false, run)
+}
+
+// authorize 仅本人跨域历史允许未认证账号进入快照，学习来源继续单独鉴权。
+func (s *Service) authorize(ctx context.Context, token string, admin, write, allowMuted, allowCrisis, history bool, run func(*gorm.DB, actor) error) error {
 	if token == "" {
 		return command.ErrUnauthenticated
 	}
@@ -126,7 +132,9 @@ func (s *Service) transactionAccess(ctx context.Context, token string, admin, wr
 					return command.ErrForbidden
 				}
 				g, _ := guard.Guard(a.ID)
-				if g.Verification != "verified" {
+				a.Verified = g.Verification == "verified"
+				a.Epoch = epoch
+				if !a.Verified && !history {
 					return command.ErrVerificationRequired
 				}
 				a.Muted = slices.Contains(kinds, "mute")
