@@ -131,7 +131,22 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 			objects[r.URL.Path], _ = io.ReadAll(r.Body)
 			return
 		}
-		_, _ = w.Write(objects[r.URL.Path])
+		// 注销需要真实执行删除并核对对象不存在，模拟桶同样区分不存在、存在和请求失败。
+		if r.Method == http.MethodDelete {
+			delete(objects, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		payload, found := objects[r.URL.Path]
+		if !found {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write(payload)
 	}))
 	t.Cleanup(tlsServer.Close)
 	c.Runtime.Tencent = config.Tencent{

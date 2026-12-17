@@ -58,6 +58,7 @@ func RegisterPrivacy(r *gin.Engine, s PrivacyAPI) error {
 			adminError(c, e)
 			return
 		}
+		c.Header("Deletion-Completion-Scope", "online")
 		adminResult(c, http.StatusAccepted, out)
 	})
 	r.GET("/api/v1/deletion-receipts/:receipt", func(c *gin.Context) {
@@ -71,6 +72,11 @@ func RegisterPrivacy(r *gin.Engine, s PrivacyAPI) error {
 			adminError(c, e)
 			return
 		}
+		scope := "database"
+		if out.CompletionScope == "online" {
+			scope = out.CompletionScope
+		}
+		c.Header("Deletion-Completion-Scope", scope)
 		adminResult(c, http.StatusOK, out)
 	})
 	return nil

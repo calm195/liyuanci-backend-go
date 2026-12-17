@@ -114,11 +114,12 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 	}
 	pcfg := r.privacyConfig()
 	if scope == "account" && cfg.Tencent.Enabled {
-		objects, failure := openObjectGateway(cfg, studentauth.AvatarMaxBytes, log)
+		objects, failure := openObjectGateway(cfg, max(studentauth.AvatarMaxBytes, 20<<20), log)
 		if failure != nil {
 			return failure
 		}
 		defer objects.Close()
+		pcfg.AccountObjects, _ = objects.(privacy.AccountObjects)
 		pcfg.AvatarObjects = objects
 		if images, ok := objects.(privacy.WhisperImageObjects); ok {
 			pcfg.WhisperImageObjects = images
@@ -140,14 +141,6 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 	if check {
 		return nil
 	}
-	if recoverOnly {
-		bounded, stop := context.WithTimeout(ctx, cfg.Tasks.OperationTimeout)
-		defer stop()
-		ctx = bounded
-	}
-	if err := replayDeletionIntents(ctx, service, scope); err != nil {
-		return err
-	}
 	log.Info(
 		"树洞隐私进程启动完成",
 		zap.String("scope", scope),
@@ -157,8 +150,5 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 	if !recoverOnly {
 		return service.Run(ctx, scope, cfg.Tasks.ScanInterval)
 	}
-	if err := drainDeletionTasks(ctx, service, db, scope); err != nil {
-		return err
-	}
-	return checkDeletionRecovery(ctx, db, r.journal, scope)
+	return recoverDeletion(ctx, service, db, r.journal, scope, cfg.Tasks.OperationTimeout)
 }

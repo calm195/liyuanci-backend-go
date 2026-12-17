@@ -142,7 +142,7 @@ var allowedInternalImports = map[string][]string{
 		"platform/securedata",
 	},
 	// 删除与脱敏需复核心愿故事及其隐私屏障。
-	"modules/privacy": {"entity", "execution/command", "modules/wish", "platform/securedata"},
+	"modules/privacy": {"entity", "execution/command", "modules/wish", "platform/securedata", "platform/imageinput"}, // 注销清单复用图片的各规格对象键规则。
 	// 投稿二维码与其他公开图片共用字节和解码像素校验。
 	"modules/resourceplaza": {"contentquery", "entity", "execution/command", "platform/imageinput", "platform/securedata"},
 	// 安全治理在同一事务中撤销申请、限制会话和消息。

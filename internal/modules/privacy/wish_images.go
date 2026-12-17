@@ -20,6 +20,7 @@ func (s *Service) cleanNextWishImage(ctx context.Context) (err error) {
 	err = s.db.WithContext(ctx).Raw(`WITH candidate AS (
  SELECT i.id FROM public.wish_images i
  WHERE i.removable_after<=clock_timestamp()
+ AND NOT EXISTS (SELECT 1 FROM public.accounts owner WHERE owner.id=i.owner_id AND owner.lifecycle='deleting')
  AND (i.upload_until IS NULL OR i.upload_until<=clock_timestamp())
  AND (i.removed_at IS NULL OR i.owner_id IS NULL)
  AND NOT EXISTS(SELECT 1 FROM public.wish_version_images r JOIN public.wishes w ON w.id=r.wish_id
@@ -28,7 +29,7 @@ func (s *Service) cleanNextWishImage(ctx context.Context) (err error) {
  ORDER BY i.removable_after,i.id LIMIT 1 FOR UPDATE OF i SKIP LOCKED
  ) UPDATE public.wish_images i SET cleanup_started_at=COALESCE(i.cleanup_started_at,clock_timestamp()),
  removable_after=clock_timestamp()+(? * interval '1 millisecond')
- FROM candidate c WHERE i.id=c.id RETURNING i.*`, s.cfg.RetryDelay.Milliseconds()).Scan(&rows).Error
+ FROM candidate c WHERE i.id=c.id RETURNING i.*`, max(s.cfg.RetryDelay, s.cfg.Command.Timeout).Milliseconds()).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return err
 	}

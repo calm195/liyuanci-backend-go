@@ -219,7 +219,12 @@ WHERE match_id IN (SELECT id FROM public.matches WHERE requester_id=? OR helper_
 OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE account_id=?)`
 	statements := []string{
 		`UPDATE public.identity_reviews SET status='cancelled',version=version+1 WHERE account_id=? AND status='pending'`,
-		`UPDATE public.assets SET status='deleting',version=version+1 WHERE owner_id=?`,
+		// 在取消扫描租约前，留下外部写的最晚截止时间。已清理的草稿不能恢复为待删资产。
+		`UPDATE public.assets a SET status='deleting',version=version+1,
+        student_card_cleanup_at=GREATEST(a.student_card_cleanup_at,(
+            SELECT max(w.lease_until) FROM public.work_items w
+            WHERE w.target_id=a.id AND w.target_kind='asset' AND w.status='leased'
+        )) WHERE a.owner_id=? AND a.status<>'deleted'`,
 		`UPDATE public.applications SET status='invalidated',public_message_cipher=NULL,cancel_reason='account_deleted',version=version+1 WHERE applicant_id=? OR wish_id IN (SELECT id FROM public.wishes WHERE owner_id=?) OR (status IN ('pending_scan','pending_review','active') AND wish_id IN (SELECT wish_id FROM public.matches WHERE helper_id=?))`,
 		`UPDATE public.messages SET status='cancelled',version=version+1 WHERE status IN ('pending_scan','pending_review') AND conversation_id IN (` + relatedConversations + `)`,
 		`UPDATE public.conversations SET write_epoch=write_epoch+1,version=version+1 WHERE id IN (` + relatedConversations + `)`,

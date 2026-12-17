@@ -516,7 +516,13 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	cancel()
 	must(<-done)
 	stopped = true
-	must(runPrivacySettings(ctx, cfg, "account", true, log, false))
+	// 上传由开发 API 使用隔离目录完成，恢复必须使用同一存储与密钥。
+	must(RunPrivacyWorker(ctx, "integration", dc, "account", log, false, true))
+	entries, e := os.ReadDir(objects)
+	must(e)
+	if len(entries) != 0 {
+		t.Fatal("本人私有图片在注销清理后仍有残留")
+	}
 	rebuilt, e := OpenWhispers(ctx, cfg, client, log)
 	must(e)
 	must(rebuilt.Close())

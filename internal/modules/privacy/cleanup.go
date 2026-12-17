@@ -3,8 +3,10 @@ package privacy
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -111,6 +113,7 @@ OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE 
 		{&entity.CollectionSubmission{}, "account_id=?"},
 		{&entity.LearningApplication{}, "applicant_id=?"},
 		{&entity.LearningOfferingComment{}, "author_id=?"},
+		{&entity.LearningCourseComment{}, "author_id=?"},
 		{&entity.Penalty{}, "account_id=?"},
 		{&entity.Appeal{}, "account_id=?"},
 		{&entity.Report{}, "reporter_id=?"},
@@ -208,6 +211,7 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.ResourceAudit{}, "(operation LIKE 'learning.application.%' OR operation LIKE 'learning.comment.%') AND target_id IN ?", []any{g.refs}},
 		{&entity.LearningApplication{}, "applicant_id=?", []any{id}},
 		{&entity.LearningOfferingComment{}, "author_id=?", []any{id}},
+		{&entity.LearningCourseComment{}, "author_id=?", []any{id}},
 		{&entity.LearningStyleIntent{}, "account_id=?", []any{id}},
 		{&entity.CommentSeal{}, "actor_id=?", []any{id}},
 		{&entity.LearningStyleVote{}, "account_id=?", []any{id}},
@@ -278,6 +282,10 @@ func cleanAccount(db *gorm.DB, id string) error {
 			return e
 		}
 	}
+	// 直传原图已移交独立账本。先移除预约再删账号，不靠外键级联丢弃归属。
+	if e = deleteRows(db, &entity.StudentMediaReservation{}, "owner_id=?", id); e != nil {
+		return e
+	}
 	// 所有该主体的清理工作先清空FK，避免账号物理删除留下回执关联。
 	if e = db.Model(&entity.DeletionJob{}).Where("subject_ref=?", id).Update("subject_ref", nil).Error; e != nil {
 		return e
@@ -292,7 +300,32 @@ func cleanAccount(db *gorm.DB, id string) error {
 	if e = db.Model(&entity.WhisperImage{}).Where("owner_id=? AND removed_at IS NULL", id).Update("removable_after", gorm.Expr("clock_timestamp()")).Error; e != nil {
 		return e
 	}
-	return deleteRows(db, &entity.Account{}, "id=? AND lifecycle='deleting'", id)
+	if err := deleteRows(db, &entity.Account{}, "id=? AND lifecycle='deleting'", id); err != nil {
+		return err
+	}
+	return checkRemovedRefs(db, g.refs)
+}
+
+// checkRemovedRefs 在本次清理事务内校验原资源的多态引用，避免删除主体后再也查不到线索。
+// 原引用均为数据库 UUID，按一个参数传入，避免大批次耗尽 PostgreSQL 参数数量。
+func checkRemovedRefs(db *gorm.DB, refs []string) error {
+	var present bool
+	err := db.Raw(`WITH removed AS (SELECT unnest(string_to_array(?, ',')::uuid[]) AS id)
+        SELECT EXISTS (
+            SELECT 1 FROM public.access_audits WHERE subject_ref IN (SELECT id FROM removed)
+            UNION ALL SELECT 1 FROM public.notifications WHERE target_ref IN (SELECT id FROM removed)
+            UNION ALL SELECT 1 FROM public.command_receipts WHERE result_ref IN (SELECT id FROM removed)
+            UNION ALL SELECT 1 FROM public.work_items WHERE target_id IN (SELECT id FROM removed)
+            UNION ALL SELECT 1 FROM public.outbox_events WHERE aggregate_id IN (SELECT id FROM removed)
+            UNION ALL SELECT 1 FROM public.reports WHERE target_id IN (SELECT id FROM removed)
+        )`, strings.Join(refs, ",")).Scan(&present).Error
+	if err != nil {
+		return err
+	}
+	if present {
+		return command.ErrUnavailable
+	}
+	return nil
 }
 
 func cleanEvidence(db *gorm.DB, id string) error {
@@ -336,7 +369,7 @@ func (s *Service) Reconcile(ctx context.Context, after string, limit int, scope 
 		if in.Scope != scope {
 			continue
 		}
-		e = s.reconcileOne(ctx, in)
+		e = s.reconcileOne(ctx, in, nil)
 		if e != nil && err == nil {
 			err = e
 		}
@@ -347,7 +380,7 @@ func (s *Service) Reconcile(ctx context.Context, after string, limit int, scope 
 	return
 }
 
-func (s *Service) reconcileOne(ctx context.Context, in Intent) error {
+func (s *Service) reconcileOne(ctx context.Context, in Intent, round *string) error {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Command.Timeout)
 	defer cancel()
 	return s.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
@@ -398,6 +431,9 @@ func (s *Service) reconcileOne(ctx context.Context, in Intent) error {
 		if e = db.Where("job_id=?", in.ID).Clauses(clause.Locking{Strength: "UPDATE"}).Find(&jobs).Error; e != nil {
 			return e
 		}
+		if len(jobs) > 0 && (jobs[0].Scope != in.Scope || jobs[0].OnlineCleanup != in.OnlineCleanup || (jobs[0].TargetRef != nil && *jobs[0].TargetRef != in.Target)) {
+			return command.ErrUnavailable
+		}
 		if len(jobs) > 0 && exists > 0 && in.Scope == "account" && jobs[0].Phase != "completed" {
 			// 恢复的未完成回执也不能使活动主体或新增对象跳过屏障。
 			if e = activateAccount(ctx, tx, in.Target); e != nil {
@@ -413,7 +449,17 @@ func (s *Service) reconcileOne(ctx context.Context, in Intent) error {
 				}
 			}
 			// 恢复中的verifying/completed回执不能越过重新出现的主体或普通副本。
-			if remaining == 0 || (jobs[0].Phase != "completed" && jobs[0].Phase != "verifying") {
+			// 显式灾备恢复需要重验外部存储，即便恢复后的数据库仍有完成标志。
+			replayObjects := in.OnlineCleanup && round != nil &&
+				(jobs[0].RecoveryRound == nil || *jobs[0].RecoveryRound != *round)
+			// 与重置屏障同一事务标记轮次。重试时仍逐项检查数据库残留，
+			// 但不会重建同轮正在核验的明细，也不重置本轮已经完成的任务。
+			if replayObjects {
+				if e = db.Model(&jobs[0]).Update("recovery_round", *round).Error; e != nil {
+					return e
+				}
+			}
+			if (remaining == 0 && !replayObjects) || (jobs[0].Phase != "completed" && jobs[0].Phase != "verifying") {
 				return nil
 			}
 			if exists > 0 {
@@ -431,11 +477,12 @@ func (s *Service) reconcileOne(ctx context.Context, in Intent) error {
 				subject = &in.Target
 			}
 			return db.Model(&entity.DeletionJob{}).Where("job_id=?", in.ID).Updates(map[string]any{
-				"phase":       "blocked",
-				"target_ref":  in.Target,
-				"subject_ref": subject,
-				"next_at":     gorm.Expr("clock_timestamp()"),
-				"error_code":  nil,
+				"objects_verified": false,
+				"phase":            "blocked",
+				"target_ref":       in.Target,
+				"subject_ref":      subject,
+				"next_at":          gorm.Expr("clock_timestamp()"),
+				"error_code":       nil,
 			}).Error
 		}
 		if exists > 0 {
@@ -451,18 +498,27 @@ func (s *Service) reconcileOne(ctx context.Context, in Intent) error {
 		if in.Scope == "account" && exists == 0 {
 			// 恢复较新快照时主体已不存在，仍建立工作完成恢复账本确认，避免遗漏持久意图。
 			return db.Create(&entity.DeletionJob{
-				JobID:     in.ID,
-				Scope:     in.Scope,
-				TargetRef: &in.Target,
-				Phase:     "blocked",
-				ExpiresAt: time.Now().Add(s.cfg.ReceiptTTL),
+				RecoveryRound: round,
+				OnlineCleanup: in.OnlineCleanup,
+				JobID:         in.ID,
+				Scope:         in.Scope,
+				TargetRef:     &in.Target,
+				Phase:         "blocked",
+				// 旧意图没有原期限时零毫秒已过期，不能通过恢复重开匿名访问。
+				ExpiresAt: time.UnixMilli(in.ReceiptDeadline),
 			}).Error
 		}
-		return s.createJob(db, in)
+		if e = s.createJob(db, in); e != nil {
+			return e
+		}
+		if in.OnlineCleanup && round != nil {
+			return db.Model(&entity.DeletionJob{}).Where("job_id=?", in.ID).Update("recovery_round", *round).Error
+		}
+		return nil
 	})
 }
 
-// ProcessNext 每次处理一个到期持久工作，脱敏后在事务中清理数据库，完成回执不涵盖外部对象及备份。
+// ProcessNext 每次处理一个到期持久工作，先封存新版账号的对象清单，再清数据库和核验外部删除。
 // 最终事务重取主体/资源锁和工作锁，并复核持久意图，避免并发重复清理或旧状态复活。
 func (s *Service) ProcessNext(ctx context.Context, scope string) (processed bool, err error) {
 	defer s.done("cleanup.next", "", time.Now(), &err)
@@ -485,7 +541,10 @@ func (s *Service) ProcessNext(ctx context.Context, scope string) (processed bool
 		return true, command.ErrUnavailable
 	}
 	processed = true
-	in := Intent{ID: job.JobID, Scope: scope, Target: *job.TargetRef, SourceModule: job.SourceModule}
+	in := Intent{
+		ID: job.JobID, Scope: scope, Target: *job.TargetRef,
+		SourceModule: job.SourceModule, OnlineCleanup: job.OnlineCleanup,
+	}
 	if job.Phase == "verifying" {
 		return true, s.finish(ctx, in.ID)
 	}
@@ -552,12 +611,13 @@ func (s *Service) ProcessNext(ctx context.Context, scope string) (processed bool
 		if e = db.Where("job_id=?", in.ID).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current).Error; e != nil {
 			return e
 		}
-		if current.Phase == "completed" {
+		if current.Phase == "completed" || current.Phase == "verifying" {
 			return nil
 		}
-		if current.TargetRef == nil || *current.TargetRef != in.Target {
+		if current.TargetRef == nil || *current.TargetRef != in.Target || current.OnlineCleanup != in.OnlineCleanup {
 			return command.ErrConflict
 		}
+		var objects objectManifest
 		// 防止恢复程序或错误装配把仍活动主体当作可删目标。
 		if exists > 0 {
 			if scope == "account" {
@@ -574,6 +634,12 @@ func (s *Service) ProcessNext(ctx context.Context, scope string) (processed bool
 				if e = s.applyWishCommentRedactions(bounded, db, wishRedactions); e != nil {
 					return e
 				}
+				if in.OnlineCleanup {
+					objects, e = s.stageObjects(bounded, db, in)
+					if e != nil {
+						return e
+					}
+				}
 				e = cleanAccount(db, in.Target)
 			} else {
 				var ec entity.EvidenceCase
@@ -588,7 +654,18 @@ func (s *Service) ProcessNext(ctx context.Context, scope string) (processed bool
 		}
 		if scope == "account" {
 			if exists == 0 {
+				if in.OnlineCleanup {
+					objects, e = s.stageObjects(bounded, db, in)
+					if e != nil {
+						return e
+					}
+				}
 				if e = cleanAccount(db, in.Target); e != nil {
+					return e
+				}
+			}
+			if in.OnlineCleanup {
+				if e = releaseInventory(db, objects); e != nil {
 					return e
 				}
 			}
@@ -618,6 +695,12 @@ func (s *Service) finish(ctx context.Context, id string) error {
 	if err := s.db.WithContext(ctx).Where("job_id=?", id).Take(&job).Error; err != nil {
 		return err
 	}
+	if job.Phase == "completed" {
+		return nil
+	}
+	if job.OnlineCleanup {
+		return s.advanceObjects(ctx, job)
+	}
 	if job.Scope == "account" && job.TargetRef != nil {
 		remaining, err := AccountRemaining(ctx, s.db, *job.TargetRef)
 		if err != nil || remaining != 0 {
@@ -639,12 +722,18 @@ func (s *Service) finish(ctx context.Context, id string) error {
 func (s *Service) deferJob(ctx context.Context, id, code string) error {
 	bounded, cancel := context.WithTimeout(ctx, s.cfg.Command.Timeout)
 	defer cancel()
-	if e := s.db.WithContext(bounded).Model(&entity.DeletionJob{}).Where("job_id=? AND phase<>'completed'", id).Updates(map[string]any{
+	// 重试按任务累计失败次数退避，封顶为基础等待的 64 倍。历史任务沿用原间隔。
+	var job entity.DeletionJob
+	returning := clause.Returning{Columns: []clause.Column{{Name: "online_cleanup"}, {Name: "attempts"}}}
+	if e := s.db.WithContext(bounded).Model(&job).Clauses(returning).Where("job_id=? AND phase<>'completed'", id).Updates(map[string]any{
 		"error_code": code,
 		"attempts":   gorm.Expr("attempts+1"),
-		"next_at":    time.Now().Add(s.cfg.RetryDelay),
+		"next_at":    gorm.Expr("clock_timestamp()+(? * CASE WHEN online_cleanup THEN (1 << LEAST(attempts,6)) ELSE 1 END * interval '1 millisecond')", s.cfg.RetryDelay.Milliseconds()),
 	}).Error; e != nil {
 		return e
+	}
+	if job.OnlineCleanup && job.Attempts >= 3 {
+		s.warnDelayedCleanup(bounded, code, job.Attempts)
 	}
 	return command.ErrUnavailable
 }
@@ -655,9 +744,22 @@ func (s *Service) Run(ctx context.Context, scope string, interval time.Duration)
 	if interval < time.Millisecond || (scope != "account" && scope != "evidence") {
 		return command.ErrInvalid
 	}
+	// 冷启动也重查已确认意图的数据库残留，避免恢复了旧库后只处理待办。
+	// 只有显式恢复才重新发起所有已完成的外部删除。
+	after := ""
+	for {
+		next, e := s.reapply(ctx, after, 100, scope, nil)
+		if e != nil {
+			return e
+		}
+		if next == "" {
+			break
+		}
+		after = next
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	after := ""
+	after = ""
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -690,6 +792,19 @@ func (s *Service) Run(ctx context.Context, scope string, interval time.Duration)
 // Recover 仅供隔离恢复调度读取全部日志（含已完成删除）并重建屏障/清理工作。
 // 返回游标仅表示扫描位置；不自动开放网络、消费者或清除恢复日志，也不代替全副本核验。
 func (s *Service) Recover(ctx context.Context, after string, limit int, scope string) (next string, err error) {
+	round := uuid.NewString()
+	return s.reapply(ctx, after, limit, scope, &round)
+}
+
+// RecoverAccountRound 使用显式恢复进程持久化的轮次处理一页，只有本轮任务可以接续明细。
+func (s *Service) RecoverAccountRound(ctx context.Context, after string, limit int, round string) (string, error) {
+	if !validID(round) {
+		return "", command.ErrInvalid
+	}
+	return s.reapply(ctx, after, limit, "account", &round)
+}
+
+func (s *Service) reapply(ctx context.Context, after string, limit int, scope string, round *string) (next string, err error) {
 	defer s.done("recovery.reapply", "", time.Now(), &err)
 	if scope != "account" && scope != "evidence" {
 		return "", command.ErrInvalid
@@ -709,7 +824,7 @@ func (s *Service) Recover(ctx context.Context, after string, limit int, scope st
 		if in.Scope != scope {
 			continue
 		}
-		if e = s.reconcileOne(ctx, in); e != nil && err == nil {
+		if e = s.reconcileOne(ctx, in, round); e != nil && err == nil {
 			err = e
 		}
 	}

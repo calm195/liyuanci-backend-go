@@ -22,7 +22,8 @@ func (s *Service) cleanNextAvatar(ctx context.Context) (err error) {
 WITH candidate AS (
  SELECT a.id FROM public.account_avatars a
  WHERE a.removable_after <= clock_timestamp()
-   AND (a.upload_until IS NULL OR a.upload_until <= clock_timestamp())
+   AND NOT EXISTS (SELECT 1 FROM public.accounts owner WHERE owner.id=a.owner_id AND owner.lifecycle='deleting')
+ AND (a.upload_until IS NULL OR a.upload_until <= clock_timestamp())
    AND (a.removed_at IS NULL OR a.owner_id IS NULL)
    AND NOT EXISTS (SELECT 1 FROM public.accounts u WHERE u.avatar_id = a.id)
  ORDER BY a.removable_after, a.id
@@ -32,7 +33,7 @@ UPDATE public.account_avatars a
 SET cleanup_started_at = COALESCE(a.cleanup_started_at, clock_timestamp()),
     removable_after = clock_timestamp() + (? * interval '1 millisecond')
 FROM candidate c WHERE a.id = c.id
-RETURNING a.*`, s.cfg.RetryDelay.Milliseconds()).Scan(&rows).Error
+RETURNING a.*`, max(s.cfg.RetryDelay, s.cfg.Command.Timeout).Milliseconds()).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return err
 	}

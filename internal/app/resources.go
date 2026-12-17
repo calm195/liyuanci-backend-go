@@ -29,6 +29,8 @@ type provider interface {
 
 type recoveryJournal interface {
 	privacy.Journal
+	AccountRecoveryRound(context.Context, bool) (string, error)
+	FinishAccountRecovery(context.Context, string) error
 	AllIntents(context.Context, string, int) ([]privacy.Intent, error)
 }
 
@@ -167,6 +169,12 @@ func learningSchema(ctx context.Context, db *gorm.DB) error {
 		AND to_regclass('public.learning_courses') IS NOT NULL
 		AND to_regclass('public.learning_offerings') IS NOT NULL
 		AND to_regclass('public.learning_offering_comments') IS NOT NULL
+        AND to_regclass('public.learning_course_comments') IS NOT NULL
+        AND to_regclass('public.deletion_object_items') IS NOT NULL
+        AND to_regclass('public.student_media_reservations') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.deletion_jobs') AND attname='recovery_round' AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.deletion_jobs')
+            AND conname='account_manifest_before_verification' AND convalidated)
 		AND (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.report_types') AND attname IN ('scope','sort_order') AND NOT attisdropped)=2
 		AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.display_dictionaries') AND attname='strict_course_reports' AND NOT attisdropped)
 		AND to_regclass('public.learning_entries') IS NOT NULL

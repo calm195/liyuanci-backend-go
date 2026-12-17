@@ -39,14 +39,14 @@ import (
 // privacyDependencies 只在隔离测试中模拟外部全版本删除与脱敏；持久意图使用与运行装配一致的加密文件账本。
 type privacyDependencies struct {
 	fail, failAppend, lostAppend, failConfirm atomic.Bool
-	journal                                   *privacy.FileJournal
+	*privacy.FileJournal
 }
 
 func (p *privacyDependencies) Append(ctx context.Context, in privacy.Intent) error {
 	if p.failAppend.Load() {
 		return errors.New("SYNTHETIC_JOURNAL_SECRET")
 	}
-	e := p.journal.Append(ctx, in)
+	e := p.FileJournal.Append(ctx, in)
 	if e == nil && p.lostAppend.Load() {
 		return errors.New("SYNTHETIC_LOST_ACK")
 	}
@@ -54,18 +54,25 @@ func (p *privacyDependencies) Append(ctx context.Context, in privacy.Intent) err
 }
 
 func (p *privacyDependencies) Pending(ctx context.Context, after string, n int) ([]privacy.Intent, error) {
-	return p.journal.Pending(ctx, after, n)
+	return p.FileJournal.Pending(ctx, after, n)
 }
 
 func (p *privacyDependencies) AllIntents(ctx context.Context, after string, n int) ([]privacy.Intent, error) {
-	return p.journal.AllIntents(ctx, after, n)
+	return p.FileJournal.AllIntents(ctx, after, n)
 }
 
 func (p *privacyDependencies) Confirm(ctx context.Context, id string) error {
 	if p.failConfirm.Load() {
 		return errors.New("SYNTHETIC_CONFIRM_SECRET")
 	}
-	return p.journal.Confirm(ctx, id)
+	return p.FileJournal.Confirm(ctx, id)
+}
+
+func (p *privacyDependencies) EraseAccountObject(ctx context.Context, domain, key, version string) error {
+	if _, err := uuid.Parse(key); domain != "student_card" || version != "synthetic-v1" || err != nil {
+		return command.ErrUnavailable
+	}
+	return ctx.Err()
 }
 
 func (p *privacyDependencies) Redact(ctx context.Context, _ string, body string) (string, error) {
@@ -128,14 +135,15 @@ func TestPrivacyDeletion(t *testing.T) {
 	must(os.Chmod(directory, 0700))
 	j, e := privacy.NewFileJournal(filepath.Join(directory, "deletions.json"), codec, log)
 	must(e)
-	deps := &privacyDependencies{journal: j}
+	deps := &privacyDependencies{FileJournal: j}
 	cc := command.Config{Timeout: 10 * time.Second, LockTimeout: time.Second, ReceiptTTL: time.Hour, MaxAttempts: 5}
 	pc := privacy.Config{
-		Command:    cc,
-		Key:        bytes.Repeat([]byte{91}, 32),
-		ReceiptTTL: time.Hour,
-		RetryDelay: time.Millisecond,
-		Redactor:   deps,
+		Command:        cc,
+		Key:            bytes.Repeat([]byte{91}, 32),
+		ReceiptTTL:     time.Hour,
+		RetryDelay:     time.Millisecond,
+		Redactor:       deps,
+		AccountObjects: deps,
 	}
 	privacyDB, purgeAPI, purgeWorker := role("liyuanci_privacy_maintenance"), role("liyuanci_evidence_delete_api"), role("liyuanci_evidence_purger")
 	service, e := privacy.New(privacyDB, deps, codec, log, pc)
@@ -1014,7 +1022,7 @@ func TestPrivacyDeletion(t *testing.T) {
 		env, e := codec.Encrypt(
 			ctx,
 			securedata.Binding{Purpose: "student_card_key", ObjectID: asset, Version: 1},
-			[]byte("synthetic-private-object"),
+			[]byte(uuid.NewString()),
 		)
 		must(e)
 		raw, e := json.Marshal(env)
@@ -1094,14 +1102,32 @@ func TestPrivacyDeletion(t *testing.T) {
 			t.Fatal("受罚注销未完成")
 		}
 	})
-	t.Run("无外部清理服务仍完成数据库删除", func(t *testing.T) {
+	t.Run("未认证本人双设备同时退出且空清单仍须封存", func(t *testing.T) {
 		id, token := student()
+		second := uuid.NewString()
+		session(id, second, false)
+		must(root.Model(&entity.Account{}).Where("id=?", id).Update("verification", "unverified").Error)
 		out := request(token)
-		drain("account", service)
-		status, e := service.Status(ctx, "receipt", out.Receipt)
-		must(e)
-		if status.Status != "completed" || count(root, "public.accounts", "id=?", id) != 0 {
-			t.Fatal("数据库清理依赖已退役服务", status)
+		if count(root, "public.sessions", "account_id=? AND revoked_at IS NOT NULL", id) != 2 {
+			t.Fatal("没有在受理时撤销全部会话")
+		}
+		if _, err := service.Request(ctx, second, uuid.NewString(), "old-device", privacy.DeletionInput{
+			Confirmation: "delete_account", ExpectedVersion: 1,
+		}); !errors.Is(err, command.ErrUnauthenticated) {
+			t.Fatal("已退出设备可以再次申请注销", err)
+		}
+		emptyConfig := pc
+		emptyConfig.AccountObjects = nil
+		worker, err := privacy.New(privacyDB, deps, codec, log, emptyConfig)
+		must(err)
+		drain("account", worker)
+		status, err := service.Status(ctx, "receipt", out.Receipt)
+		must(err)
+		job, _, _ := strings.Cut(out.Receipt, ".")
+		if status.Status != "completed" || status.CompletionScope != "online" ||
+			count(root, "public.deletion_jobs", "job_id=? AND objects_verified AND manifest_hash IS NOT NULL", job) != 1 ||
+			count(root, "public.deletion_object_items", "job_id=?", job) != 0 {
+			t.Fatal("空清单没有独立核验依据")
 		}
 	})
 	t.Run("并发注销只持久一份有效意图", func(t *testing.T) {
@@ -1163,12 +1189,17 @@ func TestPrivacyDeletion(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			rr := httptest.NewRecorder()
 			r.ServeHTTP(rr, req)
+			if tc.status == 202 && rr.Header().Get("Deletion-Completion-Scope") != "online" {
+				t.Fatal("缺少线上清理口径")
+			}
 			if rr.Code != tc.status || rr.Header().Get("Cache-Control") != "no-store" {
 				t.Fatal("HTTP响应错误", rr.Code, rr.Body.String())
 			}
 		}
 		drain("account", service)
 	})
+	t.Run("待审短评下架举报与投稿注销隔离", func(t *testing.T) { verifyAccountContributions(t, root, service, admin, student) })
+	t.Run("线上对象失败续清及恢复重验", func(t *testing.T) { verifyAccountObjects(t, root, privacyDB, codec, pc, student) })
 	t.Run("独立意图超过百条仍可分页覆盖", func(t *testing.T) {
 		created := map[string]bool{}
 		for i := 0; i < 105; i++ {

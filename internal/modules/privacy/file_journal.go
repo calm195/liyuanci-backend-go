@@ -25,6 +25,7 @@ type FileJournal struct {
 }
 
 type journalRecord struct {
+	Manifest  string `json:"manifest,omitempty"`
 	ID        string
 	Envelope  securedata.Envelope
 	Confirmed bool
@@ -130,6 +131,14 @@ func (j *FileJournal) access(ctx context.Context, write bool, fn func(map[string
 
 // Append 幂等保存加密意图；相同标识不得改变删除目标。
 func (j *FileJournal) Append(ctx context.Context, in Intent) error {
+	in.confirmedManifest = ""
+	var initial objectManifest
+	if in.OnlineCleanup {
+		if in.Scope != "account" || !validID(in.ID) || in.initial == nil || *in.initial == nil {
+			return command.ErrInvalid
+		}
+		initial, in.initial = *in.initial, nil
+	}
 	if in.ID == "" || in.Target == "" || (in.Scope != "account" && in.Scope != "evidence") {
 		return command.ErrInvalid
 	}
@@ -139,8 +148,18 @@ func (j *FileJournal) Append(ctx context.Context, in Intent) error {
 			if e != nil {
 				return e
 			}
+			// 同一授权重放时仍以第一次落盘的绝对期限为准。
+			in.ReceiptDeadline = old.ReceiptDeadline
 			if old != in {
 				return command.ErrConflict
+			}
+			if in.OnlineCleanup {
+				// 上一次意图落盘后业务事务可能回滚，重试必须合并新预约。
+				if row.Confirmed {
+					return command.ErrConflict
+				}
+				_, _, e = j.mergeManifest(ctx, rows, in, initial)
+				return e
 			}
 			return nil
 		}
@@ -153,8 +172,13 @@ func (j *FileJournal) Append(ctx context.Context, in Intent) error {
 		if e != nil {
 			return e
 		}
-		rows[in.ID] = journalRecord{ID: in.ID, Envelope: envelope}
-		return nil
+		row := journalRecord{ID: in.ID, Envelope: envelope}
+		rows[in.ID] = row
+		if in.OnlineCleanup {
+			// 先同步清单文件，再原子发布含真实摘要的意图。中途失败不发布占位符。
+			_, _, e = j.mergeManifest(ctx, rows, in, initial)
+		}
+		return e
 	})
 }
 
@@ -195,6 +219,9 @@ func (j *FileJournal) list(ctx context.Context, after string, limit int, all boo
 			if e != nil {
 				return e
 			}
+			if all && in.OnlineCleanup && rows[id].Confirmed {
+				in.confirmedManifest = rows[id].Manifest
+			}
 			out = append(out, in)
 		}
 		return nil
@@ -221,6 +248,9 @@ func (j *FileJournal) Confirm(ctx context.Context, id string) error {
 		row, ok := rows[id]
 		if !ok {
 			return command.ErrNotFound
+		}
+		if row.Manifest == reservedManifest {
+			return command.ErrUnavailable
 		}
 		row.Confirmed = true
 		rows[id] = row

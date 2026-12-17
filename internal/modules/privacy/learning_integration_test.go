@@ -83,6 +83,10 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 			Status: "pending", Version: 1, CreatedAt: now, BodyCipher: json.RawMessage(`{"test":"comment"}`)}
 		must(db.Create(&comment).Error)
 		comments[id] = comment.ID
+		short := entity.LearningCourseComment{ID: uuid.NewString(), CourseID: course, AuthorID: id, Status: "pending", Version: 1, CreatedAt: now, BodyCipher: comment.BodyCipher}
+		must(db.Create(&short).Error)
+		must(db.Create(&entity.ContentRegistry{ID: short.ID, Kind: entity.LearningCourseCommentKind, EntityID: short.ID, AuthorID: id, ContentVersion: 1, Status: "human_required", SchoolDetectionVersion: "test", SchoolDetectionState: "pending"}).Error)
+		must(db.Create(&entity.ResourceAudit{ID: uuid.NewString(), ActorID: staff, TargetID: short.ID, Operation: "learning.comment.rejected", Version: 2, CreatedAt: now}).Error)
 		must(db.Create(&entity.ContentRegistry{ID: comment.ID, Kind: entity.LearningOfferingCommentKind,
 			EntityID: comment.ID, AuthorID: id, ContentVersion: 1, Status: "human_required",
 			SchoolDetectionVersion: "test", SchoolDetectionState: "pending"}).Error)
@@ -122,7 +126,7 @@ func TestPostgresLearningApplicationDeletion(t *testing.T) {
 	for range 2 {
 		must(cleaner.Transaction(func(tx *gorm.DB) error { return cleanAccount(tx, applicant) }))
 	}
-	for _, tab := range []struct{ table, col string }{{"learning_applications", "applicant_id"}, {"learning_offering_comments", "author_id"}, {"learning_style_votes", "account_id"}, {"learning_style_intents", "account_id"}} {
+	for _, tab := range []struct{ table, col string }{{"learning_applications", "applicant_id"}, {"learning_offering_comments", "author_id"}, {"learning_course_comments", "author_id"}, {"learning_style_votes", "account_id"}, {"learning_style_intents", "account_id"}} {
 		if count("public."+tab.table, tab.col+"=?", applicant) != 0 || count("public."+tab.table, tab.col+"=?", peer) != 1 {
 			t.Fatal("清理未按账号隔离", tab)
 		}

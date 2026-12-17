@@ -96,3 +96,55 @@ func TestJournalPersistence(t *testing.T) {
 		t.Fatal("损坏账本被覆盖")
 	}
 }
+
+// TestRecoveryRoundPersistence 验证重启恢复、旧进程越轮写入、损坏轮次拒绝放行。
+func TestRecoveryRoundPersistence(t *testing.T) {
+	ctx, log := context.Background(), zap.NewNop()
+	codec, err := securedata.New(local.Keys{Key: bytes.Repeat([]byte{7}, 32), Logger: log}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err = os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "journal.json")
+	open := func() *privacy.FileJournal {
+		j, e := privacy.NewFileJournal(path, codec, log)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return j
+	}
+	j := open()
+	if id, e := j.AccountRecoveryRound(ctx, false); id != "" || e != nil {
+		t.Fatal("启动检查意外开启轮次", e)
+	}
+	first, e := j.AccountRecoveryRound(ctx, true)
+	if first == "" || e != nil {
+		t.Fatal(e)
+	}
+	again := open()
+	if resumed, e := again.AccountRecoveryRound(ctx, true); e != nil || resumed != first {
+		t.Fatal("恢复中断丢失进度", e)
+	}
+	if e = again.FinishAccountRecovery(ctx, first); e != nil {
+		t.Fatal(e)
+	}
+	second, e := j.AccountRecoveryRound(ctx, true)
+	if first == second || second == "" || e != nil {
+		t.Fatal("不同恢复请求沿用同轮", e)
+	}
+	if j.FinishAccountRecovery(ctx, first) == nil {
+		t.Fatal("旧进程关闭了新一轮恢复")
+	}
+	if e = os.WriteFile(path+".account-recovery", []byte("broken"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = j.AccountRecoveryRound(ctx, false); e == nil {
+		t.Fatal("损坏轮次仍可开放")
+	}
+	if _, e = j.AccountRecoveryRound(ctx, true); e == nil {
+		t.Fatal("覆盖损坏轮次")
+	}
+}

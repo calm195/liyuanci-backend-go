@@ -25,6 +25,7 @@ import (
 
 // Config 要求独立回执密钥、清理预算及有限匿名回执保留期。
 type Config struct {
+	AccountObjects      AccountObjects
 	WishImageObjects    WishImageObjects
 	WhisperImageObjects WhisperImageObjects
 	AvatarObjects       AvatarObjects
@@ -37,7 +38,7 @@ type Config struct {
 	RetryDelay time.Duration
 }
 
-// Service 不拥有数据库、日志或密钥；完成回执仅覆盖数据库清理；不同权限池分别构造账号和证据实例。
+// Service 不拥有数据库、日志或密钥。新版注销完成覆盖线上对象核验，历史回执保持数据库口径。
 type Service struct {
 	db      *gorm.DB
 	engine  *command.Engine
@@ -94,8 +95,9 @@ type Accepted struct {
 
 // Receipt 仅含状态及安全重试提示，无账号、正文、对象或案件引用。
 type Receipt struct {
-	Status         string `json:"status"`
-	RetryableError string `json:"retryable_error,omitempty"`
+	CompletionScope string `json:"-"`
+	Status          string `json:"status"`
+	RetryableError  string `json:"retryable_error,omitempty"`
 }
 
 // EvidenceAccepted 是证据删除持久待办，不声称即时已删完。
@@ -174,18 +176,22 @@ func (s *Service) done(op, rid string, start time.Time, err *error) {
 }
 
 func (s *Service) createJob(db *gorm.DB, in Intent) error {
+	expiresAt := time.Now().Add(s.cfg.ReceiptTTL)
 	var subject *string
 	if in.Scope == "account" {
 		subject = &in.Target
+		// 旧意图丢失数据库回执时无法核实原期限，按已过期重建，仍继续清理。
+		expiresAt = time.UnixMilli(in.ReceiptDeadline)
 	}
 	return db.Create(&entity.DeletionJob{
-		SourceModule: in.SourceModule,
-		JobID:        in.ID,
-		SubjectRef:   subject,
-		Scope:        in.Scope,
-		TargetRef:    &in.Target,
-		Phase:        "blocked",
-		ExpiresAt:    time.Now().Add(s.cfg.ReceiptTTL),
+		OnlineCleanup: in.OnlineCleanup,
+		SourceModule:  in.SourceModule,
+		JobID:         in.ID,
+		SubjectRef:    subject,
+		Scope:         in.Scope,
+		TargetRef:     &in.Target,
+		Phase:         "blocked",
+		ExpiresAt:     expiresAt,
 	}).Error
 }
 
@@ -220,10 +226,28 @@ func (s *Service) Request(ctx context.Context, token, key, rid string, in Deleti
 		if g.Version != in.ExpectedVersion {
 			return command.ErrVersionConflict
 		}
-		intent = Intent{ID: s.jobID("account", tx.Actor().ID, key), Scope: "account", Target: tx.Actor().ID}
+		intent = Intent{
+			ID:              s.jobID("account", tx.Actor().ID, key),
+			Scope:           "account",
+			Target:          tx.Actor().ID,
+			OnlineCleanup:   true,
+			ReceiptDeadline: tx.Now().Add(s.cfg.ReceiptTTL).UnixMilli(),
+		}
 		return nil
 	}
-	d.PersistIntent = func(ctx context.Context, _ *command.Tx) error { return s.journal.Append(ctx, intent) }
+	d.PersistIntent = func(ctx context.Context, tx *command.Tx) error {
+		// 本人锁仍在事务中，新的上传预约不能跨过这个截点。独立账本即使比
+		// 业务库更新，恢复端也能找回从未出现在旧快照中的对象。
+		if _, ok := s.journal.(manifestJournal); !ok {
+			return command.ErrUnavailable
+		}
+		initial, e := s.inventory(ctx, tx.DB(), intent)
+		if e != nil {
+			return e
+		}
+		intent.initial = &initial
+		return s.journal.Append(ctx, intent)
+	}
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
 		if e := activateAccount(ctx, tx, intent.Target); e != nil {
 			return "", e
@@ -266,6 +290,10 @@ func (s *Service) Status(ctx context.Context, rid, handle string) (out Receipt, 
 	}
 	if len(rows) != 1 {
 		return out, command.ErrNotFound
+	}
+	out.CompletionScope = "database"
+	if rows[0].OnlineCleanup {
+		out.CompletionScope = "online"
 	}
 	out.Status = "processing"
 	if rows[0].Phase == "completed" {

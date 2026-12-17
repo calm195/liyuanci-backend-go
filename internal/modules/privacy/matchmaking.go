@@ -2,6 +2,7 @@ package privacy
 
 import (
 	"context"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -77,15 +78,52 @@ func collectMatchmaking(db *gorm.DB, id string, g *cleanGraph) error {
 	return nil
 }
 
-// AccountRemaining 将账号、反馈、包分配副本及命令关联纳入完成及恢复门禁。
+// AccountRemaining 在同一数据库快照中核验账号、普通副本及多态引用。
+// 查询分支全部来自本地实体声明，主体参数单独绑定，恢复扫描时每账号只需一次往返。
 func AccountRemaining(ctx context.Context, db *gorm.DB, id string) (int64, error) {
-	var total int64
+	var checks []string
+	var values []any
 	for _, spec := range []struct {
-		model any
+		model interface{ TableName() string }
 		where string
 		args  []any
 	}{
 		{&entity.Account{}, "id=?", []any{id}},
+		{&entity.Session{}, "account_id=?", []any{id}},
+		{&entity.IdentityReview{}, "account_id=?", []any{id}},
+		{&entity.IdentitySecret{}, "account_id=?", []any{id}},
+		{&entity.IdentityLookupClaim{}, "account_id=?", []any{id}},
+		{&entity.IdentityName{}, "account_id=?", []any{id}},
+		{&entity.Block{}, "owner_id=? OR target_id=?", []any{id, id}},
+		{&entity.Penalty{}, "account_id=?", []any{id}},
+		{&entity.Appeal{}, "account_id=?", []any{id}},
+		{&entity.Report{}, "reporter_id=?", []any{id}},
+		{&entity.ContentRegistry{}, "author_id=?", []any{id}},
+		{&entity.ContentFavorite{}, "account_id=?", []any{id}},
+		{&entity.CareCard{}, "recipient_id=?", []any{id}},
+		{&entity.ResourceFeedback{}, "account_id=?", []any{id}},
+		{&entity.LearningStyleIntent{}, "account_id=?", []any{id}},
+		{&entity.Asset{}, "owner_id=?", []any{id}},
+		{&entity.AccountAvatar{}, "owner_id=?", []any{id}},
+		{&entity.StudentMediaReservation{}, "owner_id=?", []any{id}},
+		{&entity.WishImage{}, "owner_id=?", []any{id}},
+		{&entity.WhisperImage{}, "owner_id=?", []any{id}},
+		{&entity.Wish{}, "owner_id=?", []any{id}},
+		{&entity.Application{}, "applicant_id=?", []any{id}},
+		{&entity.WishComment{}, "author_id=?", []any{id}},
+		{&entity.Message{}, "sender_id=?", []any{id}},
+		{&entity.WhisperPost{}, "owner_id=?", []any{id}},
+		{&entity.WhisperComment{}, "author_id=?", []any{id}},
+		{&entity.CommunityGuide{}, "owner_id=?", []any{id}},
+		{&entity.CommunityGuideComment{}, "author_id=?", []any{id}},
+		{&entity.CommunityGuideImage{}, "owner_id=?", []any{id}},
+		{&entity.CollectionSubmission{}, "account_id=?", []any{id}},
+		{&entity.LearningApplication{}, "applicant_id=?", []any{id}},
+		{&entity.LearningStyleVote{}, "account_id=?", []any{id}},
+		{&entity.Notification{}, "recipient_id=?", []any{id}},
+		{&entity.AccessAudit{}, "subject_ref=?", []any{id}},
+		{&entity.LearningCourseComment{}, "author_id=?", []any{id}},
+		{&entity.LearningOfferingComment{}, "author_id=?", []any{id}},
 		{&entity.Feedback{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingEnrollment{}, "account_id=?", []any{id}},
 		{&entity.MatchmakingTraitSelection{}, "account_id=?", []any{id}},
@@ -95,11 +133,10 @@ func AccountRemaining(ctx context.Context, db *gorm.DB, id string) (int64, error
 		{&entity.CommentSeal{}, "actor_id=?", []any{id}},
 		{&entity.CommandReceipt{}, "actor_kind='student' AND actor_id=?", []any{id}},
 	} {
-		var count int64
-		if err := db.WithContext(ctx).Model(spec.model).Where(spec.where, spec.args...).Count(&count).Error; err != nil {
-			return 0, err
-		}
-		total += count
+		checks = append(checks, "SELECT 1 FROM "+spec.model.TableName()+" WHERE "+spec.where)
+		values = append(values, spec.args...)
 	}
-	return total, nil
+	var total int64
+	err := db.WithContext(ctx).Raw("SELECT count(*) FROM ("+strings.Join(checks, " UNION ALL ")+") residuals", values...).Scan(&total).Error
+	return total, err
 }

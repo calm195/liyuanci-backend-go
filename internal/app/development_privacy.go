@@ -32,7 +32,7 @@ func openDevelopmentJournal(ctx context.Context, cfg DevelopmentSettings, logger
 	return journal, func() {}, e
 }
 
-// RunPrivacyWorker 用于开发数据库清理；使用本机脱敏策略，不提供外部副本删除。
+// RunPrivacyWorker 用于开发数据库清理；使用本机脱敏策略及与开发 API 一致的私有对象适配器。
 func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSettings, scope string, logger *zap.Logger, check, recoverOnly bool) (err error) {
 	if logger == nil {
 		return command.ErrInvalid
@@ -70,12 +70,16 @@ func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	}
 	policy := local.WhisperProvider{Logger: logger}
 	pcfg := developmentPrivacyConfig(cfg)
+	if scope == "account" && !cfg.Tencent.Enabled && environment == "integration" {
+		pcfg.AccountObjects = &local.Objects{Root: cfg.ObjectDirectory, Logger: logger}
+	}
 	if scope == "account" && cfg.Tencent.Enabled {
-		objects, failure := openObjectGateway(RuntimeSettings{Tencent: cfg.Tencent, ProviderTimeout: cfg.ProviderTimeout}, studentauth.AvatarMaxBytes, logger)
+		objects, failure := openObjectGateway(RuntimeSettings{Tencent: cfg.Tencent, ProviderTimeout: cfg.ProviderTimeout}, max(studentauth.AvatarMaxBytes, 20<<20), logger)
 		if failure != nil {
 			return failure
 		}
 		defer objects.Close()
+		pcfg.AccountObjects, _ = objects.(privacy.AccountObjects)
 		pcfg.AvatarObjects = objects
 		if images, ok := objects.(privacy.WhisperImageObjects); ok {
 			pcfg.WhisperImageObjects = images
@@ -97,20 +101,12 @@ func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	}
 	// 恢复模式先重放账本，再排空当前域；未完成任务不得报告恢复成功。
 	if recoverOnly {
-		bounded, stop := context.WithTimeout(ctx, 30*time.Second)
-		defer stop()
-		if err := replayDeletionIntents(bounded, s, scope); err != nil {
-			return err
-		}
-		if err := drainDeletionTasks(bounded, s, db, scope); err != nil {
-			return err
-		}
-		return checkDeletionRecovery(bounded, db, journal, scope)
+		return recoverDeletion(ctx, s, db, journal, scope, 30*time.Second)
 	}
 	logger.Info(
 		"开发隐私工作进程启动完成",
 		zap.String("scope", scope),
-		zap.Bool("external_cleanup_configured", false),
+		zap.Bool("external_cleanup_configured", pcfg.AccountObjects != nil),
 		zap.String("result", "success"),
 	)
 	return s.Run(ctx, scope, time.Second)

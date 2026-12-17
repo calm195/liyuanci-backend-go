@@ -97,8 +97,11 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 	if err := RunServer(ctx, ServerOptions{ConfigFile: path, Check: true}); err == nil {
 		t.Fatal("开发 API 依赖诊断接受了旧结构")
 	}
-	must(RunPrivacyWorker(ctx, "integration", settings, "account", log, true, false))
+	if err := RunPrivacyWorker(ctx, "integration", settings, "account", log, true, false); !errors.Is(err, command.ErrUnavailable) {
+		t.Fatalf("缺少线上对象明细与课程短评表时应拒绝清理进程启动：%v", err)
+	}
 	must(migration.RunApplication(ctx, db, log, "up"))
+	must(RunPrivacyWorker(ctx, "integration", settings, "account", log, true, false))
 	must(RunServer(ctx, ServerOptions{ConfigFile: path, Check: true}))
 	ready(http.StatusOK)
 	must(db.Exec(`ALTER FUNCTION public.learning_style_summary(uuid) RENAME TO learning_style_summary_missing`).Error)
