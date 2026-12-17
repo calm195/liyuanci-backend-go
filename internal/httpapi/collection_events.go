@@ -40,6 +40,39 @@ func RegisterCollectionEvents(router *gin.Engine, service *collectionevent.Servi
 		out, err := service.Submit(c.Request.Context(), token, key, c.GetString("request_id"), c.Param("id"), in)
 		feedbackResult(c, http.StatusCreated, out, err)
 	})
+	g.GET("/me/event-submission-groups", func(c *gin.Context) {
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		next, _, limit, err := eventListQuery(c.Request.URL.RawQuery, false)
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		out, err := service.MyGroups(c.Request.Context(), token, c.GetString("request_id"), next, limit)
+		feedbackResult(c, http.StatusOK, out, err)
+	})
+	g.GET("/me/event-submission-groups/:event_id/submissions", func(c *gin.Context) {
+		token, ok := bearer(c)
+		if !ok {
+			return
+		}
+		q, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if err != nil || len(q["group_token"]) != 1 {
+			adminError(c, command.ErrInvalid)
+			return
+		}
+		group := q.Get("group_token")
+		q.Del("group_token")
+		next, _, limit, err := eventListQuery(q.Encode(), false)
+		if err != nil {
+			adminError(c, err)
+			return
+		}
+		out, err := service.MyGroupSubmissions(c.Request.Context(), token, c.GetString("request_id"), c.Param("event_id"), group, next, limit)
+		feedbackResult(c, http.StatusOK, out, err)
+	})
 	g.GET("/me/event-submissions", func(c *gin.Context) {
 		token, ok := bearer(c)
 		if !ok {

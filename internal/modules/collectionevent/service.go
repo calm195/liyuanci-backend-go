@@ -35,20 +35,21 @@ type Config struct {
 }
 
 // StudentLookup 从已验证的学生会话返回本人内部标识。
-type StudentLookup func(context.Context, string, string) (string, error)
+type StudentLookup func(context.Context, *gorm.DB, string, time.Duration) (string, error)
 
 // Service 使用共用命令引擎管理活动。
 type Service struct {
-	db      *gorm.DB
-	engine  *command.Engine
-	student StudentLookup
-	domains map[string]bool
-	pause   bool
-	secret  []byte
-	logger  *zap.Logger
-	objects imageinput.PNGObjects
-	scanner ImageScanner
-	slots   chan struct{}
+	db            *gorm.DB
+	engine        *command.Engine
+	student       StudentLookup
+	commandConfig command.Config
+	domains       map[string]bool
+	pause         bool
+	secret        []byte
+	logger        *zap.Logger
+	objects       imageinput.PNGObjects
+	scanner       ImageScanner
+	slots         chan struct{}
 }
 
 // New 创建活动服务及游标签名配置。
@@ -73,8 +74,8 @@ func New(db *gorm.DB, logger *zap.Logger, cfg command.Config, feature Config, se
 		domains[domain] = true
 	}
 	return &Service{
-		db:     db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
-		engine: engine, student: student, domains: domains, pause: feature.PauseSubmissions, secret: secret,
+		db:            db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}),
+		commandConfig: cfg, engine: engine, student: student, domains: domains, pause: feature.PauseSubmissions, secret: secret,
 		logger: logger, slots: make(chan struct{}, 4),
 	}, nil
 }
@@ -174,6 +175,24 @@ func secretDigest(secret []byte, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
+// readStudent 持有与投稿命令相同的账号锁直到查询完成。读已提交隔离级别下，
+// 等待中的投稿提交后才获取时间上界，随后各页使用相同的截止时间。
+func (s *Service) readStudent(ctx context.Context, token, rid string, read func(*gorm.DB, string) error) (err error) {
+	start := time.Now()
+	defer func() {
+		s.logger.Info("本人投稿读取完成", zap.String("request_id", rid), zap.Bool("success", err == nil), zap.Duration("duration", time.Since(start)))
+	}()
+	ctx, cancel := context.WithTimeout(ctx, s.commandConfig.Timeout)
+	defer cancel()
+	return s.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
+		id, e := s.student(ctx, db, token, s.commandConfig.LockTimeout)
+		if e != nil {
+			return e
+		}
+		return read(db, id)
+	})
+}
+
 func (s *Service) admin(ctx context.Context, token, permission string, read func(*gorm.DB, command.Actor) error) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		actor, err := adminauth.AuthorizeCommunity(ctx, tx, token, permission)
@@ -216,9 +235,10 @@ type Page[T any] struct {
 }
 
 type cursor struct {
-	Scope string
-	At    time.Time
-	ID    string
+	Cutoff *time.Time `json:",omitempty"`
+	Scope  string
+	At     time.Time
+	ID     string
 }
 
 func (s *Service) encodeCursor(value cursor) string {

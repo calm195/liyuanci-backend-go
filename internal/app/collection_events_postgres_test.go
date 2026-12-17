@@ -25,6 +25,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
 	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
@@ -160,12 +161,7 @@ func TestPostgresCollectionEvents(t *testing.T) {
 	extraBanners := createActor("", []byte(`["banner_configuration"]`))
 	processor := createActor("crisis_operator", nil)
 	cfg := command.Config{Timeout: 10 * time.Second, LockTimeout: 3 * time.Second, ReceiptTTL: time.Millisecond, MaxAttempts: 3}
-	student := func(_ context.Context, token, _ string) (string, error) {
-		if id, ok := students[token]; ok {
-			return id, nil
-		}
-		return "", command.ErrUnauthenticated
-	}
+	student := studentauth.AuthorizeRead
 	newService := func(config collectionevent.Config) *collectionevent.Service {
 		t.Helper()
 		service, err := collectionevent.New(db, zap.NewNop(), cfg, config, bytes.Repeat([]byte{81}, 32), student)
@@ -233,6 +229,26 @@ func TestPostgresCollectionEvents(t *testing.T) {
 	must(err)
 	if extra.ID == first.ID || extra.ReceiptNo == first.ReceiptNo {
 		t.Fatal("独立投稿被合并")
+	}
+	groups, err := service.MyGroups(ctx, author, "", "", 1)
+	must(err)
+	if len(groups.Items) != 1 || groups.Items[0].Count != 2 || groups.Items[0].EventID != event.ID {
+		t.Fatal("受理稿件分组不完整", groups)
+	}
+	ticket := groups.Items[0].GroupToken
+	_, err = service.MyGroupSubmissions(ctx, outsider, "", event.ID, ticket, "", 1)
+	expect(err, command.ErrInvalid)
+	_, err = service.MyGroupSubmissions(ctx, author, "", uuid.NewString(), ticket, "", 1)
+	expect(err, command.ErrInvalid)
+	part, err := service.MyGroupSubmissions(ctx, author, "", event.ID, ticket, "", 1)
+	must(err)
+	if part.NextCursor == "" || part.Items[0].ID != extra.ID {
+		t.Fatal("首稿倒序错误", part)
+	}
+	rest, err := service.MyGroupSubmissions(ctx, author, "", event.ID, ticket, part.NextCursor, 1)
+	must(err)
+	if rest.NextCursor != "" || rest.Items[0].ID != first.ID {
+		t.Fatal("组内续页错误", rest)
 	}
 	mine, err := service.MySubmissions(ctx, author, "", "", 1)
 	must(err)
@@ -570,4 +586,47 @@ func TestPostgresCollectionEvents(t *testing.T) {
 			t.Fatalf("删除审计数量为 %d", count)
 		}
 	})
+	// 乙的新稿取得受理时间后暂缓提交，首屏必须等待乙并在续页仍看到甲。
+	secondInput := createdInput
+	secondInput.Published = true
+	b, err := service.SaveEvent(ctx, activities, uuid.NewString(), "", "", secondInput)
+	must(err)
+	a, err := service.SaveEvent(ctx, activities, uuid.NewString(), "", "", secondInput)
+	must(err)
+	_, err = service.Submit(ctx, outsider, uuid.NewString(), "", b.ID, body)
+	must(err)
+	_, err = service.Submit(ctx, outsider, uuid.NewString(), "", a.ID, body)
+	must(err)
+	tx := db.Begin()
+	must(tx.Error)
+	defer tx.Rollback()
+	accountID, err := student(ctx, tx, outsider, cfg.LockTimeout)
+	must(err)
+	fresh := entity.CollectionSubmission{
+		ID: uuid.NewString(), AccountID: accountID, EventID: b.ID,
+		ReceiptNo:          "LY-" + strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", "")),
+		EventTitleAtAccept: b.Title, Title: body.Title, Body: body.Body, Status: "pending", Version: 1,
+	}
+	must(tx.Raw("SELECT clock_timestamp()").Scan(&fresh.AcceptedAt).Error)
+	must(tx.Create(&fresh).Error)
+	var page collectionevent.Page[collectionevent.SubmissionGroup]
+	done := make(chan error, 1)
+	go func() {
+		var e error
+		page, e = service.MyGroups(ctx, outsider, "", "", 1)
+		done <- e
+	}()
+	must(testconfig.WaitForBlockedReader(tx))
+	must(tx.Commit().Error)
+	must(<-done)
+	if len(page.Items) != 1 || page.Items[0].EventID != b.ID || page.Items[0].Count != 2 || page.NextCursor == "" {
+		t.Fatal("首屏未包含上界前已受理的最新一稿", page)
+	}
+	_, err = service.Submit(ctx, outsider, uuid.NewString(), "", a.ID, body)
+	must(err)
+	tail, err := service.MyGroups(ctx, outsider, "", page.NextCursor, 1)
+	must(err)
+	if len(tail.Items) != 1 || tail.Items[0].EventID != a.ID || tail.Items[0].Count != 1 || tail.NextCursor != "" {
+		t.Fatal("上界后的投稿引起跨组遗漏或重复", tail)
+	}
 }

@@ -86,6 +86,19 @@ func insertSession(ctx context.Context, db *gorm.DB, id, account string, hash []
 }
 
 // authorize 遵循账号guard→会话锁序，所有读取投影和退出也复核当前主体状态。
+// AuthorizeRead 在调用方的读事务内锁定学生和会话，保证本人数据与身份校验共用事务。
+// 成功只表示会话有效，调用方仍需按业务判断是否允许受限账号读取。
+func AuthorizeRead(ctx context.Context, db *gorm.DB, token string, timeout time.Duration) (string, error) {
+	if _, ok := db.Statement.ConnPool.(gorm.TxCommitter); !ok || timeout < time.Millisecond {
+		return "", command.ErrInvalid
+	}
+	if err := setTimeout(ctx, db, timeout); err != nil {
+		return "", safe(err)
+	}
+	id, _, err := authorize(ctx, db, token)
+	return id, safe(err)
+}
+
 func authorize(ctx context.Context, db *gorm.DB, token string) (id string, now time.Time, err error) {
 	if token == "" {
 		return "", now, command.ErrUnauthenticated

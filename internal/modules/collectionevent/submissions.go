@@ -176,23 +176,24 @@ func (s *Service) listSubmissions(q *gorm.DB, scope, next string, limit int) (ou
 }
 
 // MySubmissions 通过当前账号读取独立回执清单。
-func (s *Service) MySubmissions(ctx context.Context, token, rid, next string, limit int) (Page[Submission], error) {
-	id, err := s.student(ctx, token, rid)
-	if err != nil {
-		return Page[Submission]{}, err
-	}
-	q := submissionQuery(s.db.WithContext(ctx)).Where("account_id=?", id)
-	return s.listSubmissions(q, "me:"+id, next, limit)
+func (s *Service) MySubmissions(ctx context.Context, token, rid, next string, limit int) (out Page[Submission], err error) {
+	err = s.readStudent(ctx, token, rid, func(db *gorm.DB, id string) error {
+		q := submissionQuery(db).Where("account_id=?", id)
+		var e error
+		out, e = s.listSubmissions(q, "me:"+id, next, limit)
+		return e
+	})
+	return out, err
 }
 
 // MySubmission 返回该账号持有的回执，无需活动继续收件。
-func (s *Service) MySubmission(ctx context.Context, token, rid, id string) (Submission, error) {
-	student, err := s.student(ctx, token, rid)
-	if err != nil {
-		return Submission{}, err
-	}
-	row, err := submissionRow(s.db.WithContext(ctx), id, "", student, false)
-	return submissionProjection(row), err
+func (s *Service) MySubmission(ctx context.Context, token, rid, id string) (out Submission, err error) {
+	err = s.readStudent(ctx, token, rid, func(db *gorm.DB, student string) error {
+		row, e := submissionRow(db, id, "", student, false)
+		out = submissionProjection(row)
+		return e
+	})
+	return out, err
 }
 
 // AdminSubmissions 按活动和处理状态浏览稿件。
