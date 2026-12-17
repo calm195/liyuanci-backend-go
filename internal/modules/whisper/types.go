@@ -164,6 +164,7 @@ type HelpItem struct {
 
 // HelpDirectory 只有核验信息完整时才能 ready。
 type HelpDirectory struct {
+	State      string     `json:"-"`
 	Status     string     `json:"status"`
 	Version    *int64     `json:"version"`
 	VerifiedAt *string    `json:"verified_at"`

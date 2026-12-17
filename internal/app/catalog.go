@@ -29,9 +29,17 @@ func (c runtimeCatalog) LoadWithDB(ctx context.Context, db *gorm.DB) (whisper.Ca
 	// 公共目录不含收件人或卡片文案，单独不可用时不影响其他字典。
 	published, readErr := care.Latest(ctx, db)
 	if readErr != nil {
-		r.Catalog.Help = whisper.HelpDirectory{Status: "unavailable", Items: []whisper.HelpItem{}}
+		r.Catalog.Help = whisper.HelpDirectory{State: "unavailable", Status: "unavailable", Items: []whisper.HelpItem{}}
 	} else if published.Version > 0 {
 		r.Catalog.Help = careDirectory(published)
+		if len(published.Channels) == 0 {
+			r.Catalog.Help = whisper.HelpDirectory{State: "empty", Status: "unavailable", Items: []whisper.HelpItem{}}
+		}
+	} else if r.Catalog.Help.Status != "ready" && len(r.Catalog.Help.Items) == 0 {
+		r.Catalog.Help.State = "unconfigured"
+		if r.Catalog.Help.Version != nil {
+			r.Catalog.Help.State = "empty"
+		}
 	}
 	// 举报类型以数据库发布状态为权威；资源文件中的旧字段仅为配置兼容保留。
 	var rows []entity.ReportType

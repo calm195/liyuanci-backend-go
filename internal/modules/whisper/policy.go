@@ -131,7 +131,7 @@ func normalizeCatalog(c CatalogSnapshot) (CatalogSnapshot, error) {
 		c.Reports = []Item{}
 	}
 	if c.Help.Status != "ready" {
-		c.Help = HelpDirectory{Status: "unavailable", Items: []HelpItem{}}
+		c.Help = HelpDirectory{State: c.Help.State, Status: "unavailable", Items: []HelpItem{}}
 		return c, nil
 	}
 	if c.Help.Version == nil || *c.Help.Version < 1 || c.Help.VerifiedAt == nil || len(c.Help.Items) == 0 {

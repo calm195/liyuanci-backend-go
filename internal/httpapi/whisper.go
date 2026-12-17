@@ -79,6 +79,13 @@ func registerWhispers(r *gin.Engine, s WhisperService, hidePublicTopics bool) er
 				}
 			case "help":
 				out, e = s.Help(ctx, rid)
+				if v, ok := out.(whisper.HelpDirectory); ok && v.Status != "ready" {
+					state := v.State
+					if state == "" {
+						state = "unavailable"
+					}
+					c.Header("Help-Directory-State", state)
+				}
 			case "workspace":
 				out, e = s.Workspace(ctx, token, rid)
 			case "public_get", "own_get":
