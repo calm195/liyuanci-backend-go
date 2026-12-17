@@ -41,9 +41,10 @@ type MediaUploadStore interface {
 
 // MediaUploads 只为已知媒体入口派发直传授权，最终回执仍由原业务处理器生成。
 type MediaUploads struct {
-	Store MediaUploadStore
-	Key   []byte
-	Allow func(context.Context, string) (bool, error)
+	ReserveStudent func(context.Context, string, string, string, string, time.Time) error
+	Store          MediaUploadStore
+	Key            []byte
+	Allow          func(context.Context, string) (bool, error)
 }
 
 type mediaUploadInput struct {
@@ -193,7 +194,25 @@ func (u MediaUploads) prepare(c *gin.Context, authorize func(context.Context, st
 		adminError(c, command.ErrInvalid)
 		return
 	}
-	location, fields, err := u.Store.MediaUploadPolicy(c.Request.Context(), u.stagedKey(token, key, input), input.Size, now, now.Add(5*time.Minute))
+	staged, expires := u.stagedKey(token, key, input), now.Add(5*time.Minute)
+	if route.Scope == "avatar" || route.Scope == "student" {
+		purpose := "wish"
+		switch input.Target {
+		case "/api/v1/me/avatar":
+			purpose = "avatar"
+		case whisperImageUploadPath:
+			purpose = "whisper"
+		}
+		if u.ReserveStudent == nil {
+			adminError(c, command.ErrUnavailable)
+			return
+		}
+		if err = u.ReserveStudent(c.Request.Context(), token, c.GetString("request_id"), purpose, staged, expires); err != nil {
+			adminError(c, err)
+			return
+		}
+	}
+	location, fields, err := u.Store.MediaUploadPolicy(c.Request.Context(), staged, input.Size, now, expires)
 	if err != nil {
 		adminError(c, err)
 		return

@@ -33,7 +33,9 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		}
 	}))
 	if d.MediaUploads != nil {
-		d.MediaUploads.Register(router, func(ctx context.Context, token, rid, scope string) error {
+		uploads := *d.MediaUploads
+		uploads.ReserveStudent = s.auth.ReserveMediaUpload
+		uploads.Register(router, func(ctx context.Context, token, rid, scope string) error {
 			switch scope {
 			case "resource":
 				if s.adminResources == nil {

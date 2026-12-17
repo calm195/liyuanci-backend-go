@@ -532,6 +532,37 @@ func TestPostgresStudent(t *testing.T) {
 	).Error; e == nil {
 		t.Fatal("身份组跨写后台会话")
 	}
+	t.Run("直传签发重验归属并保留最晚期限", func(t *testing.T) {
+		person, peer := login("media-owner"), login("media-peer")
+		id := strings.Repeat("a", 64)
+		key := "media-staging/" + id
+		until := time.Now().Add(3 * time.Minute).Truncate(time.Second)
+		for _, at := range []time.Time{until.Add(-time.Minute), until, until.Add(-2 * time.Minute)} {
+			if err := service.ReserveMediaUpload(ctx, person.Token, "reserve", "wish", key, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := service.ReserveMediaUpload(ctx, peer.Token, "peer", "wish", key, until.Add(time.Minute)); err == nil {
+			t.Fatal("预约归属被替换")
+		}
+		if err := service.ReserveMediaUpload(ctx, person.Token, "changed", "avatar", key, until.Add(time.Minute)); err == nil {
+			t.Fatal("预约用途被替换")
+		}
+		if err := service.ReserveMediaUpload(ctx, person.Token, "changed", "avatar", "media-staging/../"+id, until); err == nil {
+			t.Fatal("对象键越界")
+		}
+		var latest time.Time
+		if err := db.Raw("SELECT upload_until FROM public.student_media_reservations WHERE id=? AND purpose='wish'", id).Scan(&latest).Error; err != nil || !latest.Equal(until) {
+			t.Fatal("预约截止时间错误", err)
+		}
+		h := sha256.Sum256([]byte(person.Token))
+		if err := db.Exec("UPDATE public.sessions SET revoked_at=clock_timestamp() WHERE token_hash=?", h[:]).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := service.ReserveMediaUpload(ctx, person.Token, "revoked", "wish", key, until); err != command.ErrUnauthenticated {
+			t.Fatal("撤权后仍可预约", err)
+		}
+	})
 	t.Run("头像并发预约、故障保留与重试", func(t *testing.T) {
 		fixture := &avatarFixture{entered: make(chan struct{}), resume: make(chan struct{})}
 		avatarConfig := cfg

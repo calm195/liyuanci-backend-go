@@ -43,7 +43,19 @@ func TestMediaUploadConfirmsOnlyBoundStagingObject(t *testing.T) {
 	store := &stagedMediaFixture{data: file}
 	router := gin.New()
 	revoked := false
+	var reserved string
+	var denyReservation bool
 	MediaUploads{
+		ReserveStudent: func(_ context.Context, token, _, purpose, key string, until time.Time) error {
+			if denyReservation {
+				return command.ErrUnavailable
+			}
+			if token != "student" || purpose != "wish" || time.Until(until) < 4*time.Minute {
+				t.Fatal("预约信息错误")
+			}
+			reserved = key
+			return nil
+		},
 		Store: store, Key: []byte("synthetic-media-ticket-secret"),
 		Allow: func(context.Context, string) (bool, error) { return true, nil },
 	}.Register(router, func(_ context.Context, _, _, scope string) error {
@@ -79,10 +91,15 @@ func TestMediaUploadConfirmsOnlyBoundStagingObject(t *testing.T) {
 	}
 	input.Size = int64(len(file))
 	raw, _ := json.Marshal(input)
+	denyReservation = true
+	if send(prepare, "student", "attempt", "", string(raw)).Code != 503 || store.key != "" {
+		t.Fatal("预约失败仍签发上传授权")
+	}
+	denyReservation = false
 	response := send(prepare, "student", "attempt", "", string(raw))
 	var result struct{ Data struct{ Ticket string } }
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Data.Ticket == "" ||
-		!strings.HasPrefix(store.key, "media-staging/") || response.Header().Get("Cache-Control") != "no-store" {
+		reserved != store.key || !strings.HasPrefix(store.key, "media-staging/") || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("未收到可用预约", response.Code, response.Body.String())
 	}
 	ticket := result.Data.Ticket
