@@ -24,6 +24,12 @@ func visibleOfferingReportTarget(db *gorm.DB, c entity.ContentRegistry, actor st
 	if e := db.Exec("SELECT pg_advisory_xact_lock_shared(624109181)").Error; e != nil {
 		return e
 	}
+	if c.Kind == entity.LearningCourseCommentKind {
+		var course entity.LearningCourseComment
+		return found(db.Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("id=? AND author_id=? AND status='published'", c.EntityID, c.AuthorID).
+			Where("EXISTS (SELECT 1 FROM public.learning_courses lc WHERE lc.id=course_id AND lc.enabled)").Take(&course).Error)
+	}
 	var row entity.LearningOfferingComment
 	return found(db.Clauses(clause.Locking{Strength: "SHARE"}).
 		Where("id=? AND author_id=? AND status='published'", c.EntityID, c.AuthorID).
@@ -36,9 +42,13 @@ func visibleOfferingReportTarget(db *gorm.DB, c entity.ContentRegistry, actor st
 		)`).Take(&row).Error)
 }
 
-func offeringReportReceipt(db *gorm.DB, actor, ref string) (Summary, error) {
+func isLearningComment(kind string) bool {
+	return kind == entity.LearningCourseCommentKind || kind == entity.LearningOfferingCommentKind
+}
+
+func learningReportReceipt(db *gorm.DB, actor, ref, kind string) (Summary, error) {
 	var row entity.Report
-	if e := db.Where("id=? AND reporter_id=? AND target_kind=?", ref, actor, entity.LearningOfferingCommentKind).Take(&row).Error; e != nil {
+	if e := db.Where("id=? AND reporter_id=? AND target_kind=?", ref, actor, kind).Take(&row).Error; e != nil {
 		return Summary{}, found(e)
 	}
 	return Summary{ID: row.ID, Version: row.Version, Status: "pending"}, nil

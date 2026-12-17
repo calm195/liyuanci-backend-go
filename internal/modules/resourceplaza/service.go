@@ -37,10 +37,11 @@ type Config struct {
 // Service 借用应用数据库和加密器，每次操作复核会话及岗位；不拥有依赖生命周期。
 // 维护元数据、下载密文和私有文件预约，通过显式对象接口访问COS；不访问用户提供的外部下载链接。
 type Service struct {
-	db    *gorm.DB
-	codec *securedata.Codec
-	log   *zap.Logger
-	cfg   Config
+	courseComments bool
+	db             *gorm.DB
+	codec          *securedata.Codec
+	log            *zap.Logger
+	cfg            Config
 }
 
 // New 验证依赖但不执行DDL或建立业务数据。
@@ -50,7 +51,7 @@ func New(db *gorm.DB, log *zap.Logger, codec *securedata.Codec, cfg Config) (*Se
 		return nil, command.ErrInvalid
 	}
 	cfg.Key = append([]byte(nil), cfg.Key...)
-	return &Service{db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}), codec, log, cfg}, nil
+	return &Service{false, db.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)}), codec, log, cfg}, nil
 }
 
 func (s *Service) done(op, rid string, start time.Time, err *error) {

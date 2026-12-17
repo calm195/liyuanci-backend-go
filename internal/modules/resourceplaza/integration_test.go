@@ -135,7 +135,7 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 			switch text {
 			case "隔离文本拦截样例":
 				return command.ErrContentViolation
-			case "隔离微信复核课程", "隔离过窗前需人工复核", "提交人工复核的授课体验":
+			case "隔离微信复核课程", "隔离过窗前需人工复核", "提交人工复核的授课体验", "提交人工复核的课程短评":
 				return command.ErrContentReview
 			case "隔离本地风险课程":
 				return command.ErrReviewPending
@@ -253,7 +253,7 @@ func runResourceHTTP(t *testing.T, learning, comments bool) {
 	}
 	if comments {
 		secondID, other := makeStudent("verified")
-		exerciseOfferingComments(t, call, root, at, ut, other, nt, ct, aid, secondID, student)
+		exerciseOfferingComments(t, call, root, at, ut, session(uid, false), other, nt, ct, aid, secondID, student)
 		return
 	}
 	if learning {

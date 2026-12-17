@@ -20,6 +20,9 @@ type ReportType struct {
 	Published bool   `json:"published"`
 }
 
+// CourseOnly 标识仅新版课程短评使用的原因。
+func (r ReportType) CourseOnly() bool { return r.Scope == entity.LearningCourseCommentKind }
+
 // ReportTypesSnapshot 与展示字典共享发布版本和审计顺序。
 type ReportTypesSnapshot struct {
 	Version int64        `json:"version"`
@@ -28,6 +31,8 @@ type ReportTypesSnapshot struct {
 
 // SaveReportTypeInput 用明确发布状态创建或更新举报类型，代码保持稳定。
 type SaveReportTypeInput struct {
+	Scope           string `json:"scope,omitempty"`
+	SortOrder       *int   `json:"sort_order,omitempty"`
 	ExpectedVersion int64  `json:"expected_version"`
 	Label           string `json:"label"`
 	Published       *bool  `json:"published"`
@@ -68,6 +73,9 @@ func CheckReportType(ctx context.Context, tx *gorm.DB, code, target, reasonScope
 	}
 	if err != nil {
 		return err
+	}
+	if target == entity.LearningCourseCommentKind && (item.Scope != target || reasonScope != target) {
+		return command.ErrInvalid
 	}
 	if item.Scope == target {
 		return nil
@@ -139,9 +147,16 @@ func (s *Service) SaveReportType(ctx context.Context, token, key, rid, code stri
 			if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
 				return "", e
 			}
+			if item.Code != "" && (input.Scope != "" && item.Scope != input.Scope || input.Scope == "" && item.Scope == entity.LearningCourseCommentKind) {
+				return "", command.ErrInvalid
+			}
 			before, e := json.Marshal(reportTypeItem(item))
 			if e != nil {
 				return "", e
+			}
+			if input.Scope != "" {
+				item.Scope = input.Scope
+				item.SortOrder = *input.SortOrder
 			}
 			item.Code, item.Label, item.Published = code, input.Label, *input.Published
 			if e = tx.DB().WithContext(ctx).Save(&item).Error; e != nil {
@@ -173,6 +188,14 @@ func (s *Service) SaveReportType(ctx context.Context, token, key, rid, code stri
 
 // validReportTypeInput 保留历史大写与连字符代码，长度遵循既有举报契约。
 func validReportTypeInput(code string, input SaveReportTypeInput) bool {
+	if (input.Scope == "") != (input.SortOrder == nil) || input.SortOrder != nil && (*input.SortOrder < 0 || *input.SortOrder > 2147483647) {
+		return false
+	}
+	switch input.Scope {
+	case "", entity.GeneralReportScope, entity.LearningOfferingCommentKind, entity.LearningCourseCommentKind:
+	default:
+		return false
+	}
 	if len(code) == 0 || len(code) > 32 || input.Published == nil {
 		return false
 	}

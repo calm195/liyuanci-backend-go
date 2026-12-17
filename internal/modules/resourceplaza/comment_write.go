@@ -88,7 +88,7 @@ func (s *Service) lockCommentOffering(db *gorm.DB, offering string) error {
 	if e := lockLearningCatalog(db); e != nil {
 		return e
 	}
-	_, e := s.visibleOffering(db, offering)
+	_, e := s.visibleSubject(db, offering)
 	return e
 }
 
@@ -104,13 +104,13 @@ func (s *Service) SubmitComment(ctx context.Context, token, rid, key, offering s
 			return nil, err
 		}
 	}
-	scope := "learning.comment.submit." + offering
+	scope := s.commentScope("submit.") + offering
 	var author string
 	err = s.transaction(ctx, token, false, false, func(db *gorm.DB, a actor) error {
 		if a.Muted {
 			return command.ErrForbidden
 		}
-		if _, e := s.visibleOffering(db, offering); e != nil {
+		if _, e := s.visibleSubject(db, offering); e != nil {
 			return e
 		}
 		author = a.ID
@@ -157,7 +157,7 @@ func (s *Service) SubmitComment(ctx context.Context, token, rid, key, offering s
 }
 
 func (s *Service) createComment(db *gorm.DB, a actor, offering string, in CommentInput, review bool) (string, error) {
-	exists, err := hasRows(db, "SELECT 1 FROM public.learning_offering_comments WHERE offering_id=? AND author_id=? AND status IN ('pending','published')", offering, a.ID)
+	exists, err := hasRows(db, "SELECT 1 FROM "+s.commentTable()+" WHERE "+s.subjectColumn()+"=? AND author_id=? AND status IN ('pending','published')", offering, a.ID)
 	if err != nil {
 		return "", err
 	}
@@ -165,11 +165,11 @@ func (s *Service) createComment(db *gorm.DB, a actor, offering string, in Commen
 		return "", command.ErrConflict
 	}
 	if in.PreviousID != "" {
-		previous, e := findComment(db, in.PreviousID, false)
+		previous, e := s.findComment(db, in.PreviousID, false)
 		if e != nil {
 			return "", e
 		}
-		if previous.OfferingID != offering || previous.AuthorID != a.ID || previous.Status != "rejected" {
+		if previous.subjectID() != offering || previous.AuthorID != a.ID || previous.Status != "rejected" {
 			return "", command.ErrNotFound
 		}
 	}
@@ -181,23 +181,26 @@ func (s *Service) createComment(db *gorm.DB, a actor, offering string, in Commen
 			return "", err
 		}
 	}
-	row := entity.LearningOfferingComment{
+	row := commentRecord{LearningOfferingComment: entity.LearningOfferingComment{
 		ID: uuid.NewString(), OfferingID: offering, AuthorID: a.ID,
 		PreviousCommentID: optionalBinding(in.PreviousID), Status: "pending", Version: 1, CreatedAt: a.Now,
-	}
+	}}
 	registryStatus := "human_required"
 	if !review {
 		row.Status, row.PublishedAt, registryStatus = "published", &a.Now, "approved"
 	}
-	row.BodyCipher, err = s.encrypt(db.Statement.Context, commentBodyPurpose, row.ID, 1, in.Body)
+	row.BodyCipher, err = s.encrypt(db.Statement.Context, s.bodyPurpose(), row.ID, 1, in.Body)
 	if err != nil {
 		return "", err
 	}
-	if err = db.Create(&row).Error; err != nil {
+	if s.courseComments {
+		row.CourseID, row.OfferingID = offering, ""
+	}
+	if err = s.insertComment(db, &row); err != nil {
 		return "", err
 	}
 	registry := entity.ContentRegistry{
-		ID: row.ID, Kind: entity.LearningOfferingCommentKind, EntityID: row.ID,
+		ID: row.ID, Kind: s.commentKind(), EntityID: row.ID,
 		ContentVersion: 1, AuthorID: a.ID, Status: registryStatus,
 		SchoolDetectionVersion: "learning_comment_policy", SchoolDetectionState: "pending",
 	}
@@ -205,7 +208,7 @@ func (s *Service) createComment(db *gorm.DB, a actor, offering string, in Commen
 }
 
 func (s *Service) ownCommentResult(db *gorm.DB, a actor, ref string) (commentReceipt, error) {
-	row, err := findComment(db, ref, false)
+	row, err := s.findComment(db, ref, false)
 	if err != nil {
 		return commentReceipt{}, err
 	}
@@ -222,31 +225,31 @@ func (s *Service) WithdrawComment(ctx context.Context, token, rid, key, id strin
 		return nil, command.ErrInvalid
 	}
 	err = s.transactionAccess(ctx, token, false, true, true, false, func(db *gorm.DB, a actor) error {
-		row, e := findComment(db, id, false)
+		row, e := s.findComment(db, id, false)
 		if e != nil {
 			return e
 		}
 		if row.AuthorID != a.ID {
 			return command.ErrNotFound
 		}
-		if e = s.lockCommentOffering(db, row.OfferingID); e != nil {
+		if e = s.lockCommentOffering(db, row.subjectID()); e != nil {
 			return e
 		}
-		row, e = findComment(db, id, true)
+		row, e = s.findComment(db, id, true)
 		if e != nil {
 			return e
 		}
-		ref, e := s.commentCommand(db, a, key, "learning.comment.withdraw."+id, in, func() (string, error) {
+		ref, e := s.commentCommand(db, a, key, s.commentScope("withdraw.")+id, in, func() (string, error) {
 			if row.Version != in.ExpectVersion {
 				return "", command.ErrVersionConflict
 			}
 			if row.Status != "pending" && row.Status != "published" {
 				return "", command.ErrConflict
 			}
-			if e := moveOfferingComment(db, row, "withdrawn", "cancelled", "", a.Now); e != nil {
+			if e := s.moveOfferingComment(db, row, "withdrawn", "cancelled", "", a.Now); e != nil {
 				return "", e
 			}
-			e := closeOfferingReports(db, row.ID, nil, "作者已撤回评论。")
+			e := s.closeOfferingReports(db, row.ID, nil, "作者已撤回评论。")
 			return row.ID, e
 		})
 		if e != nil {
@@ -258,20 +261,20 @@ func (s *Service) WithdrawComment(ctx context.Context, token, rid, key, id strin
 	return out, err
 }
 
-func moveOfferingComment(db *gorm.DB, row entity.LearningOfferingComment, status, registryStatus, reason string, now time.Time) error {
+func (s *Service) moveOfferingComment(db *gorm.DB, row commentRecord, status, registryStatus, reason string, now time.Time) error {
 	fields := map[string]any{"status": status, "reason": reason, "version": row.Version + 1}
 	if status == "published" {
 		fields["published_at"] = now
 	}
-	if e := db.Model(&row).Updates(fields).Error; e != nil {
+	if e := s.commentRows(db).Where("id=?", row.ID).Updates(fields).Error; e != nil {
 		return e
 	}
-	return db.Model(&entity.ContentRegistry{}).Where("id=? AND kind=?", row.ID, entity.LearningOfferingCommentKind).
+	return db.Model(&entity.ContentRegistry{}).Where("id=? AND kind=?", row.ID, s.commentKind()).
 		Update("status", registryStatus).Error
 }
 
-func closeOfferingReports(db *gorm.DB, comment string, handler *string, reason string) error {
+func (s *Service) closeOfferingReports(db *gorm.DB, comment string, handler *string, reason string) error {
 	return db.Model(&entity.Report{}).
-		Where("target_kind=? AND target_id=? AND status IN ('pending','processing')", entity.LearningOfferingCommentKind, comment).
+		Where("target_kind=? AND target_id=? AND status IN ('pending','processing')", s.commentKind(), comment).
 		Updates(map[string]any{"status": "resolved", "handler_id": handler, "decision_reason": reason, "version": gorm.Expr("version+1")}).Error
 }

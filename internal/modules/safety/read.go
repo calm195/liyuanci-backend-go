@@ -24,7 +24,7 @@ func (s *Service) List(ctx context.Context, token, rid, op string, q Query) (out
 			return out, e
 		}
 	}
-	if q.Limit < 1 || q.Limit > 50 || q.TargetKind != "" && (op != "report_types" || q.TargetKind != entity.LearningOfferingCommentKind) {
+	if q.Limit < 1 || q.Limit > 50 || q.TargetKind != "" && (op != "report_types" || !isLearningComment(q.TargetKind)) {
 		return out, command.ErrInvalid
 	}
 	admin := op == "reports" || op == "admin_appeals"

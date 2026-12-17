@@ -200,33 +200,39 @@ func checkDirectoryDisable(db *gorm.DB, kind, id string) error {
 }
 
 // currentLearningVersion 与目录写锁配合；返回稳定 not-found/乐观版本错误。
-func currentLearningVersion(db *gorm.DB, kind, id string, expected int64) error {
-	var version int64
-	result := db.Table(learningTables[kind]).Select("version").Where("id=?", id).Scan(&version)
+func currentLearningVersion(db *gorm.DB, kind, id string, expected int64) (bool, error) {
+	var current struct {
+		Version int64
+		Enabled bool
+	}
+	result := db.Table(learningTables[kind]).Select("version,enabled").Where("id=?", id).Scan(&current)
 	if result.Error != nil {
-		return result.Error
+		return false, result.Error
 	}
 	if result.RowsAffected == 0 {
-		return command.ErrNotFound
+		return false, command.ErrNotFound
 	}
-	if version != expected {
-		return command.ErrVersionConflict
+	if current.Version != expected {
+		return false, command.ErrVersionConflict
 	}
-	if version >= MaxInteger {
-		return command.ErrUnavailable
+	if current.Version >= MaxInteger {
+		return false, command.ErrUnavailable
 	}
-	return nil
+	return current.Enabled, nil
 }
 
 func (s *Service) saveLearning(db *gorm.DB, a actor, kind, action, id string, in LearningInput) (string, error) {
 	version := int64(1)
 	table := learningTables[kind]
+	var courseAvailabilityChanged bool
 	if action == "create" {
 		id = uuid.NewString()
 	} else {
-		if err := currentLearningVersion(db, kind, id, in.ExpectedVersion); err != nil {
+		enabled, err := currentLearningVersion(db, kind, id, in.ExpectedVersion)
+		if err != nil {
 			return "", err
 		}
+		courseAvailabilityChanged = kind == "courses" && enabled != in.Enabled
 		version = in.ExpectedVersion + 1
 	}
 	if action == "update" && !in.Enabled {
@@ -282,6 +288,12 @@ func (s *Service) saveLearning(db *gorm.DB, a actor, kind, action, id string, in
 	}
 	if e != nil {
 		return "", e
+	}
+	// 停用和重新启用都使此前打开的待复核决定过期，改名不影响审核版本。
+	if courseAvailabilityChanged {
+		if e = db.Model(&entity.LearningCourseComment{}).Where("course_id=? AND status='pending'", id).UpdateColumn("version", gorm.Expr("version+1")).Error; e != nil {
+			return "", e
+		}
 	}
 	if e = s.audit(db, a, "learning."+kind+"."+action, id, version, ""); e != nil {
 		return "", e

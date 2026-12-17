@@ -62,8 +62,8 @@ func (s *Service) validate(op, id string, in Input) error {
 			return command.ErrInvalid
 		}
 	case "report":
-		if !validID(in.ID) || !slices.Contains([]string{"wish", "wish_comment", "story", "application", "message", entity.LearningOfferingCommentKind}, in.TargetKind) ||
-			in.ReasonScope != "" && (in.TargetKind != entity.LearningOfferingCommentKind || in.ReasonScope != in.TargetKind) ||
+		if !validID(in.ID) || !slices.Contains([]string{"wish", "wish_comment", "story", "application", "message", entity.LearningOfferingCommentKind, entity.LearningCourseCommentKind}, in.TargetKind) ||
+			in.TargetKind == entity.LearningCourseCommentKind && in.ReasonScope != in.TargetKind || in.ReasonScope != "" && (!isLearningComment(in.TargetKind) || in.ReasonScope != in.TargetKind) ||
 			!s.text(in.TypeCode, true) ||
 			!s.text(in.Description, false) {
 			return command.ErrInvalid
@@ -527,8 +527,8 @@ func (s *Service) resolve(ctx context.Context, tx *command.Tx, op, id, ref strin
 		}
 		return nil, nil
 	case "report", "report_decision":
-		if op == "report" && in.TargetKind == entity.LearningOfferingCommentKind {
-			return offeringReportReceipt(db, actor, ref)
+		if op == "report" && isLearningComment(in.TargetKind) {
+			return learningReportReceipt(db, actor, ref, in.TargetKind)
 		}
 		r, e := report(db, ref)
 		if e != nil {
@@ -654,10 +654,10 @@ func (s *Service) applyReport(ctx context.Context, tx *command.Tx, op, id string
 	if e != nil {
 		return "", e
 	}
-	if (c.Kind == "wish" || c.Kind == entity.LearningOfferingCommentKind) && c.AuthorID == actor {
+	if (c.Kind == "wish" || isLearningComment(c.Kind)) && c.AuthorID == actor {
 		return "", command.ErrForbidden
 	}
-	if c.Kind == entity.LearningOfferingCommentKind {
+	if isLearningComment(c.Kind) {
 		var prior entity.Report
 		e := db.Where("target_kind=? AND target_id=? AND reporter_id=?", c.Kind, c.EntityID, actor).Take(&prior).Error
 		if e == nil {

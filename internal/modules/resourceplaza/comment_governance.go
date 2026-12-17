@@ -25,10 +25,11 @@ type commentAudit struct {
 
 type commentCase struct {
 	commentReceipt
-	OfferingID  string         `json:"offering_id"`
+	OfferingID  string         `json:"offering_id,omitempty"`
+	CourseID    string         `json:"course_id,omitempty"`
 	CourseName  string         `json:"course_name"`
-	TeacherName string         `json:"teacher_name"`
-	CollegeName string         `json:"college_name"`
+	TeacherName string         `json:"teacher_name,omitempty"`
+	CollegeName string         `json:"college_name,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
 	PublishedAt *time.Time     `json:"published_at"`
 	Audit       []commentAudit `json:"audit"`
@@ -70,9 +71,21 @@ func (s *Service) ReadCommentCases(ctx context.Context, token, rid, id string, q
 		var e error
 		switch {
 		case id != "":
-			out, e = s.readCommentCase(db, a, id, reports)
+			if _, e = s.lockCaseParticipants(db, id, reports); e == nil {
+				out, e = s.readCommentCase(db, a, id, reports)
+			}
 		case q.Page < 1 || q.Limit < 1 || q.Limit > 100:
 			e = command.ErrInvalid
+		case q.Q != "" || s.courseComments && q.Scope == "all":
+			out, e = s.combinedCases(db, q, reports)
+		case s.courseComments && q.Scope == "offering":
+			other := *s
+			other.courseComments = false
+			if reports {
+				out, e = other.commentReportPage(db, q)
+			} else {
+				out, e = other.commentCasePage(db, q)
+			}
 		case reports:
 			out, e = s.commentReportPage(db, q)
 		default:
@@ -83,9 +96,39 @@ func (s *Service) ReadCommentCases(ctx context.Context, token, rid, id string, q
 	return out, err
 }
 
+// lockCaseParticipants 在解密、写访问审计或更新案件前与注销串行。
+// 作者与举报人的归属不可变；统一按账号顺序加锁，快照过期由外层重试整个事务。
+func (s *Service) lockCaseParticipants(db *gorm.DB, id string, reports bool) (*command.Tx, error) {
+	var accounts []string
+	if reports {
+		report, err := s.findCommentReport(db, id, false)
+		if err != nil {
+			return nil, err
+		}
+		accounts = append(accounts, report.ReporterID)
+		id = report.TargetID
+	}
+	c, err := s.findComment(db, id, false)
+	if err != nil {
+		return nil, err
+	}
+	accounts = append(accounts, c.AuthorID)
+	guard, err := command.LockPlan(db.Statement.Context, db, command.Discovery{Accounts: accounts}, s.cfg.Command.LockTimeout)
+	if err != nil {
+		return nil, err
+	}
+	for _, accountID := range accounts {
+		account, ok := guard.Guard(accountID)
+		if !ok || account.Lifecycle != "active" {
+			return nil, command.ErrNotFound
+		}
+	}
+	return guard, nil
+}
+
 func (s *Service) readCommentCase(db *gorm.DB, a actor, id string, reports bool) (any, error) {
 	if reports {
-		row, e := findCommentReport(db, id, false)
+		row, e := s.findCommentReport(db, id, false)
 		if e != nil {
 			return nil, e
 		}
@@ -94,7 +137,7 @@ func (s *Service) readCommentCase(db *gorm.DB, a actor, id string, reports bool)
 		}
 		return s.projectCommentReport(db, row, true)
 	}
-	row, e := findComment(db, id, false)
+	row, e := s.findComment(db, id, false)
 	if e != nil {
 		return nil, e
 	}
@@ -124,12 +167,12 @@ func pageOfCommentCases[T any](db *gorm.DB, q Query, dest *[]T) (int64, int, err
 
 func (s *Service) commentCasePage(db *gorm.DB, q Query) (commentPage[commentCase], error) {
 	out := commentPage[commentCase]{Items: []commentCase{}, PageSize: q.Limit}
-	base := db.Model(&entity.LearningOfferingComment{}).
+	base := s.commentRows(db).
 		Where("EXISTS (SELECT 1 FROM public.accounts a WHERE a.id=author_id AND a.lifecycle='active')")
 	if q.Status != "all" {
 		base = base.Where("status='pending'")
 	}
-	var rows []entity.LearningOfferingComment
+	var rows []commentRecord
 	var err error
 	out.Total, out.Page, err = pageOfCommentCases(base, q, &rows)
 	if err != nil {
@@ -145,10 +188,10 @@ func (s *Service) commentCasePage(db *gorm.DB, q Query) (commentPage[commentCase
 	return out, nil
 }
 
-func commentReportBase(db *gorm.DB) *gorm.DB {
-	return db.Model(&entity.Report{}).Where("target_kind=?", entity.LearningOfferingCommentKind).
+func (s *Service) commentReportBase(db *gorm.DB) *gorm.DB {
+	return db.Model(&entity.Report{}).Where("target_kind=?", s.commentKind()).
 		Where(`EXISTS (
-			SELECT 1 FROM public.learning_offering_comments c
+			SELECT 1 FROM ` + s.commentTable() + ` c
 			JOIN public.accounts author ON author.id=c.author_id AND author.lifecycle='active'
 			JOIN public.accounts reporter ON reporter.id=reporter_id AND reporter.lifecycle='active'
 			WHERE c.id=target_id AND c.id=content_id
@@ -157,7 +200,7 @@ func commentReportBase(db *gorm.DB) *gorm.DB {
 
 func (s *Service) commentReportPage(db *gorm.DB, q Query) (commentPage[commentReportCase], error) {
 	out := commentPage[commentReportCase]{Items: []commentReportCase{}, PageSize: q.Limit}
-	base := commentReportBase(db)
+	base := s.commentReportBase(db)
 	if q.Status != "all" {
 		base = base.Where("status IN ('pending','processing')")
 	}
@@ -177,8 +220,8 @@ func (s *Service) commentReportPage(db *gorm.DB, q Query) (commentPage[commentRe
 	return out, nil
 }
 
-func findCommentReport(db *gorm.DB, id string, lock bool) (row entity.Report, err error) {
-	query := commentReportBase(db)
+func (s *Service) findCommentReport(db *gorm.DB, id string, lock bool) (row entity.Report, err error) {
+	query := s.commentReportBase(db)
 	if lock {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -203,15 +246,20 @@ func abbreviation(text string) string {
 	return text
 }
 
-func (s *Service) projectCommentCase(db *gorm.DB, row entity.LearningOfferingComment, detail bool) (commentCase, error) {
+func (s *Service) projectCommentCase(db *gorm.DB, row commentRecord, detail bool) (commentCase, error) {
 	out := commentCase{
 		commentReceipt: commentReceipt{ID: row.ID, Version: row.Version, Reason: row.Reason, Status: row.Status},
-		OfferingID:     row.OfferingID, CreatedAt: row.CreatedAt, PublishedAt: row.PublishedAt, Audit: []commentAudit{},
+		OfferingID:     row.OfferingID, CourseID: row.CourseID, CreatedAt: row.CreatedAt, PublishedAt: row.PublishedAt, Audit: []commentAudit{},
 	}
 	var fields struct{ CourseName, TeacherName, CollegeName string }
 	// 注销开始后防止后台旧链接继续解密，清理任务可随后删除实体及审计。
-	e := db.Raw(`SELECT c.name course_name,t.name teacher_name,k.name college_name`+
-		offeringJoins+` JOIN public.accounts a ON a.id=? AND a.lifecycle='active' WHERE o.id=?`, row.AuthorID, row.OfferingID).Take(&fields).Error
+	var e error
+	if s.courseComments {
+		e = db.Raw(`SELECT c.name course_name FROM public.learning_courses c JOIN public.accounts a ON a.id=? AND a.lifecycle='active' WHERE c.id=?`, row.AuthorID, row.CourseID).Take(&fields).Error
+	} else {
+		e = db.Raw(`SELECT c.name course_name,t.name teacher_name,k.name college_name`+
+			offeringJoins+` JOIN public.accounts a ON a.id=? AND a.lifecycle='active' WHERE o.id=?`, row.AuthorID, row.subjectID()).Take(&fields).Error
+	}
 	if errors.Is(e, gorm.ErrRecordNotFound) {
 		return out, command.ErrNotFound
 	}
@@ -254,7 +302,7 @@ func (s *Service) projectCommentReport(db *gorm.DB, row entity.Report, detail bo
 	if !detail {
 		out.Description = abbreviation(out.Description)
 	}
-	c, e := findComment(db, row.TargetID, false)
+	c, e := s.findComment(db, row.TargetID, false)
 	if e != nil {
 		return out, e
 	}
@@ -319,16 +367,21 @@ func (s *Service) DecideCommentCase(ctx context.Context, token, rid, key, id str
 		!reports && (in.ContentVersion != 0 || in.Decision != "approved" && in.Decision != "rejected") {
 		return nil, command.ErrInvalid
 	}
-	scope := "learning.comment.review." + id
+	scope := s.commentScope("review.") + id
 	if reports {
-		scope = "learning.comment.report." + id
+		scope = s.commentScope("report.") + id
 	}
 	err = s.transactionAccess(ctx, token, true, true, false, reports, func(db *gorm.DB, a actor) error {
+		guard, e := s.lockCaseParticipants(db, id, reports)
+		if e != nil {
+			return e
+		}
+		a.Now = guard.Now()
 		ref, e := s.commentCommand(db, a, key, scope, in, func() (string, error) {
 			if reports {
 				return id, s.decideCommentReport(db, a, id, in)
 			}
-			return id, s.reviewOfferingComment(db, a, id, in)
+			return id, s.reviewOfferingComment(db, a, guard, id, in)
 		})
 		if e != nil {
 			return e
@@ -339,33 +392,31 @@ func (s *Service) DecideCommentCase(ctx context.Context, token, rid, key, id str
 	return out, err
 }
 
-func (s *Service) reviewOfferingComment(db *gorm.DB, a actor, id string, in CommentDecision) error {
-	row, e := findComment(db, id, false)
-	if e != nil {
+func (s *Service) reviewOfferingComment(db *gorm.DB, a actor, guard *command.Tx, id string, in CommentDecision) error {
+	if e := lockLearningCatalog(db); e != nil {
 		return e
 	}
-	// 先锁作者资格再锁目录和评论。待审通过必须与禁言、封禁与注销状态竞争。
-	guard, e := command.LockPlan(db.Statement.Context, db, command.Discovery{Accounts: []string{row.AuthorID}}, s.cfg.Command.LockTimeout)
+	row, e := s.findComment(db, id, true)
 	if e != nil {
 		return e
 	}
 	account, ok := guard.Guard(row.AuthorID)
-	if !ok || account.Lifecycle != "active" {
-		return command.ErrNotFound
-	}
-	a.Now = guard.Now()
-	if e = lockLearningCatalog(db); e != nil {
-		return e
-	}
-	row, e = findComment(db, id, true)
-	if e != nil {
-		return e
+	if !ok {
+		return command.ErrRetry
 	}
 	if row.Version != in.ExpectVersion {
 		return command.ErrVersionConflict
 	}
 	if row.Status != "pending" {
 		return command.ErrConflict
+	}
+	// 停用期间冻结短评复核的两个方向，保留详情供运营核对。
+	if s.courseComments {
+		if _, e = s.visibleSubject(db, row.CourseID); errors.Is(e, command.ErrNotFound) {
+			return command.ErrConflict
+		} else if e != nil {
+			return e
+		}
 	}
 	status, reason := "rejected", in.Reason
 	if in.Decision == "approved" {
@@ -374,13 +425,13 @@ func (s *Service) reviewOfferingComment(db *gorm.DB, a actor, id string, in Comm
 		}
 		status, reason = "published", ""
 	}
-	if e = moveOfferingComment(db, row, status, in.Decision, reason, a.Now); e != nil {
+	if e = s.moveOfferingComment(db, row, status, in.Decision, reason, a.Now); e != nil {
 		return e
 	}
 	return s.audit(db, a, "learning.comment."+in.Decision, id, row.Version+1, in.Reason)
 }
 
-func (s *Service) checkCommentApproval(db *gorm.DB, a actor, row entity.LearningOfferingComment, verified string) error {
+func (s *Service) checkCommentApproval(db *gorm.DB, a actor, row commentRecord, verified string) error {
 	if verified != "verified" {
 		return command.ErrConflict
 	}
@@ -392,8 +443,10 @@ func (s *Service) checkCommentApproval(db *gorm.DB, a actor, row entity.Learning
 	if blocked {
 		return command.ErrConflict
 	}
-	if _, e = s.visibleOffering(db, row.OfferingID); e != nil {
-		return e
+	if !s.courseComments {
+		if _, e = s.visibleSubject(db, row.subjectID()); e != nil {
+			return e
+		}
 	}
 	if s.cfg.CheckLearningRules != nil {
 		body, e := s.commentBody(db, row)
@@ -410,16 +463,16 @@ func (s *Service) checkCommentApproval(db *gorm.DB, a actor, row entity.Learning
 }
 
 func (s *Service) decideCommentReport(db *gorm.DB, a actor, id string, in CommentDecision) error {
-	report, e := findCommentReport(db, id, false)
+	report, e := s.findCommentReport(db, id, false)
 	if e != nil {
 		return e
 	}
 	// 所有关联举报先锁评论再锁案件，下架同一条正文时由首个决定完成全部结案。
-	c, e := findComment(db, report.TargetID, true)
+	c, e := s.findComment(db, report.TargetID, true)
 	if e != nil {
 		return e
 	}
-	report, e = findCommentReport(db, id, true)
+	report, e = s.findCommentReport(db, id, true)
 	if e != nil {
 		return e
 	}
@@ -430,10 +483,10 @@ func (s *Service) decideCommentReport(db *gorm.DB, a actor, id string, in Commen
 		return command.ErrConflict
 	}
 	if in.Decision == "offline" {
-		if e = moveOfferingComment(db, c, "removed", "obsolete", in.Reason, a.Now); e != nil {
+		if e = s.moveOfferingComment(db, c, "removed", "obsolete", in.Reason, a.Now); e != nil {
 			return e
 		}
-		if e = closeOfferingReports(db, c.ID, &a.ID, in.Reason); e != nil {
+		if e = s.closeOfferingReports(db, c.ID, &a.ID, in.Reason); e != nil {
 			return e
 		}
 		if e = s.audit(db, a, "learning.comment.offline", c.ID, c.Version+1, in.Reason); e != nil {

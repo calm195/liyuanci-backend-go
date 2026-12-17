@@ -321,7 +321,7 @@ func matchImportExistingCourse(p *resourceImportPlanRow, choice ResourceImportCh
 		})
 	}
 	if len(active) == 0 {
-		field, message := "course", "同名课程已停用，请在学习目录核实。"
+		field, message := "course", "同名课程已停用，请在课程信息中核实。"
 		for _, course := range courses {
 			if course.Enabled {
 				field, message = "course_type", "已启用同名课程的课型与表格或选择不一致。"

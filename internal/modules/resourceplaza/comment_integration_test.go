@@ -2,6 +2,7 @@ package resourceplaza_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -13,12 +14,13 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/resourceplaza"
+	"github.com/calm195/liyuanci-backend-go/internal/testconfig"
 )
 
 // TestPostgresLearningOfferingComments 用真实数据库和 HTTP 验证发评、治理、状态隔离及并发。
 func TestPostgresLearningOfferingComments(t *testing.T) { runResourceHTTP(t, true, true) }
 
-func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staff, student, peer, unverified, crisis, staffID, peerID string, svc *resourceplaza.Service) {
+func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staff, student, secondDevice, peer, unverified, crisis, staffID, peerID string, svc *resourceplaza.Service) {
 	t.Helper()
 	must := func(e error) {
 		t.Helper()
@@ -34,6 +36,41 @@ func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staf
 	}
 	college := add("colleges", fields{"name": "评论用学院"})
 	course := add("courses", fields{"name": "评论用课程", "type": "general_elective"})
+	standalone := add("courses", fields{"name": "没有任课老师", "type": "general_elective"})
+	courseFeed := "/learning/courses/" + standalone + "/comments"
+	courseQueue := "/admin/learning/course-comments"
+	call("GET", courseFeed, unverified, "", nil, 403)
+	receipt := call("POST", courseFeed, student, "course-key", fields{"body": "提交人工复核的课程短评"}, 201).Data
+	cid := receipt["id"].(string)
+	call("POST", courseFeed, student, "course-key", fields{"body": "提交人工复核的课程短评"}, 201)
+	call("POST", courseFeed, student, uuid.NewString(), fields{"body": "重复的课程短评"}, 409)
+	cases := call("GET", courseQueue+"?source=all", staff, "", nil, 200).Data["items"].([]any)
+	if len(cases) != 1 || cases[0].(map[string]any)["course_id"] != standalone {
+		t.Fatal("课程合并复核队列错误", cases)
+	}
+	for word, want := range map[string]int64{"人工复核": 1, "没有任课": 1, "不存在": 0} {
+		page, e := svc.CourseComments().ReadCommentCases(context.Background(), staff, "", "", resourceplaza.Query{Q: word, Scope: "all", Page: 1, Limit: 1}, false)
+		must(e)
+		data, e := json.Marshal(page)
+		must(e)
+		var out struct{ Total int64 }
+		must(json.Unmarshal(data, &out))
+		if out.Total != want {
+			t.Fatal("跨来源搜索总数有误", out.Total)
+		}
+	}
+	call("POST", courseQueue+"/"+cid+"/decision", staff, uuid.NewString(), fields{"decision": "approved", "expected_version": 1}, 200)
+	if page := call("GET", courseFeed, peer, "", nil, 200).Data; page["total"] != float64(1) {
+		t.Fatal("短评公开数量错误", page)
+	}
+	must(db.Create(&entity.ReportType{Scope: entity.LearningCourseCommentKind, Code: "short_test", Label: "短评测试", Published: true}).Error)
+	call("GET", "/report-types?target_kind=learning_course_comment", peer, "", nil, 200)
+	cr := fields{"id": cid, "target_kind": entity.LearningCourseCommentKind, "type_code": "short_test", "description": "短评举报说明", "reason_scope": entity.LearningOfferingCommentKind}
+	call("POST", "/reports", peer, uuid.NewString(), cr, 400)
+	cr["reason_scope"] = entity.LearningCourseCommentKind
+	courseReport := call("POST", "/reports", peer, uuid.NewString(), cr, 202).Data["id"].(string)
+	call("GET", "/admin/learning/course-comment-reports?source=all", staff, "", nil, 200)
+	call("POST", "/me/course-comments/"+cid+"/withdraw", student, uuid.NewString(), fields{"expected_version": 2}, 200)
 	teacher := add("teachers", fields{"name": "严老师", "college_id": college})
 	other := add("teachers", fields{"name": "秦老师", "college_id": college})
 	addOffering := func(teacher string) string {
@@ -111,6 +148,78 @@ func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staf
 	if other := call("GET", isolatedFeed, peer, "", nil, 200).Data; other["total"] != float64(0) {
 		t.Fatal("不同任课记录串评论", other)
 	}
+	t.Run("跨来源分页、在途停课和重提", func(t *testing.T) {
+		p := call("POST", courseFeed, student, uuid.NewString(), fields{"body": "提交人工复核的课程短评"}, 201).Data
+		current := p["id"].(string)
+		path := courseQueue + "/" + current + "/decision"
+		params := fields{"name": "没有任课老师", "type": "general_elective", "enabled": false, "expected_version": 1}
+		call("PUT", "/admin/learning/courses/"+standalone, staff, uuid.NewString(), params, 200)
+		call("GET", courseFeed, student, "", nil, 404)
+		during := call("GET", courseQueue+"/"+current, staff, "", nil, 200).Data
+		if during["version"] != float64(2) {
+			t.Fatal("停用未使旧版本过期")
+		}
+		for _, decision := range []string{"approved", "rejected"} {
+			call("POST", path, staff, uuid.NewString(), fields{"decision": decision, "expected_version": 2, "reason": "停用期间禁止决定"}, 409)
+		}
+		params["enabled"], params["expected_version"] = true, 2
+		call("PUT", "/admin/learning/courses/"+standalone, staff, uuid.NewString(), params, 200)
+		call("POST", path, staff, uuid.NewString(), fields{"decision": "approved", "expected_version": 1}, 409)
+		call("POST", path, staff, uuid.NewString(), fields{"decision": "approved", "expected_version": 2}, 409)
+		fresh := call("GET", courseQueue+"/"+current, staff, "", nil, 200).Data
+		if fresh["version"] != float64(3) || fresh["status"] != "pending" {
+			t.Fatal("重新启用后复核版本或状态异常")
+		}
+		call("POST", path, staff, uuid.NewString(), fields{"decision": "rejected", "expected_version": fresh["version"], "reason": "请补充课程内容"}, 200)
+		call("POST", courseFeed, peer, uuid.NewString(), fields{"body": "跨号重提", "previous_comment_id": current}, 404)
+		next := call("POST", courseFeed, student, uuid.NewString(), fields{"body": "重提后公开", "previous_comment_id": current}, 201).Data
+		if next["id"] == current || next["status"] != "published" {
+			t.Fatal("重提覆盖了原回执")
+		}
+		queuePath := courseQueue + "?source=all&status=all&limit=3&page="
+		first := call("GET", queuePath+"1", staff, "", nil, 200).Data
+		second := call("GET", queuePath+"2", staff, "", nil, 200).Data
+		if first["total"] != float64(5) || second["total"] != first["total"] {
+			t.Fatal("跨来源总数错误")
+		}
+		seen := map[string]bool{}
+		for _, item := range append(first["items"].([]any), second["items"].([]any)...) {
+			seen[item.(map[string]any)["id"].(string)] = true
+		}
+		if len(seen) != 5 || !seen[publishedID] || !seen[cid] {
+			t.Fatal("混合翻页出现重复或遗漏")
+		}
+		total(peer, 1)
+		call("POST", "/me/course-comments/"+next["id"].(string)+"/withdraw", student, uuid.NewString(), fields{"expected_version": 1}, 200)
+	})
+	t.Run("无任课课程双设备并发发评和撤回", func(t *testing.T) {
+		results := make(chan error, 2)
+		for _, device := range []string{student, secondDevice} {
+			go func(token string) {
+				_, e := svc.CourseComments().SubmitComment(context.Background(), token, "cross-device", uuid.NewString(), standalone, resourceplaza.CommentInput{Body: "提交人工复核的课程短评"})
+				results <- e
+			}(device)
+		}
+		success, conflicts := 0, 0
+		for range 2 {
+			err := <-results
+			if err == nil {
+				success++
+			} else if errors.Is(err, command.ErrConflict) {
+				conflicts++
+			} else {
+				t.Fatal(err)
+			}
+		}
+		if success != 1 || conflicts != 1 {
+			t.Fatal("并发短评未保持唯一", success, conflicts)
+		}
+		mine := call("GET", courseFeed, secondDevice, "", nil, 200).Data["my_comment"].(map[string]any)
+		id := mine["id"].(string)
+		call("POST", "/me/course-comments/"+id+"/withdraw", student, uuid.NewString(), fields{"expected_version": 1}, 200)
+		call("POST", courseQueue+"/"+id+"/decision", staff, uuid.NewString(), fields{"decision": "approved", "expected_version": 1}, 409)
+		total(peer, 1)
+	})
 	must(db.Create(&entity.ReportType{Code: "synthetic_learning", Label: "测试举报", Published: true}).Error)
 	must(db.Create(&entity.ReportType{Scope: entity.LearningOfferingCommentKind, Code: "course_test", Label: "课程测试", Published: true}).Error)
 	readTypes := call("GET", "/report-types?target_kind=learning_offering_comment", peer, "", nil, 200).Data["items"].([]any)
@@ -199,6 +308,38 @@ func exerciseOfferingComments(t *testing.T, call resourceCall, db *gorm.DB, staf
 		must(db.Model(&entity.ResourceAudit{}).Where("target_id=? AND operation=?", target, "learning.comment."+decision).Count(&audits).Error)
 		if audits != 1 {
 			t.Fatalf("评论审核回放写入 %d 条审计，预期一条", audits)
+		}
+	}
+	// 注销先持有主体锁，管理员在旧快照下进入详情。注销提交后不能再产生审计。
+	var author string
+	must(db.Model(&entity.LearningCourseComment{}).Select("author_id").Where("id=?", cid).Scan(&author).Error)
+	for _, target := range []struct {
+		account, id string
+		reports     bool
+	}{
+		{peerID, courseReport, true},
+		{author, cid, false},
+	} {
+		var before, after int64
+		audits := db.Model(&entity.AccessAudit{}).Where("subject_ref=?", target.id)
+		must(audits.Session(&gorm.Session{}).Count(&before).Error)
+		tx := db.Begin()
+		must(tx.Error)
+		defer tx.Rollback()
+		must(tx.Exec("UPDATE public.accounts SET lifecycle='deleting' WHERE id=?", target.account).Error)
+		result := make(chan error, 1)
+		go func() {
+			_, err := svc.CourseComments().ReadCommentCases(context.Background(), staff, "", target.id, resourceplaza.Query{}, target.reports)
+			result <- err
+		}()
+		must(testconfig.WaitForBlockedReader(tx))
+		must(tx.Commit().Error)
+		if err := <-result; !errors.Is(err, command.ErrNotFound) {
+			t.Fatal("注销后仍返回详情或未重试旧快照", err)
+		}
+		must(audits.Count(&after).Error)
+		if after != before {
+			t.Fatal("注销后新增详情审计")
 		}
 	}
 }

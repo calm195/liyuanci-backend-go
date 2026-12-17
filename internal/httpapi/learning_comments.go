@@ -5,6 +5,9 @@ import (
 	"io"
 	"net/url"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,6 +28,21 @@ func registerLearningComments(r *gin.Engine, student, admin ResourcesAPI) {
 	staff, okStaff := admin.(learningCommentAPI)
 	if !ok || !okStaff {
 		return
+	}
+	studentService, studentsOK := student.(*resourceplaza.Service)
+	adminService, adminOK := admin.(*resourceplaza.Service)
+	if studentsOK && adminOK {
+		course := studentService.CourseComments()
+		review := adminService.CourseComments()
+		r.GET("/api/v1/learning/courses/:id/comments", learningCommentHandler(course, "feed"))
+		r.POST("/api/v1/learning/courses/:id/comments", learningCommentHandler(course, "submit"))
+		r.POST("/api/v1/me/course-comments/:id/withdraw", learningCommentHandler(course, "withdraw"))
+		for _, queue := range []struct{ path, kind string }{{"course-comments", "review"}, {"course-comment-reports", "report"}} {
+			path := "/api/v1/admin/learning/" + queue.path
+			r.GET(path, learningCommentHandler(review, queue.kind+"_list"))
+			r.GET(path+"/:id", learningCommentHandler(review, queue.kind+"_detail"))
+			r.POST(path+"/:id/decision", learningCommentHandler(review, queue.kind+"_decide"))
+		}
 	}
 	r.GET("/api/v1/learning/offerings/:id/comments", learningCommentHandler(users, "feed"))
 	r.POST("/api/v1/learning/offerings/:id/comments", learningCommentHandler(users, "submit"))
@@ -60,6 +78,16 @@ func learningCommentHandler(s learningCommentAPI, op string) gin.HandlerFunc {
 		status := 200
 		if c.Request.Method == "GET" {
 			q, e := commentQuery(c.Request.URL.RawQuery, op)
+			if search := c.Request.Header.Values("X-Learning-Comment-Search"); len(search) > 0 {
+				word, decode := url.PathUnescape(search[0])
+				q.Q = strings.TrimSpace(word)
+				if len(search) != 1 || (op != "review_list" && op != "report_list") || decode != nil || !utf8.ValidString(word) || strings.IndexFunc(word, unicode.IsControl) >= 0 || q.Q == "" || utf8.RuneCountInString(q.Q) > 50 {
+					e = command.ErrInvalid
+				}
+			}
+			if q.Scope != "" && c.FullPath() != "/api/v1/admin/learning/course-comments" && c.FullPath() != "/api/v1/admin/learning/course-comment-reports" {
+				e = command.ErrInvalid
+			}
 			bytes, readErr := io.ReadAll(io.LimitReader(c.Request.Body, 1))
 			if e != nil || readErr != nil || len(bytes) > 0 {
 				resourceError(c, command.ErrInvalid)
@@ -133,6 +161,8 @@ func commentQuery(raw, op string) (resourceplaza.Query, error) {
 		}
 		v := fields[0]
 		switch {
+		case k == "source" && (review || reports) && slices.Contains([]string{"course", "offering", "all"}, v):
+			q.Scope = v
 		case feed && k == "cursor" && v != "" && len(v) <= 2048:
 			q.Cursor = v
 		case review && k == "status" && slices.Contains([]string{"all", "pending"}, v),

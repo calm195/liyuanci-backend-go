@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -27,7 +29,7 @@ func RegisterDictionaries(r *gin.Engine, s DictionaryAPI) error {
 	group.Use(func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		c.Header("Pragma", "no-cache")
-		if len(c.Request.URL.Query()) != 0 {
+		if c.Request.URL.RawQuery != "" && !(strings.HasPrefix(c.FullPath(), "/api/v1/admin/report-types") && c.Request.URL.RawQuery == "include_course=true") {
 			returnInvalid(c)
 			c.Abort()
 			return
@@ -85,6 +87,9 @@ func RegisterDictionaries(r *gin.Engine, s DictionaryAPI) error {
 			adminError(c, e)
 			return
 		}
+		if c.Query("include_course") != "true" {
+			out.Items = slices.DeleteFunc(out.Items, func(i dictionary.ReportType) bool { return i.CourseOnly() })
+		}
 		adminResult(c, 200, out)
 	})
 	group.PUT("/admin/report-types/:code", func(c *gin.Context) {
@@ -97,7 +102,7 @@ func RegisterDictionaries(r *gin.Engine, s DictionaryAPI) error {
 			return
 		}
 		var input dictionary.SaveReportTypeInput
-		if strictJSON(c, &input) != nil {
+		if strictJSON(c, &input) != nil || (c.Query("include_course") == "true") != (input.Scope != "" && input.SortOrder != nil) {
 			returnInvalid(c)
 			return
 		}
@@ -105,6 +110,9 @@ func RegisterDictionaries(r *gin.Engine, s DictionaryAPI) error {
 		if e != nil {
 			adminError(c, e)
 			return
+		}
+		if c.Query("include_course") != "true" {
+			out.Items = slices.DeleteFunc(out.Items, func(i dictionary.ReportType) bool { return i.CourseOnly() })
 		}
 		adminResult(c, 200, out)
 	})
