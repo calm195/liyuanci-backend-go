@@ -99,6 +99,9 @@ func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	if check {
 		return nil
 	}
+	if e = scanDeletionJournal(ctx, db, journal, scope, 30*time.Second, nil); e != nil {
+		return e
+	}
 	// 恢复模式先重放账本，再排空当前域；未完成任务不得报告恢复成功。
 	if recoverOnly {
 		return recoverDeletion(ctx, s, db, journal, scope, 30*time.Second)

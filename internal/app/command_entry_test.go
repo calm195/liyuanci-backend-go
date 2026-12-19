@@ -182,12 +182,53 @@ func TestPostgresDevelopmentRecoveryGate(t *testing.T) {
 	journal, closeJournal, err := openDevelopmentJournal(ctx, development, log)
 	must(err)
 	defer closeJournal()
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	defer client.Close()
+	open := func() error {
+		_, closeApp, err := OpenDevelopment(ctx, "integration", development, client, log, func(context.Context) error { return nil })
+		if closeApp != nil {
+			must(closeApp())
+		}
+		return err
+	}
+	// 全新环境允许空账本。出现数据库删除任务后，丢失文件必须在任何重删前被发现。
+	must(open())
+	for _, scope := range []string{"evidence", "account"} {
+		t.Run("缺失账本_"+scope, func(t *testing.T) {
+			id := uuid.NewString()
+			var target any = &entity.Account{ID: id, Nickname: "合成旧版注销账号", Lifecycle: "deleting"}
+			if scope == "evidence" {
+				target = &entity.EvidenceCase{ID: id, Kind: "crisis", SourceRef: uuid.NewString(), Status: "deletion_pending"}
+			}
+			must(db.Create(target).Error)
+			job := entity.DeletionJob{JobID: uuid.NewString(), Scope: scope, TargetRef: &id, Phase: "blocked"}
+			must(db.Create(&job).Error)
+			if open() == nil {
+				t.Error("没有对应删除意图却允许 API 启动")
+			}
+			if RunWorker(ctx, WorkerOptions{ConfigFile: path, Kind: scope, Recover: true}) == nil {
+				t.Error("账本缺失时恢复错误地成功")
+			}
+			var remaining int64
+			must(db.Model(target).Where("id=?", id).Count(&remaining).Error)
+			var after entity.DeletionJob
+			must(db.Where("job_id=?", job.JobID).Take(&after).Error)
+			if remaining != 1 || after.Phase != "blocked" || after.Attempts != 0 {
+				t.Error("缺少可信意图时已改变目标或消费任务")
+			}
+			must(db.Delete(&job).Error)
+			must(db.Delete(target).Error)
+		})
+	}
+	must(open())
 	// 首批为已删除目标，真正恢复回来的目标放在第二页，防止只检查第一页或未确认项。
 	for i := range 100 {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
 		must(journal.Append(ctx, privacy.Intent{ID: id, Scope: "account", Target: uuid.NewString()}))
 		must(journal.Confirm(ctx, id))
 	}
+	firstPage, err := os.ReadFile(development.JournalFile)
+	must(err)
 	accountID, evidenceID := uuid.NewString(), uuid.NewString()
 	must(db.Create(&entity.Account{ID: accountID, Nickname: "恢复测试账号"}).Error)
 	must(db.Create(&entity.EvidenceCase{ID: evidenceID, Kind: "crisis", SourceRef: uuid.NewString()}).Error)
@@ -198,15 +239,6 @@ func TestPostgresDevelopmentRecoveryGate(t *testing.T) {
 		must(journal.Append(ctx, intent))
 		must(journal.Confirm(ctx, intent.ID))
 	}
-	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-	defer client.Close()
-	open := func() error {
-		_, closeApp, err := OpenDevelopment(ctx, "integration", development, client, log, func(context.Context) error { return nil })
-		if closeApp != nil {
-			must(closeApp())
-		}
-		return err
-	}
 	if open() == nil {
 		t.Fatal("历史确认意图未阻止恢复后的开发API")
 	}
@@ -215,6 +247,42 @@ func TestPostgresDevelopmentRecoveryGate(t *testing.T) {
 		t.Fatal("只恢复账号域就开放了证据读取")
 	}
 	must(RunWorker(ctx, WorkerOptions{ConfigFile: path, Kind: "evidence", Recover: true}))
+	must(open())
+	// 账本被替换成完整但过期的快照时，不能仅凭剩余记录均可解密就放行。
+	complete, err := os.ReadFile(development.JournalFile)
+	must(err)
+	must(os.WriteFile(development.JournalFile, firstPage, 0600))
+	if open() == nil {
+		t.Fatal("恢复账本缺少第二页的已确认意图，仍允许启动")
+	}
+	must(os.WriteFile(development.JournalFile, complete, 0600))
+	// 任务 ID 能匹配时也不能把不同目标、范围或完成口径当成可信删除依据。
+	var historical entity.DeletionJob
+	must(db.Where("scope='account'").Order("job_id").Take(&historical).Error)
+	for _, changed := range []map[string]any{
+		{"target_ref": uuid.NewString()},
+		{"scope": "evidence"},
+		{"phase": "blocked", "online_cleanup": true},
+	} {
+		must(db.Model(&historical).Updates(changed).Error)
+		if scanDeletionJournal(ctx, db, journal, "account", time.Second, nil) == nil {
+			t.Fatal("同一任务 ID 的不同删除依据未被拒绝")
+		}
+		must(db.Model(&historical).Updates(map[string]any{
+			"scope": "account", "target_ref": nil, "phase": "completed", "online_cleanup": false,
+		}).Error)
+	}
+	// 保持数量不变，只替换第二页中任务的 ID，确认启动检查逐项匹配。
+	for _, scope := range []string{"account", "evidence"} {
+		var job entity.DeletionJob
+		must(db.Where("scope=?", scope).Order("job_id DESC").Take(&job).Error)
+		replaced := uuid.NewString()
+		must(db.Model(&entity.DeletionJob{}).Where("job_id=?", job.JobID).Update("job_id", replaced).Error)
+		if open() == nil {
+			t.Fatalf("%s 域的任务数相同但删除意图不匹配，仍允许启动", scope)
+		}
+		must(db.Model(&entity.DeletionJob{}).Where("job_id=?", replaced).Update("job_id", job.JobID).Error)
+	}
 	must(open())
 	// 正常恢复没有清掉历史意图；再次恢复旧快照目标仍须被阻断。
 	must(db.Create(&entity.Account{ID: accountID, Nickname: "恢复测试账号"}).Error)

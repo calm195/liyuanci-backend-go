@@ -141,6 +141,9 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 	if check {
 		return nil
 	}
+	if e = scanDeletionJournal(ctx, db, r.journal, scope, cfg.Tasks.OperationTimeout, nil); e != nil {
+		return e
+	}
 	log.Info(
 		"树洞隐私进程启动完成",
 		zap.String("scope", scope),

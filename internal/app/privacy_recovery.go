@@ -96,48 +96,97 @@ func checkDeletionRecovery(ctx context.Context, db *gorm.DB, journal recoveryJou
 }
 
 func verifyDeletionRecovery(ctx context.Context, db *gorm.DB, journal recoveryJournal, scope, round string, timeout time.Duration) error {
-	// 即使账本文件整体丢失，也不能把零条返回当作从未受理过线上清理。
-	var expected, confirmed int64
-	if scope == "account" {
-		bounded, stop := context.WithTimeout(ctx, timeout)
-		defer stop()
-		if err := db.WithContext(bounded).Model(&entity.DeletionJob{}).Where("scope='account' AND online_cleanup").Count(&expected).Error; err != nil {
-			return command.ErrUnavailable
-		}
+	return scanDeletionJournal(ctx, db, journal, scope, timeout, func(ctx context.Context, in privacy.Intent, job entity.DeletionJob) error {
+		return verifyDeletionIntent(ctx, db, journal, in, job, round)
+	})
+}
+
+// deletionJobsForIntents 不按范围过滤查询，否则范围错误的同号任务会被误认为尚未重建。
+func deletionJobsForIntents(ctx context.Context, db *gorm.DB, ids []string) (map[string]entity.DeletionJob, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
+	var rows []entity.DeletionJob
+	if err := db.WithContext(ctx).
+		Select("job_id", "scope", "target_ref", "online_cleanup", "phase", "objects_verified", "recovery_round", "manifest_hash").
+		Where("job_id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, command.ErrUnavailable
+	}
+	jobs := make(map[string]entity.DeletionJob, len(rows))
+	for _, job := range rows {
+		jobs[job.JobID] = job
+	}
+	return jobs, nil
+}
+
+// scanDeletionJournal 按独立账本分页，逐项核对数据库任务。清理进程启动时只核对依据，
+// 允许账本领先业务快照，由恢复流程重建任务。放行读取与外发前还要逐项核验清理结果。
+func scanDeletionJournal(
+	ctx context.Context, db *gorm.DB, journal recoveryJournal, scope string, timeout time.Duration,
+	verify func(context.Context, privacy.Intent, entity.DeletionJob) error,
+) error {
+	const pageSize = 100
+	var matched int64
 	after := ""
 	for {
 		bounded, stop := context.WithTimeout(ctx, timeout)
-		intents, e := journal.AllIntents(bounded, after, 100)
+		intents, e := journal.AllIntents(bounded, after, pageSize)
 		stop()
 		if e != nil {
 			return e
 		}
+		ids := make([]string, 0, len(intents))
 		for _, in := range intents {
+			if in.ID <= after {
+				return command.ErrUnavailable
+			}
 			after = in.ID
+			if in.Scope == scope {
+				ids = append(ids, in.ID)
+			}
+		}
+		bounded, stop = context.WithTimeout(ctx, timeout)
+		jobs, err := deletionJobsForIntents(bounded, db, ids)
+		stop()
+		if err != nil {
+			return err
+		}
+		for _, in := range intents {
 			if in.Scope != scope {
 				continue
 			}
-			if in.OnlineCleanup && scope == "account" {
-				confirmed++
+			job, found := jobs[in.ID]
+			if found {
+				if job.Scope != scope || job.OnlineCleanup != in.OnlineCleanup ||
+					(job.TargetRef != nil && *job.TargetRef != in.Target) {
+					return command.ErrUnavailable
+				}
+				matched++
 			}
-			bounded, stop := context.WithTimeout(ctx, timeout)
-			err := verifyDeletionIntent(bounded, db, journal, in, round)
-			stop()
-			if err != nil {
-				return err
+			if verify != nil {
+				bounded, stop := context.WithTimeout(ctx, timeout)
+				err := verify(bounded, in, job)
+				stop()
+				if err != nil {
+					return err
+				}
 			}
 		}
-		if len(intents) < 100 {
-			if expected != confirmed {
-				return command.ErrUnavailable
-			}
-			return nil
+		if len(intents) < pageSize {
+			break
 		}
 	}
+	// 只统计已按唯一 ID 匹配的行，额外的账本意图不能抵消遗失的旧版账号或证据任务。
+	var expected int64
+	bounded, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
+	if err := db.WithContext(bounded).Model(&entity.DeletionJob{}).Where("scope=?", scope).Count(&expected).Error; err != nil || expected != matched {
+		return command.ErrUnavailable
+	}
+	return nil
 }
 
-func verifyDeletionIntent(ctx context.Context, db *gorm.DB, journal recoveryJournal, in privacy.Intent, round string) error {
+func verifyDeletionIntent(ctx context.Context, db *gorm.DB, journal recoveryJournal, in privacy.Intent, job entity.DeletionJob, round string) error {
 	scope := in.Scope
 	var n int64
 	if scope == "evidence" {
@@ -147,9 +196,9 @@ func verifyDeletionIntent(ctx context.Context, db *gorm.DB, journal recoveryJour
 	} else if scope == "account" {
 		var err error
 		if in.OnlineCleanup {
-			var job entity.DeletionJob
-			err = db.WithContext(ctx).Where("job_id=? AND scope='account' AND online_cleanup AND phase='completed' AND objects_verified", in.ID).Take(&job).Error
-			if err != nil || round != "" && (job.RecoveryRound == nil || *job.RecoveryRound != round) || privacy.CheckObjectRecovery(ctx, journal, in, job.ManifestHash) != nil {
+			if job.Phase != "completed" || !job.ObjectsVerified ||
+				(round != "" && (job.RecoveryRound == nil || *job.RecoveryRound != round)) ||
+				privacy.CheckObjectRecovery(ctx, journal, in, job.ManifestHash) != nil {
 				return command.ErrUnavailable
 			}
 		}
