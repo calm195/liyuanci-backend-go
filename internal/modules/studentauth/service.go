@@ -192,6 +192,7 @@ func safe(err error) error {
 		command.ErrMediaReviewPending,
 		command.ErrUnauthenticated,
 		command.ErrForbidden,
+		command.ErrVerificationRequired,
 		command.ErrNotFound,
 		command.ErrConflict,
 		command.ErrVersionConflict,

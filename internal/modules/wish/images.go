@@ -51,6 +51,11 @@ func (s *Service) SetImages(objects ImageObjects, scanner ImageScanner, avatars 
 	s.avatarReader = avatars
 }
 
+// ImagesEnabled 表示图片上传所需的存储和检测依赖均已装配。
+func (s *Service) ImagesEnabled() bool {
+	return s.imageObjects != nil && s.imageScanner != nil
+}
+
 // SetImageBudget 在应用监听前注入与悄悄话共享的图像处理预算。
 func (s *Service) SetImageBudget(budget *imageinput.ContentImageBudget) {
 	s.imageBudget = budget
@@ -76,7 +81,7 @@ func (s *Service) UploadImage(ctx context.Context, token, key, rid, media string
 	if !validCommandKey(key) {
 		return out, command.ErrInvalid
 	}
-	if s.imageObjects == nil || s.imageScanner == nil {
+	if !s.ImagesEnabled() {
 		return out, command.ErrUnavailable
 	}
 	var actor string

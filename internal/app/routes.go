@@ -33,34 +33,7 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		}
 	}))
 	if d.MediaUploads != nil {
-		uploads := *d.MediaUploads
-		uploads.ReserveStudent = s.auth.ReserveMediaUpload
-		uploads.Register(router, func(ctx context.Context, token, rid, scope string) error {
-			switch scope {
-			case "resource":
-				if s.adminResources == nil {
-					return command.ErrNotFound
-				}
-				_, err := s.adminResources.ReadSubmissionQR(ctx, token, rid, true)
-				return err
-			case "random_avatar":
-				return s.randomProfiles.AuthorizeAvatarUpload(ctx, token)
-			case "banner_asset":
-				if s.collectionEvents == nil {
-					return command.ErrNotFound
-				}
-				return s.collectionEvents.AuthorizeBannerUpload(ctx, token)
-			default:
-				me, err := s.auth.Current(ctx, token, rid)
-				if err != nil {
-					return err
-				}
-				if scope == "avatar" && (!s.avatars || !slices.Contains(me.AllowedActions, "putMeProfile")) {
-					return command.ErrForbidden
-				}
-				return nil
-			}
-		})
+		s.registerMediaUploads(router, d)
 	}
 	if d.Media != nil {
 		d.Media.register(router)
@@ -183,4 +156,48 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		return nil, e
 	}
 	return router, nil
+}
+
+func (s *serviceSet) registerMediaUploads(router *gin.Engine, d ServiceDependencies) {
+	uploads := *d.MediaUploads
+	// 运行依赖可能在注册路由后才完成装配。仅新签发检查用途，旧票据仍交给原上传命令核实。
+	uploads.ReserveStudent = func(ctx context.Context, token, rid, purpose, key string, expires time.Time) error {
+		switch purpose {
+		case "wish":
+			if s.wishes == nil || !s.wishes.ImagesEnabled() {
+				return command.ErrNotFound
+			}
+		case "whisper":
+			if d.PublicContent == nil || d.PublicContent.whispers == nil || !d.PublicContent.whispers.ImagesEnabled() {
+				return command.ErrNotFound
+			}
+		}
+		return s.auth.ReserveMediaUpload(ctx, token, rid, purpose, key, expires)
+	}
+	uploads.Register(router, func(ctx context.Context, token, rid, scope string) error {
+		switch scope {
+		case "resource":
+			if s.adminResources == nil {
+				return command.ErrNotFound
+			}
+			_, err := s.adminResources.ReadSubmissionQR(ctx, token, rid, true)
+			return err
+		case "random_avatar":
+			return s.randomProfiles.AuthorizeAvatarUpload(ctx, token)
+		case "banner_asset":
+			if s.collectionEvents == nil {
+				return command.ErrNotFound
+			}
+			return s.collectionEvents.AuthorizeBannerUpload(ctx, token)
+		default:
+			me, err := s.auth.Current(ctx, token, rid)
+			if err != nil {
+				return err
+			}
+			if scope == "avatar" && (!s.avatars || !slices.Contains(me.AllowedActions, "putMeProfile")) {
+				return command.ErrForbidden
+			}
+			return nil
+		}
+	})
 }

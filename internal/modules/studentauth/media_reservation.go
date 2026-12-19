@@ -10,6 +10,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
@@ -32,14 +33,31 @@ func (s *Service) ReserveMediaUpload(ctx context.Context, token, rid, purpose, k
 			return e
 		}
 		// 与注销同一账号锁，不能把签发与登记分到注销截点两侧。
-		owner, now, e := authorize(ctx, db, token)
+		owner, now, e := authorizeStudent(ctx, db, token)
 		if e != nil {
 			return e
 		}
 		if !expires.After(now) {
 			return command.ErrUnavailable
 		}
-		row := entity.StudentMediaReservation{ID: strings.TrimPrefix(key, "media-staging/"), OwnerID: owner, Purpose: purpose, UploadUntil: expires.UTC()}
+		// 首次签发与延长原键的写入期限都需复核处罚。头像不受内容发布认证策略影响。
+		muted, banned, e := command.StudentRestrictions(ctx, db, owner.ID, now)
+		if e != nil {
+			return e
+		}
+		if muted || banned {
+			return command.ErrForbidden
+		}
+		if purpose != "avatar" {
+			kind := publishingpolicy.Wish
+			if purpose == "whisper" {
+				kind = publishingpolicy.Whisper
+			}
+			if _, e = publishingpolicy.Admit(ctx, db, kind, owner.Verification); e != nil {
+				return e
+			}
+		}
+		row := entity.StudentMediaReservation{ID: strings.TrimPrefix(key, "media-staging/"), OwnerID: owner.ID, Purpose: purpose, UploadUntil: expires.UTC()}
 		// 原键重新签发只延长写入窗口；禁止把相同临时键转移给其他学生或用途。
 		result := db.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "id"}},

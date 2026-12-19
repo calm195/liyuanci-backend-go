@@ -99,9 +99,15 @@ func AuthorizeRead(ctx context.Context, db *gorm.DB, token string, timeout time.
 	return id, safe(err)
 }
 
-func authorize(ctx context.Context, db *gorm.DB, token string) (id string, now time.Time, err error) {
+func authorize(ctx context.Context, db *gorm.DB, token string) (string, time.Time, error) {
+	guard, now, err := authorizeStudent(ctx, db, token)
+	return guard.ID, now, err
+}
+
+// authorizeStudent 在账号锁内重验学生会话，返回同一时刻的认证状态用于写入授权。
+func authorizeStudent(ctx context.Context, db *gorm.DB, token string) (guard command.Guard, now time.Time, err error) {
 	if token == "" {
-		return "", now, command.ErrUnauthenticated
+		return guard, now, command.ErrUnauthenticated
 	}
 	hash := sha256.Sum256([]byte(token))
 	var refs []struct{ AccountID string }
@@ -110,17 +116,17 @@ func authorize(ctx context.Context, db *gorm.DB, token string) (id string, now t
 		Where("token_hash=? AND subject_kind='student'", hash[:]).
 		Find(&refs).
 		Error; e != nil {
-		return "", now, e
+		return guard, now, e
 	}
 	if len(refs) != 1 {
-		return "", now, command.ErrUnauthenticated
+		return guard, now, command.ErrUnauthenticated
 	}
 	var guards []command.Guard
 	if e := db.WithContext(ctx).Raw("SELECT * FROM public.lock_command_account(?)", refs[0].AccountID).Scan(&guards).Error; e != nil {
-		return "", now, e
+		return guard, now, e
 	}
 	if len(guards) != 1 || guards[0].Lifecycle != "active" {
-		return "", now, command.ErrUnauthenticated
+		return guard, now, command.ErrUnauthenticated
 	}
 	var sessions []struct {
 		AccountID string
@@ -134,17 +140,17 @@ func authorize(ctx context.Context, db *gorm.DB, token string) (id string, now t
 		Clauses(clause.Locking{Strength: "UPDATE"}).
 		Find(&sessions).
 		Error; e != nil {
-		return "", now, e
+		return guard, now, e
 	}
 	if e := databaseNow(ctx, db, &now); e != nil {
-		return "", now, e
+		return guard, now, e
 	}
 	if len(sessions) != 1 || sessions[0].AccountID != guards[0].ID || sessions[0].AuthEpoch != guards[0].AuthEpoch ||
 		sessions[0].RevokedAt != nil ||
 		!sessions[0].ExpiresAt.After(now) {
-		return "", now, command.ErrUnauthenticated
+		return guard, now, command.ErrUnauthenticated
 	}
-	return guards[0].ID, now, nil
+	return guards[0], now, nil
 }
 
 func projection(ctx context.Context, db *gorm.DB, id string, now time.Time) (Me, error) {
@@ -169,17 +175,11 @@ func projection(ctx context.Context, db *gorm.DB, id string, now time.Time) (Me,
 		out.IdentityTags.Grade = &grade
 	}
 	out.AllowedActions = []string{"deleteAuthSession"}
-	var restrictions int64
-	if e := db.WithContext(ctx).Model(&entity.Penalty{}).Where(
-		"account_id = ? AND action_kind IN ? AND revoked_at IS NULL AND starts_at <= ? AND (ends_at IS NULL OR ends_at > ?)",
-		id,
-		[]string{"mute", "ban"},
-		now,
-		now,
-	).Count(&restrictions).Error; e != nil {
+	muted, banned, e := command.StudentRestrictions(ctx, db, id, now)
+	if e != nil {
 		return Me{}, e
 	}
-	if restrictions > 0 {
+	if muted || banned {
 		out.Nickname = ""
 		out.PenaltyNotice = "当前账号交互权限受限"
 	} else {

@@ -537,6 +537,13 @@ func TestPostgresStudent(t *testing.T) {
 		id := strings.Repeat("a", 64)
 		key := "media-staging/" + id
 		until := time.Now().Add(3 * time.Minute).Truncate(time.Second)
+		if err := service.ReserveMediaUpload(ctx, person.Token, "unverified", "wish", key, until); !errors.Is(err, command.ErrVerificationRequired) {
+			t.Fatal("未认证预约应遵守心愿发布策略", err)
+		}
+		// 两人均满足发布资格，后续拒绝只能来自对象键的归属或用途冲突。
+		if err := db.Exec("UPDATE public.accounts SET verification='verified' WHERE id IN (?,?)", person.Me.ID, peer.Me.ID).Error; err != nil {
+			t.Fatal(err)
+		}
 		for _, at := range []time.Time{until.Add(-time.Minute), until, until.Add(-2 * time.Minute)} {
 			if err := service.ReserveMediaUpload(ctx, person.Token, "reserve", "wish", key, at); err != nil {
 				t.Fatal(err)

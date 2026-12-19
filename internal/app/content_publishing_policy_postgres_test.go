@@ -176,6 +176,10 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 	httpapi.RegisterWhisperImages(router, whispers, nil)
 	var picture bytes.Buffer
 	must(png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 40, 40))))
+	t.Run("学生配图直传签发与确认分别核验资格", func(t *testing.T) {
+		account, token := actor("", "unverified")
+		checkStudentImageAdmission(t, db, cfg, wishes, whispers, account, token, testconfig.ImageUploadFixture(picture.Bytes()))
+	})
 	wishInput := wish.ContentInput{Category: "help", Campus: "wushan", Body: "希望一起读书"}
 	postInput := whisper.ContentInput{Body: "今天读了一本书", Identity: whisper.IdentityInput{Mode: "anonymous"}}
 	_, err = wishes.Create(ctx, author, "default-wish", "", wishInput)
