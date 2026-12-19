@@ -619,15 +619,27 @@ func TestCrisisCare(t *testing.T) {
 				200,
 			)
 			if !falsePositive {
-				out = post(
-					path+"/actions",
-					operatorToken,
-					uuid.NewString(),
-					moderation.CrisisCommand{Action: "resolve", Reason: "合成结案", ExpectedVersion: out.Version},
-					200,
-				)
-				if out.Status != "resolved" {
-					t.Fatal("结案状态错误")
+				resolveKey := uuid.NewString()
+				resolve := moderation.CrisisCommand{Action: "resolve", Reason: "合成结案", ExpectedVersion: out.Version}
+				out = post(path+"/actions", operatorToken, resolveKey, resolve, 200)
+				replay = post(path+"/actions", operatorToken, resolveKey, resolve, 200)
+				if out.Status != "resolved" || replay.Status != out.Status || replay.Version != out.Version {
+					t.Fatal("结案或原键重放状态错误")
+				}
+				for _, action := range []string{"take_over", "follow_up", "resolve"} {
+					post(path+"/actions", operatorToken, uuid.NewString(), moderation.CrisisCommand{
+						Action: action, Reason: "合成终态处置", ExpectedVersion: out.Version,
+					}, 409)
+				}
+				post(path+"/resolve-false-positive", operatorToken, uuid.NewString(), moderation.CrisisCommand{
+					Reason: "合成终态改判", ExpectedVersion: out.Version,
+				}, 409)
+				detail, err := crisis.CrisisCase(ctx, operatorToken, "closed", out.ID)
+				must(err)
+				if detail.Status != out.Status || detail.Version != out.Version ||
+					count("public.content_restrictions", "source_ref=? AND kind='crisis' AND active", out.ID) != 1 ||
+					count("public.moderation_tasks", "content_id=?", original.ContentID) != 1 {
+					t.Fatal("结案后状态、隔离或复核队列发生变化")
 				}
 				continue
 			}

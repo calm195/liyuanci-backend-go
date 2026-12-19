@@ -946,7 +946,7 @@ func TestPostgresWhisperModeration(t *testing.T) {
 			map[string]any{"expected_version": c.Version, "action": "take_over", "reason": "合成接手"},
 			200,
 		)
-		request(
+		falsePositiveRaw := request(
 			"whisperAdminCrisisFalsePositive",
 			"POST",
 			"/admin/whispers/crises/"+c.ID+"/false-positive",
@@ -954,6 +954,10 @@ func TestPostgresWhisperModeration(t *testing.T) {
 			map[string]any{"expected_version": c.Version + 1, "reason": "合成误报"},
 			200,
 		)
+		must(json.Unmarshal(falsePositiveRaw, &cd))
+		if cd.Status != "false_positive" || cd.AllowedActions == nil || len(cd.AllowedActions) != 0 {
+			t.Fatal("误报后仍允许处置")
+		}
 		public := create("公开举报来源")
 		_, e = worker.Consume(ctx, event(public.ID))
 		must(e)
@@ -1032,6 +1036,46 @@ func TestPostgresWhisperModeration(t *testing.T) {
 		must(json.Unmarshal(crisisRaw, &c))
 		detailRaw = request("whisperAdminCrisisGet", "GET", "/admin/whispers/crises/"+c.ID, adminToken, nil, 200)
 		must(json.Unmarshal(detailRaw, &cd))
+
+		t.Run("结案保持隔离且仅原键可重放", func(t *testing.T) {
+			path := "/admin/whispers/crises/" + c.ID
+			action := func(name string, version int64, key string, status int) json.RawMessage {
+				return request("whisperAdminCrisisAct", "POST", path+"/actions", adminToken,
+					map[string]any{"action": name, "expected_version": version, "reason": "合成危机处置"}, status, key)
+			}
+			if cd.Status != "open" || len(cd.AllowedActions) != 2 {
+				t.Fatal("待处理案件缺少处置动作")
+			}
+			var result moderation.WhisperCrisisDetail
+			must(json.Unmarshal(action("take_over", c.Version, uuid.NewString(), 200), &result))
+			if result.Status != "in_progress" || len(result.AllowedActions) != 2 {
+				t.Fatal("接手后缺少处置动作")
+			}
+			version, key := result.Version, uuid.NewString()
+			action("take_over", version, uuid.NewString(), 409)
+			for range 2 {
+				must(json.Unmarshal(action("resolve", version, key, 200), &result))
+				if result.Status != "resolved" || result.Version != version+1 || result.AllowedActions == nil || len(result.AllowedActions) != 0 {
+					t.Fatal("结案或重放未返回终态及空动作")
+				}
+			}
+			before := task(public.ID)
+			for _, name := range []string{"take_over", "follow_up", "resolve"} {
+				action(name, result.Version, uuid.NewString(), 409)
+			}
+			request("whisperAdminCrisisFalsePositive", "POST", path+"/false-positive", adminToken,
+				map[string]any{"expected_version": result.Version, "reason": "合成终态改判"}, 409)
+			var detail moderation.WhisperCrisisDetail
+			must(json.Unmarshal(request("whisperAdminCrisisGet", "GET", path, adminToken, nil, 200), &detail))
+			var holds, resolutions int64
+			must(admin.Model(&entity.ContentRestriction{}).Where("source_ref=? AND kind='crisis' AND active", c.ID).Count(&holds).Error)
+			must(admin.Model(&entity.EvidenceAction{}).Where("case_id=? AND action='resolve'", detail.EvidenceScopeID).Count(&resolutions).Error)
+			after := task(public.ID)
+			if detail.Status != "resolved" || detail.Version != result.Version || detail.AllowedActions == nil || len(detail.AllowedActions) != 0 ||
+				holds != 1 || resolutions != 1 || before.ID != after.ID || before.Version != after.Version || before.Status != after.Status {
+				t.Fatal("终态详情、隔离、结案次数或复核队列发生变化")
+			}
+		})
 
 		request("whisperAdminReviewGet", "GET", "/admin/whispers/reviews/"+tb.ID, crisisToken, nil, 403)
 		request("whisperAdminCrisisGet", "GET", "/admin/whispers/crises/"+c.ID, reviewToken, nil, 403)

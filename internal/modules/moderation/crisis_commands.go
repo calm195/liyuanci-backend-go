@@ -23,6 +23,11 @@ type CrisisCommand struct {
 	ExpectedVersion int64  `json:"expected_version"`
 }
 
+// crisisClosed 在详情投影和新命令写入时统一判断终态。已受理的原键重放仍走授权及结果查询。
+func crisisClosed(status string) bool {
+	return status == "resolved" || status == "false_positive"
+}
+
 func (s *Service) crisisPreflight(ctx context.Context, token string) error {
 	return s.transaction(ctx, func(db *gorm.DB) error {
 		_, e := s.authorizeRoles(
@@ -166,7 +171,7 @@ func (s *Service) EscalateCrisis(ctx context.Context, token, key, rid, source, i
 		if e != nil {
 			return "", e
 		}
-		if c.Status == "false_positive" {
+		if crisisClosed(c.Status) {
 			return "", command.ErrConflict
 		}
 		if e = crisisAction(ctx, db, s.codec, c, tx.Actor().ID, "detected", in.Reason, tx.Now()); e != nil {
@@ -256,7 +261,7 @@ func (s *Service) ActOnCrisis(ctx context.Context, token, key, rid, id string, i
 		if e != nil {
 			return "", e
 		}
-		if c.Status == "false_positive" || c.Status == "resolved" {
+		if crisisClosed(c.Status) {
 			return "", command.ErrConflict
 		}
 		action, status := in.Action, c.Status

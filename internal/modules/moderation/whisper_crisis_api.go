@@ -164,7 +164,7 @@ func (s *Service) whisperCrisisDetail(ctx context.Context, db *gorm.DB, actor st
 	if e = decryptEvidence(ctx, s.codec, "crisis_body", item.ID, item.BodyCipher, &out.Body); e != nil {
 		return out, e
 	}
-	if c.Status != "false_positive" {
+	if !crisisClosed(c.Status) {
 		out.AllowedActions = []string{"whisperAdminCrisisAct", "whisperAdminCrisisFalsePositive"}
 	}
 	var actions []entity.EvidenceAction
@@ -349,7 +349,7 @@ func (s *Service) EscalateWhisperCrisis(ctx context.Context, token, key, rid, so
 		if e != nil {
 			return "", e
 		}
-		if c.Status == "false_positive" {
+		if crisisClosed(c.Status) {
 			return "", command.ErrConflict
 		}
 		if e = crisisAction(ctx, db, s.codec, c, tx.Actor().ID, "detected", in.Reason, tx.Now()); e != nil {
@@ -419,7 +419,7 @@ func (s *Service) ActOnWhisperCrisis(ctx context.Context, token, key, rid, id st
 		if e != nil {
 			return "", e
 		}
-		if c.Status == "false_positive" {
+		if crisisClosed(c.Status) {
 			return "", command.ErrConflict
 		}
 		status, action := c.Status, in.Action
