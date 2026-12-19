@@ -239,6 +239,24 @@ func TestPostgresCommunityGuideInteractions(t *testing.T) {
 	}
 	_, err = service.CommentLocation(ctx, another, "", guideID, root.ID)
 	expect(err, command.ErrNotFound)
+	history := historyReaderForTest(t, db, cfg, nil, nil)
+	checkWithdrawal := func(want bool) {
+		t.Helper()
+		item := history(t, student, "guide", root.ID)
+		if item.Status != "pending" || item.Body != in.Body || slices.Contains(item.AllowedActions, "withdraw") != want {
+			t.Fatal("攻略待审评论的撤回资格不符", item.Status, item.AllowedActions)
+		}
+	}
+	checkWithdrawal(true)
+	muteID := uuid.NewString()
+	must(db.Exec(`INSERT INTO public.penalties(id,account_id,level,action_kind,violation_ref,content_version,starts_at,ends_at,reason_ref)
+		VALUES (?,?,'general','mute',?,1,now()-interval '1 minute',now()-interval '1 minute'+interval '168 hours',?)`,
+		muteID, actor, uuid.NewString(), uuid.NewString()).Error)
+	checkWithdrawal(false)
+	_, err = service.WithdrawComment(ctx, student, "muted-withdraw", "", guideID, root.ID)
+	expect(err, command.ErrForbidden)
+	must(db.Model(&entity.Penalty{}).Where("id=?", muteID).Update("revoked_at", time.Now()).Error)
+	checkWithdrawal(true)
 	_, err = service.DecideComment(ctx, reviewer, "root-review", "", root.ID, guide.CommentDecision{Decision: "approve", ExpectedVersion: 1})
 	must(err)
 	score(103)

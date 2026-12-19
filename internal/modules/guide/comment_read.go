@@ -344,7 +344,7 @@ func commentReplyWindow(base *gorm.DB, target entity.CommunityGuideComment) ([]e
 }
 
 // HistoryComment 仅返回本人可读字段，标题取公开快照，隐藏和已失效引用不补正文。
-func HistoryComment(db *gorm.DB, owner, id string) (row entity.CommunityGuideComment, title string, visible, withdraw bool, err error) {
+func HistoryComment(db *gorm.DB, owner, id string, muted bool) (row entity.CommunityGuideComment, title string, visible, withdraw bool, err error) {
 	if err = db.Where("id=? AND author_id=?", id, owner).Take(&row).Error; err != nil {
 		return
 	}
@@ -353,7 +353,7 @@ func HistoryComment(db *gorm.DB, owner, id string) (row entity.CommunityGuideCom
 		err = e
 		return
 	}
-	withdraw = e == nil && (row.Status == "pending" || row.Status == "approved")
+	withdraw = e == nil && !muted && (row.Status == "pending" || row.Status == "approved")
 	if row.Status == "closed" {
 		row.Status, row.Body, row.Reason = "unavailable", "", ""
 		return

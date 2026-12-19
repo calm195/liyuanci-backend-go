@@ -351,20 +351,29 @@ func (e *Engine) authorize(db *gorm.DB, tx *Tx, d Definition, hash []byte) error
 
 // RequireOrdinary 复核新写入所需的发言资格，可在原回执查验之后调用。
 func (t *Tx) RequireOrdinary() error {
-	var count int64
-	if err := t.db.Model(&entity.Penalty{}).Where(
-		"account_id = ? AND action_kind IN ? AND revoked_at IS NULL AND starts_at <= ? AND (ends_at IS NULL OR ends_at > ?)",
-		t.actor.ID,
-		[]string{"mute", "ban"},
-		t.now,
-		t.now,
-	).Count(&count).Error; err != nil {
+	muted, banned, err := StudentRestrictions(t.db.Statement.Context, t.db, t.actor.ID, t.now)
+	if err != nil {
 		return err
 	}
-	if count != 0 {
+	if muted || banned {
 		return ErrForbidden
 	}
 	return nil
+}
+
+// StudentRestrictions 在调用方的事务和数据库时刻内核对禁言、封禁，供命令及动作投影共用。
+func StudentRestrictions(ctx context.Context, db *gorm.DB, id string, now time.Time) (muted, banned bool, err error) {
+	var kinds []string
+	if err := db.WithContext(ctx).Model(&entity.Penalty{}).Where(
+		"account_id = ? AND action_kind IN ? AND revoked_at IS NULL AND starts_at <= ? AND (ends_at IS NULL OR ends_at > ?)",
+		id,
+		[]string{"mute", "ban"},
+		now,
+		now,
+	).Distinct().Pluck("action_kind", &kinds).Error; err != nil {
+		return false, false, err
+	}
+	return slices.Contains(kinds, "mute"), slices.Contains(kinds, "ban"), nil
 }
 
 // LockPlan 在调用方现有事务中按统一锁序取得后台工作依赖；本函数不提交或决定业务资格。

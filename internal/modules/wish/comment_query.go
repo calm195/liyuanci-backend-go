@@ -108,7 +108,9 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 		if c.Status != "withdrawn" {
 			out.AllowedActions = []string{"wishCommentWithdraw"}
 		}
-		if !w.OperationalHidden && w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion && w.CommentsOpen {
+		// 关闭评论会停止新增与编辑，仍在当前心愿版本上的已公开评论保留原可见性。
+		currentParent := !w.OperationalHidden && w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion
+		if currentParent && w.CommentsOpen {
 			allowed, failure := wishCommentActorAllowed(ctx, db, c.AuthorID, w.OwnerID, now)
 			if failure != nil {
 				return Comment{}, failure
@@ -123,7 +125,7 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 			if allowed && (v.IdentityMode == nil || command.CommentExperience(ctx)) && c.Status != "withdrawn" {
 				out.AllowedActions = append(out.AllowedActions, "wishCommentUpdate")
 			}
-		} else if c.Status != "withdrawn" {
+		} else if c.Status != "withdrawn" && (!currentParent || c.Status != "published") {
 			out.Status = "context_changed"
 		}
 		var task entity.ModerationTask

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,6 +199,18 @@ func TestPostgresCommentCandidate(t *testing.T) {
 	dictionaryVersion := int64(1)
 	identity := whisper.IdentityInput{Mode: "semi", Tags: &whisper.Tags{Campus: "wushan"}, DictionaryVersion: &dictionaryVersion}
 	saveCtx := command.WithCommentSave(ctx, false)
+	history := historyReaderForTest(t, db, cfg, wishes, whispers)
+	assertScanning := func(t *testing.T, id, body string, version, parentVersion int64) {
+		t.Helper()
+		item := history(t, reader, "whisper", id)
+		if item.Status != "pending" || item.Body != body || item.Target == nil || item.Target.ID != postDraft.ID ||
+			item.Target.ContentVersion != version || !slices.Contains(item.AllowedActions, "edit") ||
+			!slices.Contains(item.AllowedActions, "withdraw") || slices.Contains(item.AllowedActions, "locate") {
+			t.Fatal("扫描中暖评的本人正文、版本或可用动作不符", item.Status, item.AllowedActions)
+		}
+		assertCandidateVisibility(t, whispers.CommentLocation, whispers.CommentThread, postDraft.ID, id, reader, author, "pending", version, parentVersion)
+	}
+	var publishedWishComment string
 	for _, kind := range []string{"wish_comment", "whisper_comment"} {
 		for _, decision := range []string{"approved", "rejected"} {
 			t.Run(kind+"/"+decision, func(t *testing.T) {
@@ -239,6 +252,7 @@ func TestPostgresCommentCandidate(t *testing.T) {
 					checkVisibility = func(state string) {
 						assertCandidateVisibility(t, whispers.CommentLocation, whispers.CommentThread, p.ID, id, reader, author, state, row.AcceptedContentVersion, p.ContentVersion)
 					}
+					assertScanning(t, id, body, row.AcceptedContentVersion, p.ContentVersion)
 					apply(t, whisperWorker.ProcessNext)
 				}
 				load := func() entity.ModerationTask {
@@ -263,6 +277,9 @@ func TestPostgresCommentCandidate(t *testing.T) {
 				}
 				if decision == "approved" {
 					checkVisibility("visible")
+					if kind == "wish_comment" {
+						publishedWishComment = id
+					}
 					if len(notices) != 0 {
 						t.Fatal("审核通过不应触发驳回通知")
 					}
@@ -305,6 +322,7 @@ func TestPostgresCommentCandidate(t *testing.T) {
 						if e != nil {
 							t.Fatal(e)
 						}
+						assertScanning(t, id, body, 2, p.ContentVersion)
 						apply(t, whisperWorker.ProcessNext)
 					}
 					second := load()
@@ -518,6 +536,40 @@ func TestPostgresCommentCandidate(t *testing.T) {
 			if saved["id"] == nil || replay["id"] != saved["id"] || replay["accepted_content_version"] != float64(1) {
 				t.Fatal("核实未返回同一回执")
 			}
+		}
+	})
+	t.Run("关评保留公开评论和定位但停止写入", func(t *testing.T) {
+		w, err := wishes.Detail(ctx, reader, "", wishDraft.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed, err := wishes.SetComments(ctx, author, uuid.NewString(), "", w.ID, w.Version, false)
+		if err != nil || closed.CommentsOpen {
+			t.Fatal("关评失败", err)
+		}
+		item := history(t, reader, "wish", publishedWishComment)
+		if item.Status != "published" || item.Body == "" || item.Target == nil || item.Target.ID != w.ID ||
+			!slices.Contains(item.AllowedActions, "locate") || slices.Contains(item.AllowedActions, "edit") {
+			t.Fatal("关评后应可定位但不可编辑", item.Status, item.AllowedActions)
+		}
+		assertCandidateVisibility(t, wishes.CommentLocation, wishes.CommentThread, w.ID, item.ID, reader, author, "visible", item.Target.ContentVersion, w.ContentVersion)
+		in := wish.CommentInput{
+			Body: "关闭后尝试发言", Identity: &identity, ExpectedProfileVersion: 1,
+			ExpectedPostVersion: closed.Version, ExpectedCommentsEpoch: closed.CommentsEpoch,
+		}
+		if _, err = wishes.SaveComment(saveCtx, reader, uuid.NewString(), "", w.ID, "", in); !errors.Is(err, command.ErrBlockedInteraction) {
+			t.Fatal("关评后不应允许新增评论", err)
+		}
+		in.ExpectedVersion = item.Version
+		if _, err = wishes.SaveComment(saveCtx, reader, uuid.NewString(), "", "", item.ID, in); !errors.Is(err, command.ErrBlockedInteraction) {
+			t.Fatal("关评后不应允许编辑", err)
+		}
+		if _, err = wishes.Withdraw(ctx, author, uuid.NewString(), "", w.ID, closed.Version); err != nil {
+			t.Fatal(err)
+		}
+		item = history(t, reader, "wish", publishedWishComment)
+		if item.Status != "unavailable" || item.Body != "" || item.Target != nil || slices.Contains(item.AllowedActions, "locate") {
+			t.Fatal("下架后仍能读取或定位原评论")
 		}
 	})
 }

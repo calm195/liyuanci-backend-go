@@ -39,8 +39,15 @@ type HistoryItem struct {
 	rank           int
 }
 
+// HistoryViewer 复用本次查询已核验的主体、处罚和数据库时间，避免逐条重查禁言状态。
+type HistoryViewer struct {
+	ID    string
+	Now   time.Time
+	Muted bool
+}
+
 // HistoryProjector 由各域在同一连接内重验本人权限并投影当前版本。
-type HistoryProjector func(context.Context, *gorm.DB, time.Time, string, string) (HistoryItem, error)
+type HistoryProjector func(context.Context, *gorm.DB, HistoryViewer, string) (HistoryItem, error)
 
 type historyPage struct {
 	Items   []HistoryItem     `json:"items"`
@@ -87,9 +94,9 @@ func (s *Service) CommentHistory(ctx context.Context, token, rid string, q Query
 			read := readers[src.name]
 			switch src.name {
 			case "course":
-				read = s.CourseComments().learningHistory(a.Muted)
+				read = s.CourseComments().learningHistory
 			case "offering":
-				read = s.learningHistory(a.Muted)
+				read = s.learningHistory
 			}
 			switch {
 			case read == nil:
@@ -168,8 +175,9 @@ func (src historySource) read(ctx context.Context, db *gorm.DB, a actor, point c
 		return nil, e
 	}
 	items := make([]HistoryItem, 0, len(keys))
+	viewer := HistoryViewer{ID: a.ID, Now: a.Now, Muted: a.Muted}
 	for _, key := range keys {
-		r, e := read(ctx, db, a.Now, a.ID, key.ID)
+		r, e := read(ctx, db, viewer, key.ID)
 		if e != nil {
 			return nil, e
 		}
@@ -185,46 +193,44 @@ func (src historySource) read(ctx context.Context, db *gorm.DB, a actor, point c
 	return items, nil
 }
 
-func (s *Service) learningHistory(muted bool) HistoryProjector {
-	return func(_ context.Context, db *gorm.DB, _ time.Time, owner, id string) (HistoryItem, error) {
-		var row commentRecord
-		var r HistoryItem
-		if e := s.commentRows(db).Where("id=? AND author_id=?", id, owner).Take(&row).Error; e != nil {
-			return r, e
-		}
-		receipt, e := s.commentReceipt(db, row)
-		if e != nil {
-			return r, e
-		}
-		r.Status, r.Body, r.Version, r.Reason = receipt.Status, receipt.Body, receipt.Version, receipt.Reason
-		if r.Status == "withdrawn" || r.Status == "removed" {
-			return r, nil
-		}
-		target := &HistoryTarget{}
-		if s.courseComments {
-			e = db.Raw("SELECT id,name AS title FROM public.learning_courses WHERE id=? AND enabled", row.CourseID).Take(target).Error
-		} else {
-			e = db.Raw("SELECT c.id,c.name AS title,o.id AS offering_id,t.name AS teacher_name,k.name AS college_name"+offeringJoins+" WHERE o.id=? AND "+activeOffering, row.OfferingID).Take(target).Error
-		}
-		if e != nil {
-			return r, e
-		}
-		r.Target = target
-		if r.Status == "published" {
-			r.AllowedActions = append(r.AllowedActions, "locate")
-		}
-		if r.Status == "pending" || r.Status == "published" {
-			r.AllowedActions = append(r.AllowedActions, "withdraw")
-		}
-		if r.Status == "rejected" && !muted {
-			var active int64
-			if e = s.commentRows(db).Where(s.subjectColumn()+"=? AND author_id=? AND status IN ('pending','published')", row.subjectID(), owner).Count(&active).Error; e != nil {
-				return r, e
-			}
-			if active == 0 {
-				r.AllowedActions = []string{"resubmit"}
-			}
-		}
+func (s *Service) learningHistory(_ context.Context, db *gorm.DB, viewer HistoryViewer, id string) (HistoryItem, error) {
+	var row commentRecord
+	var r HistoryItem
+	if e := s.commentRows(db).Where("id=? AND author_id=?", id, viewer.ID).Take(&row).Error; e != nil {
+		return r, e
+	}
+	receipt, e := s.commentReceipt(db, row)
+	if e != nil {
+		return r, e
+	}
+	r.Status, r.Body, r.Version, r.Reason = receipt.Status, receipt.Body, receipt.Version, receipt.Reason
+	if r.Status == "withdrawn" || r.Status == "removed" {
 		return r, nil
 	}
+	target := &HistoryTarget{}
+	if s.courseComments {
+		e = db.Raw("SELECT id,name AS title FROM public.learning_courses WHERE id=? AND enabled", row.CourseID).Take(target).Error
+	} else {
+		e = db.Raw("SELECT c.id,c.name AS title,o.id AS offering_id,t.name AS teacher_name,k.name AS college_name"+offeringJoins+" WHERE o.id=? AND "+activeOffering, row.OfferingID).Take(target).Error
+	}
+	if e != nil {
+		return r, e
+	}
+	r.Target = target
+	if r.Status == "published" {
+		r.AllowedActions = append(r.AllowedActions, "locate")
+	}
+	if r.Status == "pending" || r.Status == "published" {
+		r.AllowedActions = append(r.AllowedActions, "withdraw")
+	}
+	if r.Status == "rejected" && !viewer.Muted {
+		var active int64
+		if e = s.commentRows(db).Where(s.subjectColumn()+"=? AND author_id=? AND status IN ('pending','published')", row.subjectID(), viewer.ID).Count(&active).Error; e != nil {
+			return r, e
+		}
+		if active == 0 {
+			r.AllowedActions = []string{"resubmit"}
+		}
+	}
+	return r, nil
 }

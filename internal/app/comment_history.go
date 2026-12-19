@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -20,8 +19,8 @@ func (s *serviceSet) historyProvider(d ServiceDependencies, cfg ServiceConfig) f
 func (s *serviceSet) historyReaders(d ServiceDependencies, cfg ServiceConfig) map[string]resourceplaza.HistoryProjector {
 	readers := map[string]resourceplaza.HistoryProjector{}
 	if s.wishes != nil {
-		readers["wish"] = func(ctx context.Context, db *gorm.DB, now time.Time, owner, id string) (resourceplaza.HistoryItem, error) {
-			v, e := s.wishes.HistoryComment(ctx, db, now, owner, id)
+		readers["wish"] = func(ctx context.Context, db *gorm.DB, viewer resourceplaza.HistoryViewer, id string) (resourceplaza.HistoryItem, error) {
+			v, e := s.wishes.HistoryComment(ctx, db, viewer.Now, viewer.ID, id)
 			if e != nil {
 				return resourceplaza.HistoryItem{}, e
 			}
@@ -37,8 +36,8 @@ func (s *serviceSet) historyReaders(d ServiceDependencies, cfg ServiceConfig) ma
 		}
 	}
 	if d.PublicContent != nil && d.PublicContent.whispers != nil && d.PublicContent.whispers.CommentsEnabled() {
-		readers["whisper"] = func(ctx context.Context, db *gorm.DB, now time.Time, owner, id string) (resourceplaza.HistoryItem, error) {
-			v, e := d.PublicContent.whispers.HistoryComment(ctx, db, now, owner, id)
+		readers["whisper"] = func(ctx context.Context, db *gorm.DB, viewer resourceplaza.HistoryViewer, id string) (resourceplaza.HistoryItem, error) {
+			v, e := d.PublicContent.whispers.HistoryComment(ctx, db, viewer.Now, viewer.ID, id)
 			if e != nil {
 				return resourceplaza.HistoryItem{}, e
 			}
@@ -65,7 +64,7 @@ func ownerHistory(status string, version int64, body *string, visible *bool, act
 		r.Kind = "reply"
 	}
 	switch status {
-	case "review_pending", "pending", "pending_scan", "pending_review":
+	case "scanning", "review_pending", "pending", "pending_scan", "pending_review":
 		r.Status = "pending"
 	case "published":
 		if visible == nil || !*visible {
@@ -92,8 +91,8 @@ func ownerHistory(status string, version int64, body *string, visible *bool, act
 	return r
 }
 
-func guideHistory(_ context.Context, db *gorm.DB, _ time.Time, owner, id string) (resourceplaza.HistoryItem, error) {
-	v, title, visible, withdraw, e := guide.HistoryComment(db, owner, id)
+func guideHistory(_ context.Context, db *gorm.DB, viewer resourceplaza.HistoryViewer, id string) (resourceplaza.HistoryItem, error) {
+	v, title, visible, withdraw, e := guide.HistoryComment(db, viewer.ID, id, viewer.Muted)
 	if e != nil {
 		return resourceplaza.HistoryItem{}, e
 	}

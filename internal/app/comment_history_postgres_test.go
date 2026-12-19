@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/local"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
@@ -21,6 +22,45 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
+
+// historyReaderForTest 经真实聚合入口读取指定记录，核对当前会话下最终可见的正文和动作。
+func historyReaderForTest(t *testing.T, db *gorm.DB, cfg command.Config, wishes *wish.Service, whispers *whisper.Service) func(*testing.T, string, string, string) resourceplaza.HistoryItem {
+	t.Helper()
+	log := zap.NewNop()
+	seed := bytes.Repeat([]byte{42}, 32)
+	codec, err := securedata.New(local.Keys{Key: seed, Logger: log}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := resourceplaza.New(db, log, codec, resourceplaza.Config{Command: cfg, Key: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := httpapi.New(log, nil)
+	set := serviceSet{wishes: wishes}
+	deps := ServiceDependencies{PublicContent: &PublicContentOptions{whispers: whispers}}
+	httpapi.RegisterCommentHistory(router, svc, set.historyProvider(deps, ServiceConfig{GuideSubmissionsPaused: new(bool)}))
+	return func(t *testing.T, token, source, id string) resourceplaza.HistoryItem {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/me/comment-history?limit=20&source="+source, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var response struct {
+			Data struct{ Items []resourceplaza.HistoryItem }
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+			t.Fatal("评论历史响应错误", w.Code)
+		}
+		for _, item := range response.Data.Items {
+			if item.ID == id && item.Source == source {
+				return item
+			}
+		}
+		t.Fatal("评论历史缺少目标记录", source)
+		return resourceplaza.HistoryItem{}
+	}
+}
 
 // exerciseCommentHistory 复用已完成终审的两条心愿和两条暖评，补齐攻略、课程和任课记录。
 func exerciseCommentHistory(t *testing.T, db *gorm.DB, codec *securedata.Codec, cfg command.Config, wishes *wish.Service, whispers *whisper.Service, token string) {
@@ -101,7 +141,7 @@ func exerciseCommentHistory(t *testing.T, db *gorm.DB, codec *securedata.Codec, 
 		cursor = p.Next
 	}
 	original := readers["guide"]
-	readers["guide"] = func(_ context.Context, tx *gorm.DB, _ time.Time, _, _ string) (resourceplaza.HistoryItem, error) {
+	readers["guide"] = func(_ context.Context, tx *gorm.DB, _ resourceplaza.HistoryViewer, _ string) (resourceplaza.HistoryItem, error) {
 		return resourceplaza.HistoryItem{}, tx.Exec("SELECT 1/0").Error
 	}
 	first := read("")
@@ -116,7 +156,7 @@ func exerciseCommentHistory(t *testing.T, db *gorm.DB, codec *securedata.Codec, 
 
 func TestOwnerHistoryStates(t *testing.T) {
 	text := "本人正文"
-	for _, status := range []string{"pending_scan", "pending_review", "review_pending", "pending"} {
+	for _, status := range []string{"scanning", "pending_scan", "pending_review", "review_pending", "pending"} {
 		item := ownerHistory(status, 2, &text, nil, nil, resourceplaza.HistoryTarget{Title: "心愿"})
 		if item.Status != "pending" || item.Body != text {
 			t.Fatal("待审历史不可读", status)

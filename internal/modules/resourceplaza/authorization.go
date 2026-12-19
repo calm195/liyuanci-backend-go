@@ -119,16 +119,11 @@ func (s *Service) authorize(ctx context.Context, token string, admin, write, all
 					return command.ErrForbidden
 				}
 			} else {
-				var kinds []string
-				if e = db.Model(&entity.Penalty{}).Where(
-					"account_id=? AND action_kind IN ('ban','mute') AND revoked_at IS NULL AND starts_at<=? AND (ends_at IS NULL OR ends_at>?)",
-					a.ID,
-					now,
-					now,
-				).Pluck("action_kind", &kinds).Error; e != nil {
+				muted, banned, e := command.StudentRestrictions(ctx, db, a.ID, now)
+				if e != nil {
 					return e
 				}
-				if slices.Contains(kinds, "ban") {
+				if banned {
 					return command.ErrForbidden
 				}
 				g, _ := guard.Guard(a.ID)
@@ -137,7 +132,7 @@ func (s *Service) authorize(ctx context.Context, token string, admin, write, all
 				if !a.Verified && !history {
 					return command.ErrVerificationRequired
 				}
-				a.Muted = slices.Contains(kinds, "mute")
+				a.Muted = muted
 				if write && a.Muted && !allowMuted {
 					return command.ErrForbidden
 				}
