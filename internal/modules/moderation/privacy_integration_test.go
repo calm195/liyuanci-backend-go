@@ -304,7 +304,9 @@ func TestPrivacyDeletion(t *testing.T) {
 	}
 	drain := func(scope string, s *privacy.Service) {
 		t.Helper()
-		for i := 0; i < 20; i++ {
+		// 显式恢复会重新核验本用例前面所有账号的清单，按实际任务数预留最后一次空读。
+		pending := count(root, "public.deletion_jobs", "scope=? AND phase<>'completed'", scope)
+		for i := int64(0); i <= pending; i++ {
 			ok, e := s.ProcessNext(ctx, scope)
 			must(e)
 			if !ok {
@@ -327,6 +329,118 @@ func TestPrivacyDeletion(t *testing.T) {
 			t.Fatal("不是匿名处理中回执")
 		}
 		return out
+	}
+
+	for _, tc := range []struct {
+		name  string
+		size  int
+		first int
+	}{
+		{"双方互相应愿正序注销", 2, 0},
+		{"双方互相应愿逆序清理", 2, 1},
+		{"三人循环应愿同时注销", 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 每人发布一条心愿并为前一人应愿。首个清理任务要脱敏的对方还留有已还愿故事。
+			ids, tokens := make([]string, tc.size), make([]string, tc.size)
+			for i := range ids {
+				ids[i], tokens[i] = student()
+			}
+			var peer entity.Wish
+			for i, owner := range tokens {
+				helper := (i + 1) % tc.size
+				w := published(owner, true)
+				app, err := wishes.Apply(ctx, tokens[helper], uuid.NewString(), "apply", w.ID,
+					wish.ApplicationInput{Message: "合成留言", WishContentVersion: w.ContentVersion})
+				must(err)
+				scan("application", app.ID)
+				var a entity.Application
+				must(root.Where("id=?", app.ID).Take(&a).Error)
+				_, err = wishes.AcceptApplication(ctx, owner, uuid.NewString(), "accept", app.ID,
+					wish.AcceptInput{ExpectedVersion: a.Version, WishExpectedVersion: wr(w.ID).Version})
+				must(err)
+				if helper == tc.first {
+					_, err = wishes.Complete(ctx, owner, uuid.NewString(), "complete", w.ID, wr(w.ID).Version)
+					must(err)
+					_, err = wishes.SubmitStory(ctx, owner, uuid.NewString(), "story", w.ID,
+						wish.StoryInput{Body: "自己的故事合成个人姓名", WishExpectedVersion: wr(w.ID).Version})
+					must(err)
+					scan("story", w.ID)
+					peer = wr(w.ID)
+				}
+			}
+			receipts := make([]privacy.Accepted, tc.size)
+			if tc.size == 3 {
+				// 同时提交三份不同主体的注销命令，覆盖相邻账号与匹配资源交叉加锁。
+				start := make(chan struct{})
+				results := make(chan error, tc.size)
+				for i, token := range tokens {
+					go func() {
+						<-start
+						accepted, err := service.Request(ctx, token, uuid.NewString(), "delete",
+							privacy.DeletionInput{Confirmation: "delete_account", ExpectedVersion: 1})
+						receipts[i] = accepted
+						results <- err
+					}()
+				}
+				close(start)
+				for range tokens {
+					if err := <-results; err != nil {
+						t.Errorf("并发注销未受理 %v", err)
+					}
+				}
+				if t.Failed() {
+					t.FailNow()
+				}
+			} else {
+				for i, token := range tokens {
+					receipts[i] = request(token)
+				}
+			}
+			if count(root, "public.accounts", "id IN ? AND lifecycle='deleting'", ids) != int64(tc.size) {
+				t.Fatal("清理前应全部进入注销状态")
+			}
+			firstJob, _, _ := strings.Cut(receipts[tc.first].Receipt, ".")
+			force(firstJob)
+			processed, err := service.ProcessNext(ctx, "account")
+			if !processed || err != nil {
+				t.Fatalf("首项清理失败 %v", err)
+			}
+			after := wr(peer.ID)
+			if count(root, "public.accounts", "id=?", ids[tc.first]) != 0 ||
+				after.CurrentContentVersion != peer.CurrentContentVersion || after.CurrentStoryVersion != peer.CurrentStoryVersion ||
+				count(root, "public.privacy_holds", "target_id=? AND status='active'", peer.ID) == 0 {
+				t.Fatal("未清除首个账号，或为注销中的对方生成新稿或解除屏障")
+			}
+			var story entity.StoryVersion
+			must(root.Where("wish_id=? AND story_version=?", peer.ID, peer.CurrentStoryVersion).Take(&story).Error)
+			var envelope securedata.Envelope
+			must(json.Unmarshal(story.BodyCipher, &envelope))
+			body, err := codec.Decrypt(ctx, securedata.Binding{
+				Purpose: "story_content", ObjectID: peer.ID, Version: uint64(peer.CurrentStoryVersion),
+			}, envelope)
+			must(err)
+			defer clear(body)
+			if story.SourceMatchID != nil || story.PeerEpoch != nil || bytes.Contains(body, []byte("合成个人姓名")) {
+				t.Fatal("待删除故事仍含对端身份或匹配记录")
+			}
+			// 中途重建清理服务，必须能从原任务和原账本完成其余清理。
+			restarted, err := privacy.New(privacyDB, deps, codec, log, pc)
+			must(err)
+			drain("account", restarted)
+			for _, receipt := range receipts {
+				status, err := restarted.Status(ctx, "receipt", receipt.Receipt)
+				must(err)
+				if status.Status != "completed" || status.CompletionScope != "online" {
+					t.Fatal("循环应愿清理未完成线上核验")
+				}
+			}
+			if count(root, "public.accounts", "id IN ?", ids) != 0 ||
+				count(root, "public.matches", "requester_id IN ? OR helper_id IN ?", ids, ids) != 0 ||
+				count(root, "public.wishes", "owner_id IN ?", ids) != 0 {
+				t.Fatal("循环应愿清理残留")
+			}
+		})
 	}
 
 	t.Run("评论根作者注销清理收藏并脱敏幸存回复", func(t *testing.T) {

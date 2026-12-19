@@ -140,7 +140,7 @@ func (s *Service) prepareRedactions(ctx context.Context, in Intent) (out []redac
 	return
 }
 
-// applyRedactions 把所有旧原稿及扫描候选中的对方身份引用清除，并生成等待作者显式重提的新版本，不自动送审。
+// applyRedactions 清除旧原稿及扫描候选中的对方身份引用，仅为活跃作者生成等待显式重提的新版本。
 // 旧版本仅留不可公开的已脱敏作者内容，不留原应愿人标识；屏障仍等待新版本逐一审批。
 func (s *Service) applyRedactions(ctx context.Context, db *gorm.DB, rows []redaction) error {
 	for _, r := range rows {
@@ -152,8 +152,11 @@ func (s *Service) applyRedactions(ctx context.Context, db *gorm.DB, rows []redac
 			return command.ErrRetry
 		}
 		var a entity.Account
-		if e := db.Where("id=? AND lifecycle='active'", w.OwnerID).Take(&a).Error; e != nil {
+		if e := db.Select("lifecycle").Where("id=?", w.OwnerID).Take(&a).Error; e != nil {
 			return e
+		}
+		if a.Lifecycle != "active" && a.Lifecycle != "deleting" {
+			return command.ErrUnavailable
 		}
 		var old []entity.WishVersion
 		if e := db.Where("wish_id=?", w.ID).Find(&old).Error; e != nil {
@@ -195,6 +198,11 @@ func (s *Service) applyRedactions(ctx context.Context, db *gorm.DB, rows []redac
 		if e := db.Exec("UPDATE public.moderation_tasks SET reason=NULL,revision_suggestion=NULL,decision=NULL WHERE id IN ("+taskSub+")", w.ID).
 			Error; e != nil {
 			return e
+		}
+		// 双方均已注销时仍须先完成历史脱敏。对方的屏障和清理任务独立生效，
+		// 不能等待对方重新活跃，也不能再为其创建待提交内容。
+		if a.Lifecycle == "deleting" {
+			continue
 		}
 		next := w.CurrentContentVersion + 1
 		raw, e := s.encrypt(ctx, "wish_content", w.ID, next, r.content)
