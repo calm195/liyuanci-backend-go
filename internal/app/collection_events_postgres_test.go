@@ -223,6 +223,15 @@ func TestPostgresCollectionEvents(t *testing.T) {
 		!first.AcceptedAt.Equal(second.AcceptedAt) || first.Status != "pending" {
 		t.Fatal("重复提交未取得同一回执", results)
 	}
+	// 首次提交已落库，核实请求再遇网关错误时，客户端仍须沿用最初的键。
+	verified, err := service.Submit(ctx, author, sameKey, "", event.ID, body)
+	must(err)
+	single, err := service.MyGroups(ctx, author, "", "", 1)
+	must(err)
+	if verified.ID != first.ID || verified.ReceiptNo != first.ReceiptNo ||
+		len(single.Items) != 1 || single.Items[0].EventID != event.ID || single.Items[0].Count != 1 {
+		t.Fatal("同一投稿多次核实后未保留唯一稿件和原回执")
+	}
 	_, err = service.MySubmission(ctx, outsider, "", first.ID)
 	expect(err, command.ErrNotFound)
 	extra, err := service.Submit(ctx, author, uuid.NewString(), "", event.ID, body)
