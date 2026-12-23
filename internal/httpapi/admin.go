@@ -273,6 +273,11 @@ func idempotency(c *gin.Context) (string, bool) {
 }
 
 func adminResult(c *gin.Context, status int, data any) {
+	if status >= 200 && status < 300 && command.TaskBoxReadV2(c.Request.Context()) {
+		c.Header("X-Task-Box-Read-Version", "2")
+		c.Header("Cache-Control", "private, no-store")
+		c.Writer.Header().Add("Access-Control-Expose-Headers", "X-Task-Box-Read-Version")
+	}
 	c.JSON(status, gin.H{"code": 0, "message": "成功", "data": data, "request_id": c.GetString("request_id")})
 }
 
@@ -369,6 +374,12 @@ func adminError(c *gin.Context, err error) {
 		status, code = 409, "BLOCKED_INTERACTION"
 	case errors.Is(err, command.ErrReviewPending):
 		status, code = 409, "REVIEW_PENDING"
+	case errors.Is(err, command.ErrTaskBoxAlreadyCreated):
+		status, code, message = 409, "TASK_BOX_ALREADY_CREATED", command.ErrTaskBoxAlreadyCreated.Error()
+	case errors.Is(err, command.ErrTaskBoxCardLimit):
+		status, code, message = 409, "TASK_BOX_CARD_LIMIT", command.ErrTaskBoxCardLimit.Error()
+	case errors.Is(err, command.ErrTaskBoxAlreadyEnabled):
+		status, code, message = 409, "TASK_BOX_ALREADY_ENABLED", command.ErrTaskBoxAlreadyEnabled.Error()
 	case errors.Is(err, adminauth.ErrConflict):
 		status, code = 409, "STATE_CONFLICT"
 	case errors.Is(err, command.ErrIdempotencyConflict):

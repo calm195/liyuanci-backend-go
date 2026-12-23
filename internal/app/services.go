@@ -73,6 +73,7 @@ type ServiceDependencies struct {
 
 // ServiceConfig 显式启用各业务模块并传入各自技术预算和用途密钥。
 type ServiceConfig struct {
+	TaskBox                command.TaskBoxPauses
 	CollectionEvents       *collectionevent.Config
 	GuideSubmissionsPaused *bool
 	// Resources 显式启用认证资料与后台维护入口。

@@ -25,10 +25,39 @@ type WishImageAPI interface {
 
 // WishIdentityCapability 将新客户端能力传入领域投影，旧客户端不获得半匿名作者结构。
 func WishIdentityCapability() gin.HandlerFunc {
+	return WishIdentityWithTaskBox(command.TaskBoxPauses{})
+}
+
+// WishIdentityWithTaskBox 先注入服务端应急开关，再校验客户端协议声明。
+func WishIdentityWithTaskBox(pauses command.TaskBoxPauses) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		versions := c.Request.Header.Values("X-Task-Box-Version")
+		read := c.Request.Header.Values("X-Task-Box-Read-Version")
+		if len(versions) > 1 || len(versions) == 1 && versions[0] != "1" ||
+			len(read) > 1 || len(read) == 1 && (len(versions) != 1 || read[0] != "2" || c.Request.Method != http.MethodGet) {
+			adminError(c, command.ErrInvalid)
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(wish.WithTaskBoxCapability(command.WithTaskBoxPauses(c.Request.Context(), pauses), len(versions) == 1))
 		c.Request = c.Request.WithContext(wish.WithIdentityCapability(c.Request.Context(), c.GetHeader("X-Wish-Identity-Version") == "2" || strings.HasPrefix(c.Request.URL.Path, "/api/v1/admin/")))
+		if len(read) == 1 && taskBoxReadPath(c.FullPath()) {
+			c.Request = c.Request.WithContext(command.WithTaskBoxReadV2(c.Request.Context()))
+		}
 		c.Next()
 	}
+}
+
+// taskBoxReadPath 防止无关模块错误确认任务盒能力。
+func taskBoxReadPath(path string) bool {
+	switch strings.TrimPrefix(path, "/api/v1") {
+	case "/wishes", "/wishes/:id", "/me/wishes", "/me/wishes/:id",
+		"/task-box-categories", "/task-box-events", "/task-box-events/:id", "/task-box-events/history",
+		"/me/task-boxes", "/me/task-boxes/home", "/me/task-box-tasks/:id", "/wishes/:id/task-box-tasks",
+		"/admin/task-box-events", "/admin/task-box-events/:id/history", "/admin/task-box-reviews":
+		return true
+	}
+	return strings.HasPrefix(path, "/api/v1/admin/task-box-events/:id/wishes")
 }
 
 // RegisterWishImages 注册有界上传及逐次复核可见性的图片读取。

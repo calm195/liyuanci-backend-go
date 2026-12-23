@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ func main() {
 
 func run() error {
 	path := flag.String("config", "configs/development.yaml", "公共配置旁的私有环境YAML")
+	devStatus := flag.Bool("dev-status", false, "只读开发库的任务积压和消费回执")
 	offline := flag.Bool("check-config", false, "只验证配置，不连接数据库或供应商")
 	check := flag.Bool("check", false, "验证依赖，不消费任务")
 	recoverOnly := flag.Bool("recover", false, "只恢复账号或证据删除，完成前不得开放读取和外发")
@@ -31,6 +33,16 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *devStatus {
+		if *check || *offline || *recoverOnly || *kind != "content" {
+			return fmt.Errorf("开发巡检仅用于独立的内容处理检查")
+		}
+		status, err := app.ReadDevelopmentStatus(ctx, *path)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(status)
+	}
 	return app.RunWorker(ctx, app.WorkerOptions{
 		ConfigFile:  *path,
 		Kind:        *kind,

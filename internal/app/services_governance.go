@@ -19,6 +19,9 @@ func (s *serviceSet) buildResources(d ServiceDependencies, cfg ServiceConfig) er
 	if cfg.Resources != nil {
 		resourceConfig := *cfg.Resources
 		resourceConfig.SubmissionQRObjects = d.Objects
+		if s.wishes != nil {
+			resourceConfig.TaskBoxHistory = s.wishes.PublishedTaskBoxHistory
+		}
 		if resourceConfig.CheckLearningText == nil {
 			resourceConfig.CheckLearningText, resourceConfig.CheckLearningRules = learningPublicCheck(d.PublicText)
 		}

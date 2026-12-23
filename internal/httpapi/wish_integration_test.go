@@ -162,6 +162,11 @@ func TestPostgresWishHTTP(t *testing.T) {
 		t.Fatal(updated.Code, updated.Body.String())
 	}
 	submitted := perform("POST", path+"/submit-review", "submit", `{"expected_version":2,"content_version":2}`, false)
+	for _, rec := range []*httptest.ResponseRecorder{first, replay, updated, submitted} {
+		if strings.Contains(rec.Body.String(), "task_box_event_id") || strings.Contains(rec.Body.String(), `"body"`) {
+			t.Fatal("普通回执不应包含活动或正文")
+		}
+	}
 	if submitted.Code != 202 {
 		t.Fatal(submitted.Code, submitted.Body.String())
 	}

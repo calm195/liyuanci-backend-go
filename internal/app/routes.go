@@ -24,7 +24,7 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 	}
 	router := httpapi.New(d.Logger, d.Ready)
 	router.Use(middleware...)
-	router.Use(httpapi.WishIdentityCapability())
+	router.Use(httpapi.WishIdentityWithTaskBox(cfg.TaskBox))
 	router.Use(httpapi.CommentExperience(d.Objects, func() httpapi.CommentSwitches {
 		return httpapi.CommentSwitches{
 			Wish:    s.wishes != nil && d.PublicContent != nil && d.PublicContent.whispers != nil,
@@ -95,6 +95,7 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		}
 		httpapi.RegisterWishSupport(router, s.wishes.SetSupport)
 		httpapi.RegisterWishComments(router, s.wishes)
+		httpapi.RegisterTaskBox(router, s.wishes)
 		httpapi.RegisterCommentIdentities(router, s.wishes)
 		if e = httpapi.RegisterWishes(router, s.wishes); e != nil {
 			return nil, e
@@ -160,6 +161,9 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 
 func (s *serviceSet) registerMediaUploads(router *gin.Engine, d ServiceDependencies) {
 	uploads := *d.MediaUploads
+	if s.wishes != nil {
+		uploads.CheckBox = s.wishes.CheckBoxImage
+	}
 	// 运行依赖可能在注册路由后才完成装配。仅新签发检查用途，旧票据仍交给原上传命令核实。
 	uploads.ReserveStudent = func(ctx context.Context, token, rid, purpose, key string, expires time.Time) error {
 		switch purpose {

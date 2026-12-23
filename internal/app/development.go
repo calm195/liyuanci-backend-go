@@ -39,6 +39,7 @@ const (
 
 // DevelopmentSettings 是统一业务配置向本地适配器投影的运行参数，不提供独立YAML入口。
 type DevelopmentSettings struct {
+	TaskBox                                                                     config.TaskBoxPauses
 	CollectionEvents                                                            collectionevent.Config
 	PauseGuideSubmissions, PauseCommunityVisibility                             bool
 	WeChatMedia                                                                 config.WeChatMedia
@@ -60,6 +61,7 @@ type DevelopmentSettings struct {
 func developmentSettings(app config.Config) (DevelopmentSettings, error) {
 	b, r := app.Business, app.Business.Runtime
 	cfg := DevelopmentSettings{
+		TaskBox:                  b.TaskBox,
 		CollectionEvents:         collectionevent.Config{ExternalDomains: b.EventExternalDomains, PauseSubmissions: b.PauseEventSubmissions},
 		PauseGuideSubmissions:    b.PauseGuideSubmissions,
 		PauseCommunityVisibility: r.PauseCommunityVisibility,
@@ -318,6 +320,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 	}, ServiceConfig{
 		CollectionEvents:       &cfg.CollectionEvents,
 		GuideSubmissionsPaused: &cfg.PauseGuideSubmissions,
+		TaskBox:                command.TaskBoxPauses(cfg.TaskBox),
 		Privacy:                accountCfg, EvidenceDeletion: evidenceCfg,
 		Crisis:     crisisConfig,
 		Moderation: moderationConfig,

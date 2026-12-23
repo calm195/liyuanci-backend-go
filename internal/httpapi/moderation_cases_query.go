@@ -24,6 +24,12 @@ func moderationCasesQuery(c *gin.Context) (moderation.CaseQuery, bool) {
 		}
 		value := list[0]
 		switch key {
+		case "count_only":
+			if value != "1" {
+				adminError(c, command.ErrInvalid)
+				return q, false
+			}
+			q.CountOnly = true
 		case "q":
 			q.Q = value
 		case "status":

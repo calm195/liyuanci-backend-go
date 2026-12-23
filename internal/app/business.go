@@ -185,6 +185,7 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 	}, ServiceConfig{
 		CollectionEvents:       &collectionevent.Config{ExternalDomains: cfg.EventExternalDomains, PauseSubmissions: cfg.PauseEventSubmissions},
 		GuideSubmissionsPaused: &cfg.PauseGuideSubmissions,
+		TaskBox:                command.TaskBoxPauses(cfg.TaskBox),
 
 		Auth: studentauth.Config{
 			ProfileGrades: businessGrades{cfg.Runtime}.options,

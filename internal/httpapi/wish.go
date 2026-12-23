@@ -47,11 +47,7 @@ func RegisterWishCreation(r *gin.Engine, service WishCreator) error {
 			adminError(c, err)
 			return
 		}
-		// 只投影当前已实现能力；编辑、送审、上架尚未装配，不能因创建成功向客户端授予动作。
-		adminResult(c, http.StatusCreated, gin.H{
-			"id": out.ID, "version": out.Version, "content_version": out.ContentVersion,
-			"current_state": out.State, "allowed_actions": []string{},
-		})
+		wishMutationResult(c, http.StatusCreated, out)
 	})
 	return nil
 }
@@ -115,7 +111,7 @@ func readWishJSON(c *gin.Context, allowed []string) (data []byte, fields map[str
 func decodeWishInput(c *gin.Context) (out wish.ContentInput, err error) {
 	data, fields, err := readWishJSON(c, []string{
 		"category", "body", "campus", "identity_tags", "identity_tags_from_profile", "identity_dictionary_version",
-		"reward_method", "title", "reward_text", "duration_days", "image_ids", "identity_mode", "topics", "title_topics",
+		"task_box_event_id", "expected_task_box_event_version", "reward_method", "title", "reward_text", "duration_days", "image_ids", "identity_mode", "topics", "title_topics",
 	})
 	if err != nil {
 		return out, err

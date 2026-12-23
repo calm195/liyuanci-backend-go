@@ -131,6 +131,10 @@ func (m *wechatMedia) checkGuide(ctx context.Context, account, reservation strin
 }
 
 func (m *wechatMedia) checkWish(ctx context.Context, account, reservation string, scene int, image []byte) error {
+	if strings.HasPrefix(reservation, "task_box:") {
+		// 反馈附件在确认时读取最新检测结果，不写入普通心愿配图表。
+		return m.check(ctx, account, reservation, scene, image)
+	}
 	// 复用旧心愿的任务键和回调结果，切换前已预约的图片可以用原键续办。
 	return m.checkImage(ctx, account, reservation, scene, image, &mediaReviewTarget{kind: "wish", Owner: account, Image: reservation})
 }

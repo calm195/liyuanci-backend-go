@@ -10,6 +10,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/workrunner"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/matchmaking"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
@@ -67,7 +68,8 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	}
 	analyzer := local.Analyzer{Logger: logger}
 	scanner, err := moderation.NewWorker(db, logger, codec, analyzer, moderation.WorkerConfig{
-		Care: resources.Care,
+		TaskBox: command.TaskBoxPauses(cfg.TaskBox),
+		Care:    resources.Care,
 		Consumer: durable.ConsumerConfig{
 			Timeout:     5 * time.Second,
 			LockTimeout: time.Second,
@@ -101,6 +103,16 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		return e
 	}
 	defer autoRunner.Close()
+	boxRunner, e := workrunner.OpenDatabase(ctx, chat.TaskBoxNoticeWorker{DB: db, Paused: cfg.TaskBox.PauseNotices}, logger, time.Second, 20*time.Second)
+	if e != nil {
+		return e
+	}
+	defer boxRunner.Close()
+	screenRunner, e := workrunner.OpenDatabase(ctx, moderation.TaskBoxScreening{DB: db, Codec: codec}, logger, time.Second, 20*time.Second)
+	if e != nil {
+		return e
+	}
+	defer screenRunner.Close()
 	logger.Info(
 		"开发内容工作进程启动完成",
 		zap.Bool("manual_review", true),

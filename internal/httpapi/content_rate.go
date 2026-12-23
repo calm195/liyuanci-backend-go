@@ -60,7 +60,8 @@ func contentCounter(method, path string, read, export ContentCounter) (ContentCo
 		switch path {
 		case "/api/v1/wishes/:id/comments/:root_id", "/api/v1/whispers/posts/:post_id/comments/:root_id", "/api/v1/guides/:id/comments/:comment_id":
 			return read, false
-		case "/api/v1/wishes", "/api/v1/stories", "/api/v1/whispers/posts", "/api/v1/content/hot", "/api/v1/content/hashtags",
+		case "/api/v1/task-box-categories", "/api/v1/me/task-boxes/home", "/api/v1/me/task-box-tasks/:id", "/api/v1/wishes/:id/task-box-tasks",
+			"/api/v1/wishes", "/api/v1/stories", "/api/v1/whispers/posts", "/api/v1/content/hot", "/api/v1/content/hashtags",
 			"/api/v1/wishes/:id", "/api/v1/stories/:id", "/api/v1/whispers/posts/:post_id", "/api/v1/wishes/:id/comments", "/api/v1/whispers/posts/:post_id/comments", "/api/v1/me/favorites", "/api/v1/me/notifications/summary",
 			"/api/v1/whispers/posts/:post_id/share-code":
 			return read, false

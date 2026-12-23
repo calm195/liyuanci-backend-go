@@ -46,6 +46,7 @@ type MediaUploadStore interface {
 type MediaUploads struct {
 	// PreparationDisabled 停止新签发，仍允许确认既有预约。
 	PreparationDisabled bool
+	CheckBox            func(context.Context, string, string) error
 	ReserveStudent      func(context.Context, string, string, string, string, time.Time) error
 	Store               MediaUploadStore
 	Key                 []byte
@@ -72,6 +73,7 @@ type mediaUploadRoute struct {
 	Limit int64
 }
 
+var boxImageID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var randomAvatarReplaceUpload = regexp.MustCompile(`^/api/v1/admin/random-profiles/avatars/[0-9a-f-]{36}/image$`)
 
 const bannerAssetUploadPath = "/api/v1/admin/home/banner-assets"
@@ -88,6 +90,8 @@ func mediaUploadTarget(method, target string) mediaUploadRoute {
 		return mediaUploadRoute{}
 	}
 	switch path {
+	case "/api/v1/task-box-feedback-images":
+		return mediaUploadRoute{"student", "task_version", wish.ImageMaxBytes}
 	case "/api/v1/wish-images":
 		return mediaUploadRoute{"student", "", wish.ImageMaxBytes}
 	case whisperImageUploadPath:
@@ -124,6 +128,12 @@ func validMediaVersion(value string, allowZero bool) bool {
 func (route mediaUploadRoute) valid(input mediaUploadInput) bool {
 	if route.Scope == "" || input.Size < 1 || input.Size > route.Limit || !cleanUploadName(input.Name) {
 		return false
+	}
+	if route.Field == "task_version" {
+		id, version, ok := strings.Cut(input.FormValue, ":")
+		if !ok || !validMediaVersion(version, false) || !boxImageID.MatchString(id) {
+			return false
+		}
 	}
 	if route.Field == "expected_version" && !validMediaVersion(input.FormValue, false) ||
 		route.Field == "name" && (strings.TrimSpace(input.FormValue) == "" || len(input.FormValue) > 1024) ||
@@ -220,6 +230,16 @@ func (u MediaUploads) prepare(c *gin.Context, authorize func(context.Context, st
 		switch input.Target {
 		case "/api/v1/me/avatar":
 			purpose = "avatar"
+		case "/api/v1/task-box-feedback-images":
+			purpose = "task_box_feedback"
+			if u.CheckBox == nil {
+				adminError(c, command.ErrUnavailable)
+				return
+			}
+			if err = u.CheckBox(c.Request.Context(), token, input.FormValue); err != nil {
+				adminError(c, err)
+				return
+			}
 		case whisperImageUploadPath:
 			purpose = "whisper"
 		}
@@ -303,7 +323,13 @@ func (u MediaUploads) confirm(c *gin.Context, ticket string, authorize func(cont
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	defer func() { clear(body.Bytes()) }()
-	if route.Field != "" {
+	if route.Field == "task_version" {
+		id, version, _ := strings.Cut(signed.FormValue, ":")
+		err = writer.WriteField("task_id", id)
+		if err == nil {
+			err = writer.WriteField("expected_version", version)
+		}
+	} else if route.Field != "" {
 		err = writer.WriteField(route.Field, signed.FormValue)
 	}
 	if err == nil {

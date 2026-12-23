@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 
@@ -76,7 +77,7 @@ func RegisterWishes(r *gin.Engine, service WishesAPI) error {
 			"identity_tags",
 			"identity_tags_from_profile",
 			"identity_dictionary_version",
-			"reward_method", "title", "reward_text",
+			"task_box_event_id", "expected_task_box_event_version", "reward_method", "title", "reward_text",
 			"duration_days", "image_ids", "identity_mode", "topics", "title_topics",
 			"refresh_expiry",
 			"expected_version",
@@ -86,14 +87,14 @@ func RegisterWishes(r *gin.Engine, service WishesAPI) error {
 			return
 		}
 		defer clear(data)
-		for _, name := range []string{"category", "body", "campus", "refresh_expiry", "expected_version"} {
+		for _, name := range []string{"category", "body", "campus", "expected_version"} {
 			if fields[name] == nil {
 				adminError(c, command.ErrInvalid)
 				return
 			}
 		}
 		var in wish.UpdateInput
-		if json.Unmarshal(data, &in) != nil || in.ExpectedVersion < 1 {
+		if json.Unmarshal(data, &in) != nil || in.ExpectedVersion < 1 || (in.Category != "task_box" && fields["refresh_expiry"] == nil) {
 			adminError(c, command.ErrInvalid)
 			return
 		}
@@ -252,21 +253,21 @@ func RegisterWishes(r *gin.Engine, service WishesAPI) error {
 }
 
 func wishMutationResult(c *gin.Context, status int, out wish.CreatedDraft) {
-	adminResult(
-		c,
-		status,
-		gin.H{
-			"id":              out.ID,
-			"version":         out.Version,
-			"content_version": out.ContentVersion,
-			"current_state":   out.State,
-			"allowed_actions": []string{},
-		},
-	)
+	data := gin.H{
+		"id":              out.ID,
+		"version":         out.Version,
+		"content_version": out.ContentVersion,
+		"current_state":   out.State,
+		"allowed_actions": []string{},
+	}
+	if out.TaskBoxEventID != nil {
+		data["task_box_event_id"] = *out.TaskBoxEventID
+	}
+	adminResult(c, status, data)
 }
 
 func wishQuery(c *gin.Context, own bool) (wish.Query, error) {
-	allowed := []string{"cursor", "limit", "category", "campus", "sort", "keyword"}
+	allowed := []string{"cursor", "limit", "category", "task_box_event_id", "task_box_category", "campus", "sort", "keyword"}
 	if own {
 		allowed = []string{"cursor", "limit", "state"}
 	}
@@ -275,7 +276,11 @@ func wishQuery(c *gin.Context, own bool) (wish.Query, error) {
 
 func wishPageQuery(c *gin.Context, allowed []string, maxLimit int) (q wish.Query, err error) {
 	q.Limit = 20
-	for name, values := range c.Request.URL.Query() {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return q, command.ErrInvalid
+	}
+	for name, values := range query {
 		if !slices.Contains(allowed, name) || len(values) != 1 || values[0] == "" {
 			return q, command.ErrInvalid
 		}
@@ -284,6 +289,8 @@ func wishPageQuery(c *gin.Context, allowed []string, maxLimit int) (q wish.Query
 	q.Sort = c.Query("sort")
 	q.Keyword = c.Query("keyword")
 	q.Category = c.Query("category")
+	q.TaskBoxEventID = c.Query("task_box_event_id")
+	q.TaskBoxCategory = c.Query("task_box_category")
 	q.Campus = c.Query("campus")
 	q.State = wish.State(c.Query("state"))
 	if raw, ok := c.GetQuery("limit"); ok {

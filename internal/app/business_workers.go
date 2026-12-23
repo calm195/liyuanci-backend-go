@@ -11,6 +11,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/workrunner"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/matchmaking"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
@@ -110,6 +111,7 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 			r.codec,
 			local.Analyzer{Logger: log},
 			moderation.WorkerConfig{
+				TaskBox:         command.TaskBoxPauses(c.TaskBox),
 				Consumer:        durable.ConsumerConfig(c.Runtime.Tasks.Consumer),
 				AnalysisTimeout: c.Runtime.Tasks.AnalysisTimeout,
 				Care:            catalog.Care,
@@ -142,6 +144,16 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 			return e
 		}
 		defer autoRunner.Close()
+		boxRunner, e := workrunner.OpenDatabase(startup, chat.TaskBoxNoticeWorker{DB: db, Paused: c.TaskBox.PauseNotices}, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
+		if e != nil {
+			return e
+		}
+		defer boxRunner.Close()
+		screenRunner, e := workrunner.OpenDatabase(startup, moderation.TaskBoxScreening{DB: db, Codec: r.codec}, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
+		if e != nil {
+			return e
+		}
+		defer screenRunner.Close()
 	}
 	stopHeartbeat := platform.StartHeartbeat(ctx, log, "business-"+kind)
 	defer stopHeartbeat()

@@ -257,10 +257,23 @@ func TestOptionalWishAssembly(t *testing.T) {
 	if cfg.Auth.Wishes {
 		t.Fatal("修改调用方配置")
 	}
-	if len(router.Routes()) != 80 {
+	if len(router.Routes()) != 112 {
 		t.Fatal("心愿路由不完整", len(router.Routes()))
 	}
-	for _, route := range []string{"/api/v1/me/comment-capabilities", "/api/v1/me/comment-identities", "/api/v1/wishes/:id/comments/:root_id"} {
+	for _, route := range []string{
+		"/api/v1/task-box-events",
+		"/api/v1/me/task-boxes/home",
+		"/api/v1/task-box-categories",
+		"/api/v1/me/task-box-tasks/:id",
+		"/api/v1/admin/task-box-events/:id/wishes",
+		"/api/v1/task-box-events/history",
+		"/api/v1/task-box-events/:id",
+		"/api/v1/wishes/:id/task-box-tasks",
+		"/api/v1/admin/task-box-reviews",
+		"/api/v1/me/comment-capabilities",
+		"/api/v1/me/comment-identities",
+		"/api/v1/wishes/:id/comments/:root_id",
+	} {
 		registered := false
 		for _, r := range router.Routes() {
 			if r.Method == "GET" && r.Path == route {
@@ -322,7 +335,7 @@ func TestOptionalChatAssembly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(router.Routes()) != 94 {
+	if len(router.Routes()) != 126 {
 		t.Fatal("聊天路由不完整", len(router.Routes()))
 	}
 	for _, tc := range []struct{ method, path string }{
@@ -366,7 +379,7 @@ func TestStoryAssembly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(router.Routes()) != 89 {
+	if len(router.Routes()) != 121 {
 		t.Fatal("故事路由不完整", len(router.Routes()))
 	}
 	for _, tc := range []struct{ method, path string }{
