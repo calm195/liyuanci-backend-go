@@ -21,6 +21,8 @@ import (
 )
 
 type boxPayload struct {
+	// 旧稿未记录微信复核结论，不能将缺失值解释成检测通过。
+	WeChatManualReview *bool                       `json:",omitempty"`
 	Identity           *contentquery.IdentityInput `json:",omitempty"`
 	IdentityVersion    int                         `json:",omitempty"`
 	Body               string
@@ -414,10 +416,10 @@ func (s *Service) applyBox(ctx context.Context, tx *command.Tx, r BoxRequest, in
 	if !boxText(p.Body, 500) {
 		return "", command.ErrInvalid
 	}
-	if _, err = s.publicText.ForReview(ctx, tx, 2, p.Body); err != nil {
+	if err = s.checkBoxText(ctx, tx, &p); err != nil {
 		return "", err
 	}
-	// 先由内容工作进程筛查危机风险，再进入普通人工队列。
+	// 当前稿的微信复核结论与正文一起保存，由内容进程完成词库分流。
 	row.Screening = "queued"
 	row.Payload, err = s.encryptCommentField(ctx, "task_box_"+row.Type, row.ID, row.Revision, p)
 	if err != nil {
@@ -585,14 +587,9 @@ func (s *Service) decideBox(ctx context.Context, tx *command.Tx, e boxEvent, row
 			if err := db.Take(&w, "id=?", row.WishID).Error; err != nil {
 				return "", err
 			}
-			if err := boxCheckTarget(ctx, db, row, "", w.OwnerID, now); err != nil {
+			if err := approveBoxEntry(ctx, db, &row, w.OwnerID, e.OpensAt, now); err != nil {
 				return "", err
 			}
-			row.Status = "approved"
-			if now.Before(e.OpensAt) {
-				now = e.OpensAt
-			}
-			row.VisibleFrom = &now
 		}
 	case "remove":
 		if row.Status != "approved" && !(row.Type == "report" && row.Status == "pending") {
@@ -670,8 +667,22 @@ func (s *Service) boxIdentity(ctx context.Context, tx *command.Tx, in BoxInput, 
 		}
 		p.Label = identity.Label
 	}
-	if _, err = s.publicText.ForReview(ctx, tx, 2, p.Label); err != nil {
+	return nil
+}
+
+// checkBoxText 新稿和改稿均复核本版正文和用户署名，任一字段需复核就保留人工待审。
+func (s *Service) checkBoxText(ctx context.Context, tx *command.Tx, p *boxPayload) error {
+	manual, err := s.publicText.ForReview(ctx, tx, 2, p.Body)
+	if err != nil {
 		return err
 	}
+	if p.Identity != nil && p.Identity.Mode != "owner" && p.Identity.Mode != "generic" {
+		labelManual, err := s.publicText.ForReview(ctx, tx, 2, p.Label)
+		if err != nil {
+			return err
+		}
+		manual = manual || labelManual
+	}
+	p.WeChatManualReview = &manual
 	return nil
 }

@@ -119,18 +119,14 @@ func TestPostgresBoxOwnerHistory(t *testing.T) {
 	path = "wishes/" + f.wish + "/task-box-tasks"
 	version := read(f.admin, "admin/task-box-events/"+event+"/wishes/"+f.wish, 200)["version"]
 	body := confirmedBoxTask(fmt.Sprintf(`{"kind":"运动","body":"周末散步","expected_post_version":%.0f,"expected_task_box_event_version":2}`, version))
-	ids := make([]string, 21)
 	sender := f.student
-	for i := range ids {
+	for i := range 21 {
 		if i > 0 && i%2 == 0 {
 			sender = f.newSender(t)
 		}
-		ids[i] = check(f.request(sender, "POST", path, body, ""), 202)["id"].(string)
+		check(f.request(sender, "POST", path, body, ""), 202)
 	}
 	f.screen(t)
-	for _, id := range ids {
-		check(f.request(f.reviewer, "POST", "admin/task-box-reviews/"+id+"/decision", `{"decision":"approve","expected_version":1}`, ""), 200)
-	}
 	first := read(f.owner, path+"?page_size=20", 200)
 	last := read(f.owner, path+"?page_size=20&page=2&list_version="+first["list_version"].(string), 200)
 	if first["task_count"] != float64(21) || last["task_count"] != first["task_count"] || len(first["sealed_cards"].([]any)) != 20 || len(last["sealed_cards"].([]any)) != 1 || last["has_more"] != false {

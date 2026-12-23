@@ -64,10 +64,6 @@ func preparePerfBox(t *testing.T, f *boxFixture) (string, []string) {
 		ids[i] = f.perfWrite(t, sender, http.MethodPost, "wishes/"+f.wish+"/task-box-tasks", confirmedBoxTask(body), http.StatusAccepted)
 	}
 	f.screen(t)
-	for _, id := range ids {
-		f.perfWrite(t, f.reviewer, http.MethodPost, "admin/task-box-reviews/"+id+"/decision",
-			`{"expected_version":1,"decision":"approve"}`, http.StatusOK)
-	}
 	// 提前通过的任务具有同一个公开时间，次序必须由 ID 稳定决定。
 	slices.Sort(ids)
 	return event, ids

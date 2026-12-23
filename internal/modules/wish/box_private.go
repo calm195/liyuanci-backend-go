@@ -158,9 +158,6 @@ func (s *Service) editPrivateCard(ctx context.Context, tx *command.Tx, r BoxRequ
 	if _, err := publishingpolicy.AdmitStudent(ctx, tx, publishingpolicy.Comment); err != nil {
 		return "", err
 	}
-	if _, err := s.publicText.ForReview(ctx, tx, 2, in.Body); err != nil {
-		return "", err
-	}
 	p, err := s.boxDecode(ctx, row)
 	if err != nil {
 		return "", err
@@ -179,6 +176,9 @@ func (s *Service) editPrivateCard(ctx context.Context, tx *command.Tx, r BoxRequ
 		p.Label = labels.label(row, p)
 	}
 	p.Body = in.Body
+	if err := s.checkBoxText(ctx, tx, &p); err != nil {
+		return "", err
+	}
 	payload, err := s.encryptCommentField(ctx, "task_box_task", row.ID, row.Revision+1, p)
 	if err != nil {
 		return "", err

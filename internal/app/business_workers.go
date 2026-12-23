@@ -149,7 +149,12 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 			return e
 		}
 		defer boxRunner.Close()
-		screenRunner, e := workrunner.OpenDatabase(startup, moderation.TaskBoxScreening{DB: db, Codec: r.codec}, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
+		screening := moderation.TaskBoxScreening{
+			Pauses: command.TaskBoxPauses(c.TaskBox),
+			DB:     db,
+			Codec:  r.codec,
+		}
+		screenRunner, e := workrunner.OpenDatabase(startup, screening, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
 		if e != nil {
 			return e
 		}

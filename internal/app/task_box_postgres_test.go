@@ -43,6 +43,11 @@ type boxFixture struct {
 }
 
 func testBox(t *testing.T) boxFixture {
+	return testBoxWithReview(t, nil)
+}
+
+// testBoxWithReview 模拟微信对指定评论场景文本要求复核，词库及审核进程仍使用真实实现。
+func testBoxWithReview(t *testing.T, needsReview func(string) bool) boxFixture {
 	t.Helper()
 	dsn := testconfig.Value("wish_lifecycle_test_dsn")
 	if dsn == "" {
@@ -96,6 +101,12 @@ func testBox(t *testing.T) boxFixture {
 	})
 	must(err)
 	s.SetCommentIdentities(identities)
+	s.SetPublicTextCheck(func(_ context.Context, _ *gorm.DB, _ string, scene int, fields []string) error {
+		if scene == 2 && needsReview != nil && needsReview(strings.Join(fields, "\n")) {
+			return command.ErrContentReview
+		}
+		return nil
+	})
 	review, err := moderation.New(db, log, codec, moderation.Config{Command: cfg, CursorKey: bytes.Repeat([]byte{75}, 32), MaxEntries: 50})
 	must(err)
 	super := actor("super_admin")
@@ -339,13 +350,16 @@ func TestPostgresTaskBox(t *testing.T) {
 	second := call(f.student, "POST", tasks, strings.Replace(send, "去操场", "测试词crisis", 1), "", 202)["id"].(string)
 	call(f.owner, "POST", tasks, send, "", 403)
 	call(f.admin, "GET", "admin/task-box-reviews", "", "", 403)
-	review := func(id string) {
+	autoApprove := func(id string) {
 		t.Helper()
 		f.screen(t)
-		call(f.reviewer, "POST", "admin/task-box-reviews/"+id+"/decision", `{"expected_version":1,"decision":"approve"}`, "", 200)
+		var entry entity.TaskBoxEntry
+		if err := f.db.Take(&entry, "id=?", id).Error; err != nil || entry.Status != "approved" || entry.Screening != "clear" || entry.Version != 2 || entry.VisibleFrom == nil {
+			t.Fatal("无风险内容未自动通过", entry.Type, entry.Status, err)
+		}
 	}
 	call(f.reviewer, "POST", "admin/task-box-reviews/"+task+"/decision", `{"expected_version":1,"decision":"approve"}`, "", 409)
-	review(task)
+	autoApprove(task)
 	checkCount := func(want float64) {
 		t.Helper()
 		detail := call(f.student, "GET", "wishes/"+f.wish, "", "", 200)["public"].(map[string]any)
@@ -403,11 +417,15 @@ func TestPostgresTaskBox(t *testing.T) {
 	}
 	f.screen(t)
 	checkCount(1)
-	review(second)
+	call(f.reviewer, "POST", "admin/task-box-reviews/"+second+"/decision", `{"expected_version":1,"decision":"approve"}`, "", 200)
 	checkCount(2)
 	reply := call(f.owner, "POST", "task-box-tasks/"+second+"/replies", `{"body":"好主意","expected_version":2}`, "", 200)["id"].(string)
-	review(reply)
+	autoApprove(reply)
 	checkCount(3)
+	riskyReply := call(f.owner, "POST", "task-box-tasks/"+second+"/replies", `{"body":"测试词school","expected_version":2}`, "", 200)["id"].(string)
+	f.screen(t)
+	checkCount(3)
+	call(f.reviewer, "POST", "admin/task-box-reviews/"+riskyReply+"/decision", `{"expected_version":1,"decision":"reject","reason":"涉校复核"}`, "", 200)
 	// 普通讨论与任务楼分别计数。撤回根楼时只移除该楼的任务贡献，保留其公开回复。
 	var openedPost entity.Wish
 	if err := f.db.Take(&openedPost, "id=?", f.wish).Error; err != nil {
@@ -472,7 +490,7 @@ func TestPostgresTaskBox(t *testing.T) {
 	body := fmt.Sprintf(`{"body":"已完成","image_ids":["%s"],"expected_version":2}`, strings.Join(photos, `","`))
 	call(f.owner, "POST", feedback, strings.Replace(body, photos[0], photos[1], 1), "", 400)
 	call(f.student, "POST", feedback, body, "", 403)
-	rejected := call(f.owner, "POST", feedback, body, "", 200)["id"].(string)
+	rejected := call(f.owner, "POST", feedback, strings.Replace(body, "已完成", "测试词ordinary_violation", 1), "", 200)["id"].(string)
 	if err := f.db.Exec("UPDATE public.task_box_entries SET image_refs=jsonb_build_array(?::uuid,?::uuid,?::uuid,?::uuid) WHERE id=?", photos[0], photos[1], photos[2], photos[0], rejected).Error; err == nil || !strings.Contains(err.Error(), "23514") {
 		t.Fatalf("超出三图上限未被数据库约束拒绝 %v", err)
 	}
@@ -488,7 +506,7 @@ func TestPostgresTaskBox(t *testing.T) {
 		t.Fatal("未审反馈泄露")
 	}
 	f.photo(t, photos[0], id, 1, 404)
-	review(id)
+	autoApprove(id)
 	f.photo(t, photos[0], id, 2, 200)
 	// 通过后撤回，再重提并验证历史图片即刻失效。
 	call(f.owner, "POST", "me/task-box-feedback/"+id+"/withdraw", `{"expected_version":2}`, "", 200)
@@ -498,7 +516,7 @@ func TestPostgresTaskBox(t *testing.T) {
 		t.Fatal("撤回后恢复了更早的驳回稿")
 	}
 	id = call(f.owner, "POST", feedback, body, "", 200)["id"].(string)
-	review(id)
+	autoApprove(id)
 	call(f.owner, "POST", feedback, body, "", 409)
 	if liveTask()["feedback"] == nil {
 		t.Fatal("反馈未公开")
@@ -549,7 +567,14 @@ func TestPostgresTaskBox(t *testing.T) {
 	if len(call("", "GET", tasks, "", "", 200)["items"].([]any)) != 1 {
 		t.Fatal("改稿后仍显示旧状态")
 	}
-	call(f.student, "POST", "task-box-tasks/"+task+"/withdraw", `{"expected_version":2}`, "", 200)
+	f.screen(t)
+	if updated := liveTask(); updated["body"] != "新任务" || updated["feedback"] != nil || updated["version"] != float64(4) {
+		t.Fatal("开盒后改稿未独立自动通过或沿用了旧版反馈")
+	}
+	f.photo(t, photos[0], id, 2, 404)
+	call(f.student, "PUT", "task-box-tasks/"+task, `{"body":"撤回前改稿","expected_version":4}`, "", 200)
+	call(f.student, "POST", "task-box-tasks/"+task+"/withdraw", `{"expected_version":3}`, "", 200)
+	f.screen(t)
 	call(f.student, "POST", "task-box-tasks/"+reply+"/withdraw", `{"expected_version":2}`, "", 403)
 	call(f.owner, "POST", "task-box-tasks/"+reply+"/withdraw", `{"expected_version":2}`, "", 200)
 	checkCount(1)

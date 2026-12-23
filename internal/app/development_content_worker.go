@@ -108,7 +108,12 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		return e
 	}
 	defer boxRunner.Close()
-	screenRunner, e := workrunner.OpenDatabase(ctx, moderation.TaskBoxScreening{DB: db, Codec: codec}, logger, time.Second, 20*time.Second)
+	screening := moderation.TaskBoxScreening{
+		Pauses: command.TaskBoxPauses(cfg.TaskBox),
+		DB:     db,
+		Codec:  codec,
+	}
+	screenRunner, e := workrunner.OpenDatabase(ctx, screening, logger, time.Second, 20*time.Second)
 	if e != nil {
 		return e
 	}

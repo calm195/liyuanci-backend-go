@@ -7,12 +7,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 )
 
 // TestPostgresTaskBoxClients 仅三仓联调时执行，使用临时库和真实前端接口模块。
 func TestPostgresTaskBoxClients(t *testing.T) {
-	f := testBox(t)
+	// 初次投递仅署名触发微信复核，首次反馈也需人工。改稿、回复与重提反馈走自动审核。
+	var manual atomic.Bool
+	manual.Store(true)
+	f := testBoxWithReview(t, func(text string) bool {
+		return manual.Load() && (text == "出题人" || text == "完成了两圈，傍晚的操场特别舒服。")
+	})
 	server := httptest.NewServer(f.router)
 	defer server.Close()
 	images := t.TempDir()
@@ -48,9 +54,9 @@ func TestPostgresTaskBoxClients(t *testing.T) {
 	f.screen(t)
 	run("admin", "approve", f.reviewer, task)
 	run("mini", "sealed", f.student, task)
+	manual.Store(false)
 	run("mini", "editSealed", f.student, task)
 	f.screen(t)
-	run("admin", "approve", f.reviewer, task)
 	run("admin", "hidden", f.admin, event)
 	run("admin", "pause", f.admin, event)
 	run("mini", "archiveSealed", "", "")
@@ -58,17 +64,17 @@ func TestPostgresTaskBoxClients(t *testing.T) {
 	f.open(t, event)
 	run("mini", "archiveOpened", "", "")
 	run("admin", "approve", f.reviewer, other)
-	reply := run("mini", "reply", f.student, other)
+	run("mini", "reply", f.student, other)
 	f.screen(t)
-	run("admin", "approve", f.reviewer, reply)
+	manual.Store(true)
 	rejected := run("mini", "feedback", f.owner, task)
 	f.screen(t)
 	run("admin", "reject", f.reviewer, rejected)
 	run("mini", "rejected", f.owner, task)
-	feedback := run("mini", "feedback", f.owner, task)
+	manual.Store(false)
+	run("mini", "feedback", f.owner, task)
 	run("mini", "pending", f.student, task)
 	f.screen(t)
-	run("admin", "approve", f.reviewer, feedback)
 	run("mini", "completed", f.student, "")
 	run("mini", "completed", f.owner, "")
 	run("admin", "history", f.admin, event)

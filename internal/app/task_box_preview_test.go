@@ -39,7 +39,7 @@ func (f boxFixture) previewRead(t *testing.T, actor, path string, status int) ma
 
 // TestPostgresTaskBoxPreview 从新旧双端核对授权、封存翻页、并发额度、改稿、失效和按时展示。
 func TestPostgresTaskBoxPreview(t *testing.T) {
-	f := testBox(t)
+	f := testBoxWithReview(t, func(text string) bool { return text == "保密内容" })
 	read := func(actor, path string, status int) map[string]any {
 		t.Helper()
 		return f.previewRead(t, actor, path, status)
@@ -199,7 +199,11 @@ func TestPostgresTaskBoxPreview(t *testing.T) {
 		t.Fatal("重审没有撤下旧卡面或重复计额")
 	}
 	f.screen(t)
-	approve(ids[0], 3, 200)
+	// 新稿不沿用旧正文的微信复核标记。自动通过后，迟到的人工决定不能再生效。
+	approve(ids[0], 3, 409)
+	if read(f.student, path, 200)["task_count"] != float64(2) {
+		t.Fatal("改稿未按本版检测结论自动通过")
+	}
 	write(f.student, "POST", "task-box-tasks/"+ids[1]+"/withdraw", `{"expected_version":1}`, "", 200)
 	if read(f.student, path, 200)["quota"].(map[string]any)["remaining"] != float64(1) {
 		t.Fatal("撤回未释放")

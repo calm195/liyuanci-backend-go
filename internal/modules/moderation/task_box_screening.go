@@ -12,13 +12,15 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/durable"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
-// TaskBoxScreening 在内容进程内隔离风险原文。普通业务账号不写证据库。
+// TaskBoxScreening 在内容进程内完成任务盒自动通过、人工待审和危机隔离分流。
 type TaskBoxScreening struct {
-	DB    *gorm.DB
-	Codec *securedata.Codec
+	Pauses command.TaskBoxPauses
+	DB     *gorm.DB
+	Codec  *securedata.Codec
 }
 
 // ProcessNext 锁定单个待审版本。隔离、证据和关怀同时提交，误报只退回人工审核。
@@ -42,6 +44,7 @@ func (w TaskBoxScreening) ProcessNext(ctx context.Context) (out durable.Consumpt
 			out.Missing = true
 			return nil
 		}
+		route := boxManual
 		update := map[string]any{"screening": "clear"}
 		if row.Screening == "isolated" {
 			var c entity.EvidenceCrisisCase
@@ -56,16 +59,22 @@ func (w TaskBoxScreening) ProcessNext(ctx context.Context) (out durable.Consumpt
 				return command.ErrConflict
 			}
 		} else {
-			isolated, e := w.screen(ctx, db, row)
+			var e error
+			route, e = w.screen(ctx, db, row)
 			if e != nil {
 				return e
 			}
-			if isolated {
+			if route == boxCrisis {
 				update["screening"] = "isolated"
 			}
 		}
 		if e := db.Model(&row).Updates(update).Error; e != nil {
 			return e
+		}
+		if route == boxAutomatic {
+			if e := wish.AutoApproveBoxEntry(command.WithTaskBoxPauses(ctx, w.Pauses), db, row); e != nil {
+				return e
+			}
 		}
 		out.Applied = true
 		return nil
@@ -76,39 +85,65 @@ func (w TaskBoxScreening) ProcessNext(ctx context.Context) (out durable.Consumpt
 	return out, nil
 }
 
-func (w TaskBoxScreening) screen(ctx context.Context, db *gorm.DB, row entity.TaskBoxEntry) (bool, error) {
+type boxReviewRoute int
+
+const (
+	boxManual boxReviewRoute = iota
+	boxAutomatic
+	boxCrisis
+)
+
+// boxRoute 只依据生效的审核规则分流，提示词不触发人工。危机隔离优先于微信复核和举报。
+func boxRoute(kind string, manual *bool, body, label WordlistEvaluation) boxReviewRoute {
+	if body.routesTo("crisis") || label.routesTo("crisis") {
+		return boxCrisis
+	}
+	if manual == nil || *manual || len(body.Routes) != 0 || len(label.Routes) != 0 {
+		return boxManual
+	}
+	switch kind {
+	case "task", "reply", "feedback":
+		return boxAutomatic
+	default:
+		return boxManual
+	}
+}
+
+func (w TaskBoxScreening) screen(ctx context.Context, db *gorm.DB, row entity.TaskBoxEntry) (boxReviewRoute, error) {
 	var env securedata.Envelope
 	if json.Unmarshal(row.Payload, &env) != nil {
-		return false, command.ErrUnavailable
+		return boxManual, command.ErrUnavailable
 	}
 	cleartext, err := w.Codec.Decrypt(ctx, securedata.Binding{Purpose: "task_box_" + row.Type, ObjectID: row.ID, Version: uint64(row.Revision)}, env)
 	if err != nil {
-		return false, err
+		return boxManual, err
 	}
 	defer clear(cleartext)
-	var content struct{ Body, Label string }
+	var content struct {
+		Body, Label        string
+		WeChatManualReview *bool
+	}
 	if json.Unmarshal(cleartext, &content) != nil || content.Body == "" {
-		return false, command.ErrUnavailable
+		return boxManual, command.ErrUnavailable
 	}
 	snapshot, err := readRules(db)
 	if err != nil {
-		return false, err
+		return boxManual, err
 	}
-	evaluation, err := snapshot.scan(content.Body)
+	matcher, err := compileWordlists(snapshot)
 	if err != nil {
-		return false, err
+		return boxManual, err
 	}
-	identity, err := snapshot.scan(content.Label)
-	if err != nil {
-		return false, err
-	}
-	if !evaluation.routesTo("crisis") && !identity.routesTo("crisis") {
-		return false, nil
+	evaluation := matcher.scan(content.Body)
+	identity := matcher.scan(content.Label)
+	route := boxRoute(row.Type, content.WeChatManualReview, evaluation, identity)
+	if route != boxCrisis {
+		return route, nil
 	}
 	proof := snapshot.evidence()
 	proof.add("body", &evaluation)
 	proof.add("identity", &identity)
-	return true, w.isolate(ctx, db, row, content.Body, proof)
+	return boxCrisis, w.isolate(ctx, db, row, content.Body, proof)
 }
 
 // 证据不引用普通评论或其他人的任务。学号仅从该作者当前的受控身份记录解密。

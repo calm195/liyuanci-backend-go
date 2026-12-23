@@ -302,11 +302,8 @@ func (p *Policy) Plan(requestID string, now time.Time, owner Eligibility, curren
 func (p *Policy) Public(requestID string, now time.Time, owner Eligibility, current Snapshot) (out PublicProjection, err error) {
 	start := time.Now()
 	defer func() { p.complete("public_projection", requestID, start, err) }()
-	if now.IsZero() || !validSnapshot(current) {
-		return out, command.ErrInvalid
-	}
-	if !publicationEligible(owner, current) || current.State != Published || !current.TaskBox && !now.Before(*current.ExpiresAt) || !reviewReady(current) {
-		return out, command.ErrNotFound
+	if err := checkPublicState(now, owner, current); err != nil {
+		return out, err
 	}
 	out.Body = current.Review.PublicBody
 	// reviewReady 只允许本版本已经人工批准的涉校心愿公开。
@@ -315,4 +312,15 @@ func (p *Policy) Public(requestID string, now time.Time, owner Eligibility, curr
 		out.IdentityTags = copyTags(current.Review.Tags)
 	}
 	return out, nil
+}
+
+// checkPublicState 公开读取与任务盒自动审核共用父愿资格及当前版本校验。
+func checkPublicState(now time.Time, owner Eligibility, current Snapshot) error {
+	if now.IsZero() || !validSnapshot(current) {
+		return command.ErrInvalid
+	}
+	if !publicationEligible(owner, current) || current.State != Published || !current.TaskBox && !now.Before(*current.ExpiresAt) || !reviewReady(current) {
+		return command.ErrNotFound
+	}
+	return nil
 }
