@@ -3,8 +3,11 @@ package identity
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/big"
 	"regexp"
 	"time"
 
@@ -17,6 +20,8 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
+
+func initialNickname(n int64) string { return fmt.Sprintf("小鲤鱼%08d", n) }
 
 // ErrConflict 表示身份已被占用或账号已绑定其他值，不包含可反查的身份信息。
 var ErrConflict = errors.New("身份绑定冲突")
@@ -403,7 +408,11 @@ func (s *Store) ResolveOpenID(ctx context.Context, tx *gorm.DB, value []byte) (i
 	if e != nil {
 		return "", ErrUnavailable
 	}
-	if tx.Create(&entity.Account{ID: id, Nickname: "新用户"}).Error != nil {
+	number, e := rand.Int(rand.Reader, big.NewInt(100000000))
+	if e != nil {
+		return "", ErrUnavailable
+	}
+	if tx.Create(&entity.Account{ID: id, Nickname: initialNickname(number.Int64())}).Error != nil {
 		return "", ErrUnavailable
 	}
 	if tx.Create(&entity.IdentitySecret{AccountID: id, Purpose: "openid", ContentVersion: 1, Envelope: json.RawMessage(encoded)}).Error != nil {
