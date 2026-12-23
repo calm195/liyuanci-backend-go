@@ -64,13 +64,22 @@ func (s *Service) discoverPosts(ctx context.Context, token string, q Query, week
 			return
 		}
 		position := contentquery.Candidate{ID: after.ID, At: after.At, Score: after.Score}
+		pageCtx := db.Statement.Context
+		prepare := func(batch []contentquery.Candidate) error {
+			if weekly || !contentquery.BatchEnabled(ctx) || isPublicationRead(ctx) {
+				return nil
+			}
+			var err error
+			pageCtx, err = preparePosts(db.Statement.Context, db, batch, now, viewer.ID)
+			return err
+		}
 		items, next, e := contentquery.Collect(ctx, s.candidateCache, key, position, q.Limit, fetch, func(candidate contentquery.Candidate) (PublicPost, error) {
-			item, err := s.publicPost(ctx, db, now, candidate.ID, viewer, catalog)
+			item, err := s.publicPost(pageCtx, db, now, candidate.ID, viewer, catalog)
 			if weekly {
 				item.HeatScore = candidate.Score
 			}
 			return item, err
-		})
+		}, prepare)
 		if e != nil {
 			return e
 		}

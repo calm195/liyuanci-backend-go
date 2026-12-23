@@ -71,12 +71,16 @@ func unreadApplicationNotices(db *gorm.DB, owner string) *gorm.DB {
 
 func unreadApplicationCount(ctx context.Context, db *gorm.DB, wishID, owner string, now time.Time) (int, error) {
 	var apps []entity.Application
-	err := db.WithContext(ctx).Model(&entity.Application{}).
-		Where("wish_id=? AND status='active'", wishID).
-		Where("EXISTS (?)", unreadApplicationNotices(db, owner).Select("1").Where("n.target_ref=applications.id")).
-		Find(&apps).Error
-	if err != nil {
-		return 0, err
+	if p := pageFrom(ctx); p != nil {
+		apps = p.unread[wishID]
+	} else {
+		err := db.WithContext(ctx).Model(&entity.Application{}).
+			Where("wish_id=? AND status='active'", wishID).
+			Where("EXISTS (?)", unreadApplicationNotices(db, owner).Select("1").Where("n.target_ref=applications.id")).
+			Find(&apps).Error
+		if err != nil {
+			return 0, err
+		}
 	}
 	count := 0
 	for _, app := range apps {

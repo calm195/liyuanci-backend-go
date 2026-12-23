@@ -46,8 +46,8 @@ func (s *Service) publicStory(ctx context.Context, db *gorm.DB, id string) (out 
 		v.SchoolDetectionVersion == "pending" {
 		return out, command.ErrNotFound
 	}
-	var t entity.ModerationTask
-	if e = db.WithContext(ctx).Where("id=?", *v.ReviewTaskID).Take(&t).Error; e != nil {
+	t, e := pageTask(ctx, db, *v.ReviewTaskID)
+	if e != nil {
 		return out, e
 	}
 	if t.Status != "approved" || t.Decision == nil || *t.Decision != "approved" || *v.SchoolRelated && t.ReviewerID == nil {
@@ -65,7 +65,12 @@ func (s *Service) publicStory(ctx context.Context, db *gorm.DB, id string) (out 
 		return out, command.ErrNotFound
 	}
 	var c entity.ContentRegistry
-	if e = db.WithContext(ctx).Where(
+	if p := pageFrom(ctx); p != nil {
+		c = p.registry[contentKey{"story", id, v.StoryVersion}]
+		if c.ID == "" || c.ID != t.ContentID {
+			return out, gorm.ErrRecordNotFound
+		}
+	} else if e = db.WithContext(ctx).Where(
 		"id=? AND kind='story' AND entity_id=? AND content_version=?",
 		t.ContentID,
 		id,

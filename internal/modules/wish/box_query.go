@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
@@ -131,6 +132,10 @@ func boxEligible(db *gorm.DB, a aggregate, actor string, now time.Time) *gorm.DB
 
 // 列表计数和楼层读取共用相同的作者资格及双向屏蔽规则。
 func boxAudience(db *gorm.DB, actor string, now time.Time) *gorm.DB {
+	return boxAudienceScope(db, actor, now, false)
+}
+
+func boxAudienceScope(db *gorm.DB, actor string, now time.Time, grouped bool) *gorm.DB {
 	q := db.Model(&boxRow{}).Where("screening='clear'").
 		Where("author_id IN (SELECT id FROM public.accounts WHERE lifecycle='active')").
 		Where("NOT EXISTS(SELECT 1 FROM public.penalties p WHERE p.account_id=task_box_entries.author_id AND p.revoked_at IS NULL AND p.action_kind IN ('mute','ban') AND p.starts_at<=? AND (p.ends_at IS NULL OR p.ends_at>?))", now, now)
@@ -144,21 +149,17 @@ func boxAudience(db *gorm.DB, actor string, now time.Time) *gorm.DB {
  (b.owner_id=task_box_entries.author_id AND b.target_id=?) OR
  (b.target_id=task_box_entries.author_id AND b.owner_id=?))`, actor, actor)
 	}
+	// 将双向屏蔽关系展开为有向边，允许按投递人和题面一次反连接，避免逐投递查询题主。
+	if grouped {
+		return q.Where(`NOT EXISTS(SELECT 1 FROM (
+ SELECT owner_id AS actor,target_id AS other FROM public.blocks
+ UNION ALL SELECT target_id,owner_id FROM public.blocks
+ ) b JOIN public.wishes w ON w.owner_id=b.other
+ WHERE w.id=task_box_entries.wish_id AND b.actor=task_box_entries.author_id)`)
+	}
 	return q.Where(`NOT EXISTS(SELECT 1 FROM public.blocks b JOIN public.wishes w ON w.id=task_box_entries.wish_id WHERE
  (b.owner_id=task_box_entries.author_id AND b.target_id=w.owner_id) OR
  (b.target_id=task_box_entries.author_id AND b.owner_id=w.owner_id))`)
-}
-
-func (s *Service) boxItem(ctx context.Context, db *gorm.DB, row boxRow, actor string) (boxMap, error) {
-	var now time.Time
-	if err := db.Raw("SELECT clock_timestamp()").Scan(&now).Error; err != nil {
-		return nil, err
-	}
-	labels, err := s.boxLabels(ctx, db, []boxRow{row}, now)
-	if err != nil {
-		return nil, err
-	}
-	return s.boxLabeledItem(ctx, row, actor, labels)
 }
 
 func (s *Service) boxLabeledItem(ctx context.Context, row boxRow, actor string, labels boxLabelScope) (boxMap, error) {
@@ -324,15 +325,19 @@ func (l *boxList) page() boxMap {
 // boxReviewScope 审核列表、处置和待审图共用当前资格。举报只关联可见的本版目标。
 // 根楼撤回但仍保留公开回复时，回复仍可举报，不可经举报重新读取根楼原文。
 func boxReviewScope(db *gorm.DB, now time.Time) *gorm.DB {
-	roots := boxAudience(db, "", now).Select("id,revision,status").
+	return reviewScope(db, now, false)
+}
+
+func reviewScope(db *gorm.DB, now time.Time, grouped bool) *gorm.DB {
+	roots := boxAudienceScope(db, "", now, grouped).Select("id,revision,status").
 		Where("type='task' AND visible_from<=? AND status IN ('approved','withdrawn')", now)
-	parents := boxAudience(db, "", now).Select("id,revision").
+	parents := boxAudienceScope(db, "", now, grouped).Select("id,revision").
 		Where("status='approved' AND visible_from<=?", now).
 		Where(`parent_id IS NULL OR EXISTS(
  SELECT 1 FROM (?) roots WHERE roots.id=task_box_entries.parent_id
  AND roots.revision=task_box_entries.parent_version
  AND (roots.status='approved' OR task_box_entries.type='reply'))`, roots)
-	return boxAudience(db, "", now).Where("type IN ('task','feedback','reply','report')").
+	return boxAudienceScope(db, "", now, grouped).Where("type IN ('task','feedback','reply','report')").
 		Where("parent_id IS NULL OR (parent_id,parent_version) IN (?)", parents)
 }
 
@@ -344,33 +349,21 @@ func (s *Service) boxReviews(ctx context.Context, db *gorm.DB, r BoxRequest, now
 		!slices.Contains([]string{"", "task", "feedback", "reply", "report"}, r.Type) {
 		return nil, command.ErrInvalid
 	}
-	q := boxReviewScope(db, now).Select("id,wish_id").Where("status=?", r.Status)
+	q := reviewScope(db, now, contentquery.BatchEnabled(ctx)).Where("status=?", r.Status)
 	if r.Type != "" {
 		q = q.Where("type=?", r.Type)
 	}
-	var rows []boxRow
-	if err := q.Order("created_at DESC,id").Find(&rows).Error; err != nil {
-		return nil, err
-	}
+	var ids []string
+	var wishes map[string]boxMap
+	var err error
 	list := boxList{request: r}
-	// 同一心愿下多次投递只检查一次题面，缓存限制在本次授权快照内。
-	wishes := map[string]boxMap{}
-	ids := []string{}
-	for _, row := range rows {
-		meta, ok := wishes[row.WishID]
-		if !ok {
-			a, err := s.readBoxWish(ctx, db, row.WishID, "", now)
-			if err != nil && !errors.Is(err, command.ErrNotFound) {
-				return nil, err
-			}
-			if err == nil {
-				meta = boxMap{"title": publicTitle(a.content), "wish_id": row.WishID, "event_name": a.event.Name, "opens_at": a.event.OpensAt}
-			}
-			wishes[row.WishID] = meta
-		}
-		if meta != nil && list.include() && !r.CountOnly {
-			ids = append(ids, row.ID)
-		}
+	if contentquery.BatchEnabled(ctx) {
+		ids, wishes, list.total, err = s.reviewPage(ctx, db, q.Session(&gorm.Session{}), r, now)
+	} else {
+		ids, wishes, list.total, err = s.originalReviewPage(ctx, db, q.Select("id,wish_id"), r, now)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if len(ids) == 0 {
 		return list.page(), nil
@@ -504,7 +497,7 @@ func (s *Service) boxHistory(ctx context.Context, db *gorm.DB, r BoxRequest, act
 			if err != nil {
 				return nil, err
 			}
-			stage, err := ownReviewStage(db, a, now)
+			stage, err := ownReviewStage(ctx, db, a, now)
 			if err != nil {
 				return nil, err
 			}
@@ -765,4 +758,33 @@ func (s *Service) CheckBoxImage(ctx context.Context, token, value string) error 
 		}
 		return boxCheckTarget(ctx, db, row, actor, actor, now)
 	})
+}
+
+func (s *Service) originalReviewPage(ctx context.Context, db, q *gorm.DB, r BoxRequest, now time.Time) ([]string, map[string]boxMap, int, error) {
+	var rows []boxRow
+	if err := q.Order("created_at DESC,id").Find(&rows).Error; err != nil {
+		return nil, nil, 0, err
+	}
+	list := boxList{request: r}
+	// 同一心愿下多次投递只检查一次题面，缓存限制在本次授权快照内。
+	wishes := map[string]boxMap{}
+	ids := []string{}
+	for _, row := range rows {
+		meta, ok := wishes[row.WishID]
+		if !ok {
+			a, err := s.readBoxWish(ctx, db, row.WishID, "", now)
+			if err != nil && !errors.Is(err, command.ErrNotFound) {
+				return nil, nil, 0, err
+			}
+			if err == nil {
+				meta = boxMap{"title": publicTitle(a.content), "wish_id": row.WishID, "event_name": a.event.Name, "opens_at": a.event.OpensAt}
+			}
+			wishes[row.WishID] = meta
+		}
+		if meta != nil && list.include() && !r.CountOnly {
+			ids = append(ids, row.ID)
+		}
+	}
+
+	return ids, wishes, list.total, nil
 }

@@ -341,7 +341,7 @@ func effectiveState(a aggregate, now time.Time) State {
 }
 
 // 不向愿主暴露危机、隐私复核或命中规则。
-func ownReviewStage(db *gorm.DB, a aggregate, now time.Time) (string, error) {
+func ownReviewStage(ctx context.Context, db *gorm.DB, a aggregate, now time.Time) (string, error) {
 	if a.task == nil || a.task.SubjectEpoch != a.account.AuthEpoch || a.task.HoldEpoch < a.snapshot.HoldEpoch ||
 		a.row.OperationalHidden || a.snapshot.Restricted || a.snapshot.PrivacyHeld || a.task.PrivacyRecheck || a.task.CrisisRecheck {
 		return "", nil
@@ -349,7 +349,9 @@ func ownReviewStage(db *gorm.DB, a aggregate, now time.Time) (string, error) {
 	// 未到延迟阈值时，仅精确核对本轮检测是否已停止重试。
 	var attention bool
 	if a.task.Status == "pending" && now.Sub(a.task.CreatedAt) < contentreview.DelayThreshold {
-		if err := db.Raw("SELECT EXISTS(SELECT 1 FROM public.work_items WHERE status='attention' AND kind='wish_review' AND target_id=?)", a.task.ID).Scan(&attention).Error; err != nil {
+		if p := pageFrom(ctx); p != nil {
+			attention = p.attention[a.task.ID]
+		} else if err := db.Raw("SELECT EXISTS(SELECT 1 FROM public.work_items WHERE status='attention' AND kind='wish_review' AND target_id=?)", a.task.ID).Scan(&attention).Error; err != nil {
 			return "", err
 		}
 	}
@@ -393,7 +395,7 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		out.PublicVisible = &visible
 	}
 	if a.task != nil {
-		out.ReviewStage, err = ownReviewStage(db, a, now)
+		out.ReviewStage, err = ownReviewStage(ctx, db, a, now)
 		if err != nil {
 			return Result{}, err
 		}
@@ -418,8 +420,8 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		}
 		out.PrivacyReviewRequired = out.PrivacyReviewRequired || holds.Active
 		if v.ReviewTaskID != nil {
-			var t entity.ModerationTask
-			if e = db.WithContext(ctx).Where("id=?", *v.ReviewTaskID).Take(&t).Error; e != nil {
+			t, e := pageTask(ctx, db, *v.ReviewTaskID)
+			if e != nil {
 				return out, e
 			}
 			decision := "pending"
@@ -433,7 +435,11 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			}
 		}
 		var storyRestrictions int64
-		if e = db.WithContext(ctx).Table("public.content_restrictions AS r").
+		if p := pageFrom(ctx); p != nil {
+			if p.flags[a.row.ID].StoryRestricted {
+				storyRestrictions = 1
+			}
+		} else if e = db.WithContext(ctx).Table("public.content_restrictions AS r").
 			Joins("JOIN public.content_registry c ON c.id=r.content_id").
 			Where("c.kind='story' AND c.entity_id=? AND r.active", a.row.ID).
 			Count(&storyRestrictions).
@@ -443,7 +449,7 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		if storyRestrictions == 0 && s.config.MaxStoryBytes > 0 && a.owner.Active && a.owner.Verified && !a.owner.Restricted &&
 			!a.snapshot.Restricted {
 			if contentquery.TopicsEnabled(ctx) && !out.PrivacyReviewRequired {
-				topics, e := contentquery.ReadVersionTopics(ctx, db, s.codec, "story", a.row.ID, a.row.CurrentStoryVersion)
+				topics, e := contentquery.DecodeVersionTopics(ctx, s.codec, "story", a.row.ID, a.row.CurrentStoryVersion, v.TopicsCipher)
 				if e != nil {
 					return out, e
 				}
@@ -471,7 +477,7 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		out.PublishedAt = a.row.PublishedAt
 		topics := contentquery.VersionTopics{}
 		if contentquery.TopicsEnabled(ctx) {
-			topics, e = contentquery.ReadVersionTopics(ctx, db, s.codec, "wish", a.row.ID, a.content.ContentVersion)
+			topics, e = contentquery.DecodeVersionTopics(ctx, s.codec, "wish", a.row.ID, a.content.ContentVersion, a.content.TopicsCipher)
 			if e != nil {
 				return Result{}, e
 			}
@@ -505,7 +511,17 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		out.AuthorUnverified = a.snapshot.State == Published && contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified)
 	}
 	if a.owner.Active && !a.owner.Restricted && !a.snapshot.Restricted {
-		allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Wish, a.account.Verification)
+		var allowed bool
+		var failure error
+		p := pageFrom(ctx)
+		if p != nil && p.policy != nil {
+			allowed = *p.policy
+		} else {
+			allowed, failure = publishingpolicy.Allowed(ctx, db, publishingpolicy.Wish, a.account.Verification)
+			if p != nil && failure == nil {
+				p.policy = &allowed
+			}
+		}
 		if failure != nil {
 			return Result{}, failure
 		}
@@ -552,8 +568,8 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 	}
 	if ordinary(a.owner, a.snapshot) {
 		if a.snapshot.State == Matching || a.snapshot.State == Realized {
-			var matches []entity.Match
-			if e := db.WithContext(ctx).Where("wish_id=? AND status='current'", a.row.ID).Find(&matches).Error; e != nil {
+			matches, e := currentMatches(ctx, db, a.row.ID)
+			if e != nil {
 				return Result{}, e
 			}
 			for _, m := range matches {
@@ -831,6 +847,12 @@ func (s *Service) Own(ctx context.Context, token, rid string, q Query) (out OwnP
 			next := s.encodeCursor(pageCursor{Scope: scope, ID: rows[q.Limit-1].ID})
 			out.NextCursor = &next
 			rows = rows[:q.Limit]
+		}
+		if len(rows) > 0 && contentquery.BatchEnabled(ctx) {
+			ctx, e = loadPage(db.Statement.Context, db, nil, rows, owner, now, nil, false)
+			if e != nil {
+				return e
+			}
 		}
 		for _, r := range rows {
 			a, e := readAggregate(ctx, db, r.ID, false)

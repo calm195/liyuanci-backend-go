@@ -11,7 +11,11 @@ func publicSchoolNotice(ctx context.Context, db *gorm.DB, schoolRelated bool, ki
 	if !schoolRelated {
 		return []string{}, nil, nil
 	}
-	if taskID != nil {
+	if p := postsFrom(ctx); p != nil && kind == "whisper_post" {
+		if p.flags[id].Reviewed {
+			return []string{}, nil, nil
+		}
+	} else if taskID != nil {
 		var approved bool
 		err := db.WithContext(ctx).Raw(`SELECT EXISTS (
 			SELECT 1 FROM public.moderation_tasks t JOIN public.content_registry c ON c.id=t.content_id

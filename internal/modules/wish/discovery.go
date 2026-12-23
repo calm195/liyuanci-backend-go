@@ -62,10 +62,20 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 	} else if q.TaskBoxEventID == "" && q.Keyword == "" && q.Category == "" && q.Campus == "" && q.Sort != contentquery.SortHot && q.Sort != SortSupport {
 		key = contentquery.WishListKey
 	}
+	if c, ok := s.candidateCache.(contentquery.WishCache); ok && c.WishCaching() && key != "" && q.TaskBoxCategory == "" && !command.TaskBoxReadsPaused(ctx) {
+		key = "time-legacy"
+		if TaskBoxSupported(ctx) {
+			key = "time-box"
+		}
+		if TaskBoxReadV2(ctx) {
+			key = "time-box-v2"
+		}
+	} else if TaskBoxSupported(ctx) || command.TaskBoxReadsPaused(ctx) {
+		key = ""
+	}
 	if TaskBoxSupported(ctx) {
 		scope += "/task-box"
-		// 旧版候选没有任务盒，不能复用其首屏缓存。
-		key = ""
+
 	}
 	hot := q.Sort == contentquery.SortHot
 	return s.discover(ctx, scope, key, q, weekly, func(db *gorm.DB, now time.Time) *gorm.DB {
@@ -117,7 +127,7 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 			return query.Select("w.id,w.published_at AS at,((?)+(?)+(?)) AS score", score, views, supports)
 		}
 		return query.Select("w.id,w.published_at AS at,((?)+(?)) AS score", score, views)
-	}, func(db *gorm.DB, now time.Time, id, actor string) (PublicContent, error) {
+	}, func(ctx context.Context, db *gorm.DB, now time.Time, id, actor string) (PublicContent, error) {
 		a, e := readAggregate(ctx, db, id, false)
 		if e != nil {
 			return PublicContent{}, e
@@ -128,7 +138,13 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 
 func (s *Service) publicCard(ctx context.Context, db *gorm.DB, rid string, now time.Time, a aggregate, actor string) (PublicContent, error) {
 	if actor != "" && a.event != nil && TaskBoxReadV2(ctx) {
-		denied, e := blocked(ctx, db, actor, a.row.OwnerID)
+		var denied bool
+		var e error
+		if p := pageFrom(ctx); p != nil {
+			denied = p.flags[a.row.ID].Blocked
+		} else {
+			denied, e = blocked(ctx, db, actor, a.row.OwnerID)
+		}
 		if e != nil {
 			return PublicContent{}, e
 		}
@@ -140,7 +156,12 @@ func (s *Service) publicCard(ctx context.Context, db *gorm.DB, rid string, now t
 	if err != nil {
 		return PublicContent{}, err
 	}
-	stats, err := readSupport(db, a.row.ID, actor)
+	var stats Support
+	if p := pageFrom(ctx); p != nil {
+		stats = p.support[a.row.ID]
+	} else {
+		stats, err = readSupport(db, a.row.ID, actor)
+	}
 	if err != nil {
 		return PublicContent{}, err
 	}
@@ -234,16 +255,23 @@ func (s *Service) SearchStories(ctx context.Context, rid string, q Query) (out P
 		return query.Select(`w.id,v.created_at AS at,
 			(SELECT count(*) FROM public.story_views x JOIN public.accounts viewer ON viewer.id=x.viewer_id
 			 WHERE x.wish_id=w.id AND viewer.lifecycle='active') AS score`)
-	}, func(db *gorm.DB, _ time.Time, id, _ string) (PublicContent, error) {
+	}, func(ctx context.Context, db *gorm.DB, _ time.Time, id, _ string) (PublicContent, error) {
 		return s.publicStory(ctx, db, id)
 	})
 }
 
 func (s *Service) discover(ctx context.Context, scope, key string, q Query, weekly bool,
 	base func(*gorm.DB, time.Time) *gorm.DB,
-	project func(*gorm.DB, time.Time, string, string) (PublicContent, error),
+	project func(context.Context, *gorm.DB, time.Time, string, string) (PublicContent, error),
 ) (out PublicPage, err error) {
 
+	cache := s.candidateCache
+	var finish func(bool)
+	complete := false
+	if (key == "time-legacy" || key == "time-box" || key == "time-box-v2") && q.Cursor == "" {
+		cache, finish = contentquery.StartWish(ctx, cache, key)
+		defer func() { finish(complete) }()
+	}
 	err = s.readTransaction(ctx, func(db *gorm.DB, now time.Time) error {
 		actor := ""
 		if q.ViewerToken != "" {
@@ -269,13 +297,30 @@ func (s *Service) discover(ctx context.Context, scope, key string, q Query, week
 			return
 		}
 		position := contentquery.Candidate{ID: after.ID, At: after.PublishedAt, Score: after.Score}
-		items, next, e := contentquery.Collect(ctx, s.candidateCache, key, position, q.Limit, fetch, func(candidate contentquery.Candidate) (PublicContent, error) {
-			item, err := project(db, now, candidate.ID, actor)
+		pageCtx := db.Statement.Context
+		prepare := func(batch []contentquery.Candidate) error {
+			if weekly || !contentquery.BatchEnabled(ctx) {
+				return nil
+			}
+			ids := make([]string, len(batch))
+			for i, row := range batch {
+				ids[i] = row.ID
+			}
+			var loadErr error
+			pageCtx, loadErr = loadPage(db.Statement.Context, db, ids, nil, actor, now, nil, true)
+			return loadErr
+		}
+		items, next, e := contentquery.Collect(ctx, cache, key, position, q.Limit, fetch, func(candidate contentquery.Candidate) (PublicContent, error) {
+			item, err := project(pageCtx, db, now, candidate.ID, actor)
+			// 旧时间会污染翻页游标。遇到错位时沿用候选失效流程，从头重取。
+			if finish != nil && err == nil && (item.PublishedAt == nil || !item.PublishedAt.Equal(candidate.At)) {
+				return PublicContent{}, command.ErrNotFound
+			}
 			if weekly {
 				item.HeatScore = candidate.Score
 			}
 			return item, err
-		})
+		}, prepare)
 		if e != nil {
 			return e
 		}
@@ -289,6 +334,7 @@ func (s *Service) discover(ctx context.Context, scope, key string, q Query, week
 		}
 		return nil
 	})
+	complete = err == nil
 	if err != nil {
 		out = PublicPage{}
 	}

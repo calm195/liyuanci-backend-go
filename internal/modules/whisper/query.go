@@ -134,7 +134,14 @@ func (s *Service) postPublicNow(ctx context.Context, db *gorm.DB, now time.Time,
 }
 
 func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time, id string, viewer audience, c CatalogSnapshot) (out PublicPost, err error) {
-	a, e := loadPost(ctx, db, id)
+	var a aggregate
+	var e error
+	p := postsFrom(ctx)
+	if p != nil {
+		a, e = p.aggregate(id)
+	} else {
+		a, e = loadPost(ctx, db, id)
+	}
 	if e != nil {
 		return out, e
 	}
@@ -145,7 +152,12 @@ func (s *Service) publicPostBase(ctx context.Context, db *gorm.DB, now time.Time
 		a.post.PublishedAt == nil {
 		return out, command.ErrNotFound
 	}
-	limited, e := restrictedAccount(ctx, db, a.owner.ID, now)
+	var limited bool
+	if p != nil {
+		limited = p.flags[id].Penalized
+	} else {
+		limited, e = restrictedAccount(ctx, db, a.owner.ID, now)
+	}
 	if e != nil {
 		return out, e
 	}
@@ -208,26 +220,45 @@ func (s *Service) publicPost(ctx context.Context, db *gorm.DB, now time.Time, id
 	if err != nil {
 		return
 	}
-	if err = visibleCommentsQuery(ctx, db, id, out.ContentVersion, now).Count(&out.CommentCount).Error; err != nil {
-		return PublicPost{}, err
-	}
-	if e = countHugs(ctx, db, id, now, &out.HugCount); e != nil {
-		return PublicPost{}, e
-	}
-	if viewer.ID != "" {
-		out.MyHug = &HugState{Active: false, Version: 0}
-		var hugs []entity.WhisperHug
-		if e = viewerHugs(ctx, db, id, viewer.ID, &hugs); e != nil {
+	p := postsFrom(ctx)
+	if p != nil {
+		out.CommentCount = p.comments[id]
+		out.HugCount = p.hugs[id]
+		if viewer.ID != "" {
+			hug := p.mine[id]
+			out.MyHug = &HugState{Active: hug.Active, Version: hug.Version}
+		}
+	} else {
+		if err = visibleCommentsQuery(ctx, db, id, out.ContentVersion, now).Count(&out.CommentCount).Error; err != nil {
+			return PublicPost{}, err
+		}
+		if e = countHugs(ctx, db, id, now, &out.HugCount); e != nil {
 			return PublicPost{}, e
 		}
-		if len(hugs) == 1 {
-			out.MyHug = &HugState{Active: hugs[0].Active, Version: hugs[0].Version}
+		if viewer.ID != "" {
+			out.MyHug = &HugState{Active: false, Version: 0}
+			var hugs []entity.WhisperHug
+			if e = viewerHugs(ctx, db, id, viewer.ID, &hugs); e != nil {
+				return PublicPost{}, e
+			}
+			if len(hugs) == 1 {
+				out.MyHug = &HugState{Active: hugs[0].Active, Version: hugs[0].Version}
+			}
 		}
-	}
 
+	}
 	if viewer.ID != "" && !viewer.Restricted {
 		if out.CommentsOpen {
-			allowed, failure := publishingpolicy.Allowed(ctx, db, publishingpolicy.Comment, viewer.Verification)
+			var allowed bool
+			var failure error
+			if p != nil && p.commentAllowed != nil {
+				allowed = *p.commentAllowed
+			} else {
+				allowed, failure = publishingpolicy.Allowed(ctx, db, publishingpolicy.Comment, viewer.Verification)
+				if p != nil && failure == nil {
+					p.commentAllowed = &allowed
+				}
+			}
 			if failure != nil {
 				return PublicPost{}, failure
 			}

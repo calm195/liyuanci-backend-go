@@ -235,8 +235,12 @@ func (s *AdminContent) List(ctx context.Context, token, rid string, q AdminConte
 			if e != nil {
 				return e
 			}
+			pageCtx, e := s.searchContext(ctx, db, q, rows, now)
+			if e != nil {
+				return e
+			}
 			for _, row := range rows {
-				p, e := s.publication(ctx, db, now, rid, row.ID)
+				p, e := s.publication(pageCtx, db, now, rid, row.ID)
 				if e != nil && !errors.Is(e, command.ErrNotFound) {
 					return e
 				}
@@ -301,9 +305,13 @@ func (s *AdminContent) numberedContent(ctx context.Context, db *gorm.DB, now tim
 			if e != nil {
 				return out, e
 			}
+			pageCtx, e := s.searchContext(ctx, db, q, rows, now)
+			if e != nil {
+				return out, e
+			}
 			for _, row := range rows {
 				after = row.ID
-				p, e := s.publication(ctx, db, now, rid, row.ID)
+				p, e := s.publication(pageCtx, db, now, rid, row.ID)
 				if errors.Is(e, command.ErrNotFound) {
 					continue
 				}
@@ -464,4 +472,16 @@ func (s *AdminContent) comments(ctx context.Context, db *gorm.DB, now time.Time,
 		items = append(items, item)
 	}
 	return items, more, nil
+}
+
+// 搜索只共享当前批已审素材，树洞继续使用独立的匿名身份核验。
+func (s *AdminContent) searchContext(ctx context.Context, db *gorm.DB, q AdminContentQuery, rows []AdminContentSummary, now time.Time) (context.Context, error) {
+	if s.wishes == nil || q.Keyword == "" || !contentquery.BatchEnabled(ctx) {
+		return ctx, nil
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return wish.PreparePublicationPage(ctx, db, ids, now)
 }

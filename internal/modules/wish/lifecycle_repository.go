@@ -30,6 +30,9 @@ func readAggregate(ctx context.Context, db *gorm.DB, id string, includeDeleted b
 }
 
 func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDeleted bool, version int64) (out aggregate, err error) {
+	if p := pageFrom(ctx); p != nil && !includeDeleted {
+		return p.aggregate(id, version)
+	}
 	db = db.WithContext(ctx)
 	q := db.Where("id=?", id)
 	if !includeDeleted {
@@ -64,6 +67,49 @@ func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDe
 	).Take(&out.registry).Error; err != nil {
 		return out, err
 	}
+	var penalties int64
+	if err = db.Model(&entity.Penalty{}).Where(
+		"account_id=? AND action_kind IN ? AND revoked_at IS NULL AND starts_at<=clock_timestamp() AND (ends_at IS NULL OR ends_at>clock_timestamp())",
+		out.row.OwnerID,
+		[]string{"mute", "ban"},
+	).Count(&penalties).Error; err != nil {
+		return out, err
+	}
+	// 检查全部历史精确版本上的有效限制，不能通过编辑生成新注册记录绕过旧限制。
+	var restrictions int64
+	if err = db.Model(&entity.ContentRestriction{}).Table("public.content_restrictions AS r").
+		Joins("JOIN public.content_registry c ON c.id=r.content_id").
+		Where("c.kind='wish' AND c.entity_id=? AND r.active", id).
+		Count(&restrictions).
+		Error; err != nil {
+		return out, err
+	}
+	var holds []entity.PrivacyHold
+	if err = db.Where("target_kind='wish' AND target_id=?", id).Find(&holds).Error; err != nil {
+		return out, err
+	}
+	if out.content.ReviewTaskID != nil {
+		var task entity.ModerationTask
+		if err = db.Where(
+			"id=? AND content_id=? AND content_version=?",
+			*out.content.ReviewTaskID,
+			out.registry.ID,
+			out.content.ContentVersion,
+		).Take(&task).Error; err != nil {
+			return out, err
+		}
+		out.task = &task
+	}
+	out.images, err = ReadVersionImages(ctx, db, id, version)
+	if err != nil {
+		return out, err
+	}
+	return assembleAggregate(out, penalties > 0, restrictions > 0, holds)
+}
+
+// 两种读取方式共用同一套审核、身份和隐私判断。缺失引用不能投影成公开内容。
+func assembleAggregate(out aggregate, penalized, restricted bool, holds []entity.PrivacyHold) (aggregate, error) {
+	version := out.content.ContentVersion
 	out.snapshot = Snapshot{
 		TaskBox:          out.event != nil,
 		FirstPublishedAt: out.row.FirstPublishedAt,
@@ -77,52 +123,24 @@ func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDe
 		RefreshOnPublish: out.row.RefreshOnPublish,
 		RestrictionEpoch: out.row.RestrictionEpoch,
 	}
-	var penalties int64
-	if err = db.Model(&entity.Penalty{}).Where(
-		"account_id=? AND action_kind IN ? AND revoked_at IS NULL AND starts_at<=clock_timestamp() AND (ends_at IS NULL OR ends_at>clock_timestamp())",
-		out.row.OwnerID,
-		[]string{"mute", "ban"},
-	).Count(&penalties).Error; err != nil {
-		return out, err
-	}
 	out.owner = Eligibility{
 		Active:            out.account.Lifecycle == "active",
 		Verified:          out.account.Verification == "verified",
 		PublicationWaived: out.content.VerificationWaiverVersion != nil,
-		Restricted:        penalties > 0,
+		Restricted:        penalized,
 		HideIdentityTags:  out.account.HideIdentityTags,
 	}
-	// 检查全部历史精确版本上的有效限制，不能通过编辑生成新注册记录绕过旧限制。
-	var restrictions int64
-	if err = db.Model(&entity.ContentRestriction{}).Table("public.content_restrictions AS r").
-		Joins("JOIN public.content_registry c ON c.id=r.content_id").
-		Where("c.kind='wish' AND c.entity_id=? AND r.active", id).
-		Count(&restrictions).
-		Error; err != nil {
-		return out, err
-	}
-	out.snapshot.Restricted = restrictions > 0
-	var holds []entity.PrivacyHold
-	if err = db.Where("target_kind='wish' AND target_id=?", id).Find(&holds).Error; err != nil {
-		return out, err
-	}
+	out.snapshot.Restricted = restricted
 	for _, h := range holds {
+		if h.TargetKind != "wish" {
+			continue
+		}
 		if h.HoldEpoch > out.snapshot.HoldEpoch {
 			out.snapshot.HoldEpoch = h.HoldEpoch
 		}
 		out.snapshot.PrivacyHeld = out.snapshot.PrivacyHeld || h.Status == "active"
 	}
-	if out.content.ReviewTaskID != nil {
-		var task entity.ModerationTask
-		if err = db.Where(
-			"id=? AND content_id=? AND content_version=?",
-			*out.content.ReviewTaskID,
-			out.registry.ID,
-			out.content.ContentVersion,
-		).Take(&task).Error; err != nil {
-			return out, err
-		}
-		out.task = &task
+	if task := out.task; task != nil {
 		r := Review{
 			ContentVersion: task.ContentVersion,
 			HoldEpoch:      task.HoldEpoch,
@@ -139,7 +157,7 @@ func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDe
 		if out.content.PublicBody != nil {
 			r.PublicBody = *out.content.PublicBody
 		}
-		if err = json.Unmarshal(out.content.IdentityTags, &r.Tags); err != nil {
+		if err := json.Unmarshal(out.content.IdentityTags, &r.Tags); err != nil {
 			return out, err
 		}
 		// 注册表和内容检测必须一致，检测器占位标识绝不视为已完成检测。
@@ -150,10 +168,6 @@ func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDe
 			r.DetectionCompleted = false
 		}
 		out.snapshot.Review = r
-	}
-	out.images, err = ReadVersionImages(ctx, db, id, version)
-	if err != nil {
-		return out, err
 	}
 	return out, nil
 }

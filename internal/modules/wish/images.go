@@ -346,20 +346,31 @@ func ReviewImageState(ctx context.Context, db *gorm.DB, id string, version int64
 
 // ReadVersionImages 返回精确内容版本的安全图片引用，调用者须先复核该版本读取资格。
 func ReadVersionImages(ctx context.Context, db *gorm.DB, id string, version int64) ([]Image, error) {
+	all, err := pageImages(ctx, db, [][]any{{id, version}})
+	if err != nil {
+		return nil, err
+	}
+	return append([]Image{}, all[versionKey{id, version}]...), nil
+}
+
+func pageImages(ctx context.Context, db *gorm.DB, versions [][]any) (map[versionKey][]Image, error) {
 	var refs []struct {
-		ImageID   string
-		Position  int16
-		ScanState string
+		WishID         string
+		ContentVersion int64
+		ImageID        string
+		Position       int16
+		ScanState      string
 	}
 	if e := db.WithContext(ctx).Table("public.wish_version_images r").
-		Select("r.image_id,r.position,CASE WHEN i.removed_at IS NOT NULL OR i.cleanup_started_at IS NOT NULL OR i.installed_at IS NULL OR (i.scan_state='pending' AND i.installed_at<=statement_timestamp()-? * interval '1 second') THEN 'rejected' ELSE i.scan_state END AS scan_state", int(wishImageReviewWindow.Seconds())).
+		Select("r.wish_id,r.content_version,r.image_id,r.position,CASE WHEN i.removed_at IS NOT NULL OR i.cleanup_started_at IS NOT NULL OR i.installed_at IS NULL OR (i.scan_state='pending' AND i.installed_at<=statement_timestamp()-? * interval '1 second') THEN 'rejected' ELSE i.scan_state END AS scan_state", int(wishImageReviewWindow.Seconds())).
 		Joins("JOIN public.wish_images i ON i.id=r.image_id").
-		Where("r.wish_id=? AND r.content_version=?", id, version).Order("r.position").Scan(&refs).Error; e != nil {
+		Where("(r.wish_id,r.content_version) IN ?", versions).Order("r.position").Scan(&refs).Error; e != nil {
 		return nil, e
 	}
-	out := make([]Image, 0, len(refs))
+	out := make(map[versionKey][]Image)
 	for _, ref := range refs {
-		out = append(out, imageProjection(ref.ImageID, id, ref.Position, ref.ScanState))
+		k := versionKey{ref.WishID, ref.ContentVersion}
+		out[k] = append(out[k], imageProjection(ref.ImageID, ref.WishID, ref.Position, ref.ScanState))
 	}
 	return out, nil
 }

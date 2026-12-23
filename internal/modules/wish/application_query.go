@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/contentreview"
@@ -25,8 +26,8 @@ func (s *Service) applicationResult(ctx context.Context, db *gorm.DB, row entity
 		}
 	}
 	if row.ReviewTaskID != nil {
-		var task entity.ModerationTask
-		if e := db.WithContext(ctx).Where("id=?", *row.ReviewTaskID).Take(&task).Error; e != nil {
+		task, e := pageTask(ctx, db, *row.ReviewTaskID)
+		if e != nil {
 			return out, e
 		}
 		decision := "pending"
@@ -84,6 +85,12 @@ func (s *Service) applicationWishTitle(ctx context.Context, db *gorm.DB, rid, wi
 	switch a.snapshot.State {
 	case Matching, Realized, Fulfilled:
 		if !a.owner.Active || a.snapshot.PrivacyHeld || a.snapshot.Restricted || !reviewReady(a.snapshot) {
+			return "", nil
+		}
+		if p := pageFrom(ctx); p != nil {
+			if m, ok := p.matches[wishID]; ok && m.HelperID == actor {
+				return publicTitle(a.content), nil
+			}
 			return "", nil
 		}
 		var count int64
@@ -169,6 +176,20 @@ func (s *Service) applications(ctx context.Context, token, rid, id string, q App
 			}
 			if len(rows) == 0 {
 				break
+			}
+			if id == "" && q.ApplicationID == "" && contentquery.BatchEnabled(ctx) {
+				var ids []string
+				seen := map[string]bool{}
+				for _, r := range rows {
+					if !seen[r.WishID] {
+						ids = append(ids, r.WishID)
+						seen[r.WishID] = true
+					}
+				}
+				ctx, e = loadPage(db.Statement.Context, db, ids, nil, actor, now, rows, false)
+				if e != nil {
+					return e
+				}
 			}
 			for _, row := range rows {
 				cursor = pageCursor{Scope: scope, ID: row.ID}

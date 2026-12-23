@@ -23,9 +23,13 @@ type StoryHolds struct {
 // ReadStoryHolds 在调用方快照内读取稳定内容标识上的全部屏障。
 func ReadStoryHolds(ctx context.Context, db *gorm.DB, id string) (out StoryHolds, err error) {
 	var rows []entity.PrivacyHold
-	err = db.WithContext(ctx).Where("(target_kind='story' OR target_kind='wish') AND target_id=?", id).Find(&rows).Error
-	if err != nil {
-		return
+	if p := pageFrom(ctx); p != nil {
+		rows = p.holds[id]
+	} else {
+		err = db.WithContext(ctx).Where("(target_kind='story' OR target_kind='wish') AND target_id=?", id).Find(&rows).Error
+		if err != nil {
+			return
+		}
 	}
 	for _, h := range rows {
 		if h.TargetKind == "wish" {
@@ -89,33 +93,42 @@ func StoryEligible(ctx context.Context, db *gorm.DB, w entity.Wish, v entity.Sto
 		return false, nil
 	}
 	db = db.WithContext(ctx)
-	var a entity.Account
-	if e := db.Where("id=?", w.OwnerID).Take(&a).Error; e != nil {
-		return false, e
-	}
-	if a.Lifecycle != "active" || a.Verification != "verified" || a.AuthEpoch != t.SubjectEpoch {
-		return false, nil
-	}
-	var n int64
-	if e := db.Model(&entity.Penalty{}).Where(
-		"account_id=? AND action_kind IN ? AND revoked_at IS NULL AND starts_at<=clock_timestamp() AND (ends_at IS NULL OR ends_at>clock_timestamp())",
-		a.ID,
-		[]string{"mute", "ban"},
-	).Count(&n).Error; e != nil {
-		return false, e
-	}
-	if n > 0 {
-		return false, nil
-	}
-	if e := db.Table("public.content_restrictions AS r").
-		Joins("JOIN public.content_registry c ON c.id=r.content_id").
-		Where("c.entity_id=? AND c.kind IN ('wish','story') AND r.active", w.ID).
-		Count(&n).
-		Error; e != nil {
-		return false, e
-	}
-	if n > 0 {
-		return false, nil
+	p := pageFrom(ctx)
+	if p != nil {
+		a := p.accounts[w.OwnerID]
+		flags := p.flags[w.ID]
+		if a.Lifecycle != "active" || a.Verification != "verified" || a.AuthEpoch != t.SubjectEpoch || flags.Penalized || flags.Restricted || flags.StoryRestricted {
+			return false, nil
+		}
+	} else {
+		var a entity.Account
+		if e := db.Where("id=?", w.OwnerID).Take(&a).Error; e != nil {
+			return false, e
+		}
+		if a.Lifecycle != "active" || a.Verification != "verified" || a.AuthEpoch != t.SubjectEpoch {
+			return false, nil
+		}
+		var n int64
+		if e := db.Model(&entity.Penalty{}).Where(
+			"account_id=? AND action_kind IN ? AND revoked_at IS NULL AND starts_at<=clock_timestamp() AND (ends_at IS NULL OR ends_at>clock_timestamp())",
+			a.ID,
+			[]string{"mute", "ban"},
+		).Count(&n).Error; e != nil {
+			return false, e
+		}
+		if n > 0 {
+			return false, nil
+		}
+		if e := db.Table("public.content_restrictions AS r").
+			Joins("JOIN public.content_registry c ON c.id=r.content_id").
+			Where("c.entity_id=? AND c.kind IN ('wish','story') AND r.active", w.ID).
+			Count(&n).
+			Error; e != nil {
+			return false, e
+		}
+		if n > 0 {
+			return false, nil
+		}
 	}
 	holds, e := ReadStoryHolds(ctx, db, w.ID)
 	if e != nil {
@@ -126,6 +139,9 @@ func StoryEligible(ctx context.Context, db *gorm.DB, w entity.Wish, v entity.Sto
 		return false, nil
 	}
 	if v.SourceMatchID != nil {
+		if p != nil {
+			return p.flags[w.ID].SourceValid, nil
+		}
 		var matches []entity.Match
 		if e = db.Where("id=? AND wish_id=? AND requester_id=?", *v.SourceMatchID, w.ID, w.OwnerID).Find(&matches).Error; e != nil {
 			return false, e
@@ -159,6 +175,9 @@ func DecryptStory(ctx context.Context, codec *securedata.Codec, v entity.StoryVe
 	)
 	defer clear(plain)
 	var body string
+	if errors.Is(e, securedata.ErrKeyUnavailable) {
+		return "", e
+	}
 	if e != nil || json.Unmarshal(plain, &body) != nil {
 		return "", command.ErrUnavailable
 	}
@@ -166,6 +185,13 @@ func DecryptStory(ctx context.Context, codec *securedata.Codec, v entity.StoryVe
 }
 
 func storyRow(ctx context.Context, db *gorm.DB, id string, version int64) (out entity.StoryVersion, err error) {
+	if p := pageFrom(ctx); p != nil {
+		v, ok := p.stories[id]
+		if !ok || v.StoryVersion != version {
+			return out, command.ErrNotFound
+		}
+		return v, nil
+	}
 	err = db.WithContext(ctx).Where("wish_id=? AND story_version=?", id, version).Take(&out).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = command.ErrNotFound

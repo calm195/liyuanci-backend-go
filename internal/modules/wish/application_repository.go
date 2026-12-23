@@ -76,6 +76,9 @@ func applicationPlan(ctx context.Context, db *gorm.DB, id string) (plan command.
 }
 
 func participantAllowed(ctx context.Context, db *gorm.DB, id string, now time.Time) (bool, error) {
+	if p := pageFrom(ctx); p != nil {
+		return p.people[id].Allowed, nil
+	}
 	var n int64
 	if err := db.WithContext(ctx).Model(&entity.Account{}).
 		Where("id=? AND lifecycle='active' AND verification='verified'", id).
@@ -97,6 +100,14 @@ func participantAllowed(ctx context.Context, db *gorm.DB, id string, now time.Ti
 }
 
 func blocked(ctx context.Context, db *gorm.DB, a, b string) (bool, error) {
+	if p := pageFrom(ctx); p != nil {
+		if a == p.actor {
+			return p.people[b].Blocked, nil
+		}
+		if b == p.actor {
+			return p.people[a].Blocked, nil
+		}
+	}
 	var n int64
 	err := db.WithContext(ctx).Model(&entity.Block{}).Where(
 		"(owner_id=? AND target_id=?) OR (owner_id=? AND target_id=?)",
@@ -139,6 +150,12 @@ func existingApplicationTarget(ctx context.Context, db *gorm.DB, a aggregate, ap
 	if denied {
 		return command.ErrBlockedInteraction
 	}
+	if p := pageFrom(ctx); p != nil {
+		if _, ok := p.matches[a.row.ID]; ok {
+			return command.ErrConflict
+		}
+		return nil
+	}
 	var n int64
 	err = db.WithContext(ctx).Model(&entity.Match{}).Where("wish_id=? AND status='current'", a.row.ID).Count(&n).Error
 	if err != nil {
@@ -177,7 +194,16 @@ func ApplicationEligible(ctx context.Context, db *gorm.DB, row entity.Applicatio
 		return false, err
 	}
 	var restrictions int64
-	if err = db.WithContext(ctx).Model(&entity.ContentRestriction{}).
+	p := pageFrom(ctx)
+	if p != nil {
+		flags, ok := p.applicants[row.ID]
+		if !ok {
+			return false, gorm.ErrRecordNotFound
+		}
+		if flags.Restricted {
+			restrictions = 1
+		}
+	} else if err = db.WithContext(ctx).Model(&entity.ContentRestriction{}).
 		Table("public.content_restrictions AS r").
 		Joins("JOIN public.content_registry c ON c.id=r.content_id").
 		Where("c.kind='application' AND c.entity_id=? AND r.active", row.ID).
@@ -188,12 +214,14 @@ func ApplicationEligible(ctx context.Context, db *gorm.DB, row entity.Applicatio
 	if restrictions > 0 {
 		return false, nil
 	}
-	var task entity.ModerationTask
-	if err = db.WithContext(ctx).Where("id=?", *row.ReviewTaskID).Take(&task).Error; err != nil {
+	task, err := pageTask(ctx, db, *row.ReviewTaskID)
+	if err != nil {
 		return false, err
 	}
 	var actor entity.Account
-	if err = db.WithContext(ctx).Where("id=?", row.ApplicantID).Take(&actor).Error; err != nil {
+	if p != nil {
+		actor.AuthEpoch = p.people[row.ApplicantID].Epoch
+	} else if err = db.WithContext(ctx).Where("id=?", row.ApplicantID).Take(&actor).Error; err != nil {
 		return false, err
 	}
 	if row.Status == "active" {
@@ -201,7 +229,13 @@ func ApplicationEligible(ctx context.Context, db *gorm.DB, row entity.Applicatio
 			return false, nil
 		}
 		var registry entity.ContentRegistry
-		if err = db.WithContext(ctx).Where(
+		if p != nil {
+			r := p.applicants[row.ID]
+			if r.RegistryID == "" || r.RegistryID != task.ContentID {
+				return false, gorm.ErrRecordNotFound
+			}
+			registry.Status = r.Status
+		} else if err = db.WithContext(ctx).Where(
 			"id=? AND kind='application' AND entity_id=? AND content_version=?",
 			task.ContentID,
 			row.ID,
