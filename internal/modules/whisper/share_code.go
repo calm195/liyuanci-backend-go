@@ -15,6 +15,7 @@ type ShareCodes interface {
 }
 
 type ShareCode struct {
+	Revision       int64  `json:"revision"`
 	Image          []byte `json:"image_base64"`
 	ContentVersion int64  `json:"content_version"`
 }
@@ -37,18 +38,21 @@ func (s *Service) ShareCode(ctx context.Context, token, rid, id, env string) (ou
 	if err != nil {
 		return out, err
 	}
-	version := func() (int64, error) {
-		var value int64
+	version := func() (command.PosterVersion, error) {
+		var value command.PosterVersion
 		err := s.transaction(ctx, func(db *gorm.DB, now time.Time) error {
 			viewer, err := reader(ctx, db, token, now, false)
 			if err != nil {
 				return err
 			}
-			if viewer.Verification != "verified" || viewer.Restricted {
+			if viewer.Restricted {
 				return command.ErrForbidden
 			}
 			post, err := s.publicPostBase(ctx, db, now, id, viewer, catalog)
-			value = post.ContentVersion
+			if err != nil {
+				return err
+			}
+			value, err = command.PosterSnapshot(ctx, db, "whisper", post.ContentVersion)
 			return err
 		})
 		return value, err
@@ -71,5 +75,5 @@ func (s *Service) ShareCode(ctx context.Context, token, rid, id, env string) (ou
 	if current != first {
 		return out, command.ErrVersionConflict
 	}
-	return ShareCode{Image: png, ContentVersion: first}, nil
+	return ShareCode{Image: png, ContentVersion: first.Content, Revision: first.Revision}, nil
 }

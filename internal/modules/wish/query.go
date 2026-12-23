@@ -265,6 +265,7 @@ func readError(err error) error {
 		command.ErrInvalid,
 		command.ErrUnauthenticated,
 		command.ErrClientUpgradeRequired,
+		command.ErrPosterDisabled,
 		command.ErrVersionConflict,
 		command.ErrNotFound,
 		command.ErrForbidden,

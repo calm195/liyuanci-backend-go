@@ -54,6 +54,7 @@ type Service struct {
 	imageObjectSlots  chan struct{}
 	candidateCache    contentquery.CandidateCache
 	shareCodes        ShareCodes
+	guideRevision     GuideRevision
 	db                *gorm.DB
 	config            ServiceConfig
 	engine            *command.Engine

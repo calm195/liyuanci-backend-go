@@ -107,6 +107,7 @@ func boundaryError(err error) error {
 		command.ErrUnauthenticated,
 		command.ErrForbidden,
 		command.ErrNotFound,
+		command.ErrPosterDisabled,
 		command.ErrVersionConflict,
 		command.ErrIdempotencyConflict,
 		command.ErrConflict,

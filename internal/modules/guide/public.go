@@ -190,3 +190,13 @@ func (s *Service) Recommendations(ctx context.Context, token, rid string) (out P
 	}, publicReadSnapshot)
 	return
 }
+
+// ShareRevision 与公开阅读共用投影，确保取码与分享开关读取同一事务快照。
+func (s *Service) ShareRevision(ctx context.Context, db *gorm.DB, id, reader string) (int64, error) {
+	row, err := guideRow(db, id, "", true, false)
+	if err != nil {
+		return 0, err
+	}
+	guide, err := s.publicProjection(ctx, db, row, reader, false)
+	return guide.PublicRevision, err
+}
