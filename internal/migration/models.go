@@ -89,6 +89,8 @@ func businessModels() []any {
 
 		&entity.Appeal{},
 
+		&entity.TaskBoxEvent{},
+		&entity.TaskBoxOwnerSlot{},
 		&entity.Wish{},
 		&entity.ContentVisibilityAction{},
 
@@ -181,6 +183,8 @@ func businessModels() []any {
 		&entity.ResourceAudit{},
 
 		&entity.AccessAudit{},
+		&entity.TaskBoxEntry{},
+		&entity.TaskBoxLog{},
 
 		&entity.DeletionJob{},
 		&entity.DeletionObjectItem{},

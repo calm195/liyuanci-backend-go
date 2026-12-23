@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -59,6 +60,56 @@ func TestPostgresSequentialVersions(t *testing.T) {
 	state(int64(len(entries)))
 	must(requireCurrentVersion(db))
 	must(ApplyApplicationPermissions(ctx, db, log))
+	t.Run("历史多盒回填与逐次释放", func(t *testing.T) { exerciseOwnerSlotUpgrade(t, db) })
+	t.Run("多期启用升级时保留收集期和原开盒时间", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		last := entries[74]
+		if err := rollbackVersion(tx, last); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		type sample struct {
+			start, open time.Duration
+			enabled     bool
+			started     bool
+			version     int64
+		}
+		cases := []sample{
+			{start: -time.Hour, open: time.Hour, enabled: true, version: 1},
+			{start: -3 * time.Hour, open: -2 * time.Hour, started: true, version: 2},
+			{start: 2 * time.Hour, open: 3 * time.Hour, version: 2},
+		}
+		var ids []string
+		for _, row := range cases {
+			id := uuid.NewString()
+			ids = append(ids, id)
+			if err := tx.Exec(`INSERT INTO public.task_box_events
+				(id, name, description, category, tag, kinds, starts_at, opens_at, enabled)
+				VALUES (?, '测试期次', '', '任务盒', '#校园', '["运动"]', ?, ?, true)`,
+				id, now.Add(row.start), now.Add(row.open),
+			).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Exec(string(last.up)).Error; err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range ids {
+			var row entity.TaskBoxEvent
+			want := cases[i]
+			if err := tx.Take(&row, "id = ?", id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if row.Enabled != want.enabled || row.Started != want.started || row.Version != want.version ||
+				row.Epoch != want.version || !row.OpensAt.Equal(now.Add(want.open)) {
+				t.Fatalf("第 %d 条期次升级错误：%+v", i+1, row)
+			}
+		}
+	})
 	for i := len(entries) - 1; i >= 40; i-- {
 		must(db.Transaction(func(tx *gorm.DB) error { return rollbackVersion(tx, entries[i]) }))
 		state(entries[i].version - 1)

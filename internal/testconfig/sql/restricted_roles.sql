@@ -938,3 +938,60 @@ GRANT SELECT,INSERT,UPDATE ON public.student_media_reservations TO liyuanci_api,
 GRANT SELECT,UPDATE,DELETE ON public.student_media_reservations TO liyuanci_privacy_maintenance;
 DROP POLICY IF EXISTS student_media_reservations_scope ON public.student_media_reservations;
 CREATE POLICY student_media_reservations_scope ON public.student_media_reservations TO liyuanci_api,liyuanci_identity_maintenance,liyuanci_privacy_maintenance USING(true) WITH CHECK(true);
+
+-- 期次读者可在事务中取得共享行锁，配置变更仅允许后台测试身份。
+DO $$
+BEGIN
+    IF to_regclass('public.task_box_events') IS NOT NULL THEN
+        ALTER TABLE public.task_box_events OWNER TO liyuanci_migrator;
+        DROP POLICY IF EXISTS application_account ON public.task_box_events;
+        DROP POLICY IF EXISTS task_box_read ON public.task_box_events;
+        DROP POLICY IF EXISTS task_box_manage ON public.task_box_events;
+        CREATE POLICY task_box_read ON public.task_box_events FOR SELECT
+            TO liyuanci_api,liyuanci_domain_worker,liyuanci_crisis_api,liyuanci_privacy_maintenance USING(true);
+        CREATE POLICY task_box_manage ON public.task_box_events TO liyuanci_admin_api USING(true) WITH CHECK(true);
+        GRANT SELECT ON public.task_box_events TO liyuanci_api,liyuanci_domain_worker,liyuanci_crisis_api,liyuanci_privacy_maintenance;
+        GRANT SELECT,INSERT,UPDATE ON public.task_box_events TO liyuanci_admin_api;
+        GRANT UPDATE(version) ON public.task_box_events TO liyuanci_api,liyuanci_domain_worker;
+        DROP POLICY IF EXISTS task_box_lock ON public.task_box_events;
+        CREATE POLICY task_box_lock ON public.task_box_events FOR UPDATE TO liyuanci_api,liyuanci_domain_worker USING(true) WITH CHECK(false);
+    END IF;
+END $$;
+
+-- 旧版隔离夹具支持注销时回收任务盒及其关联数据。
+DO $$
+BEGIN
+    IF to_regclass('public.task_box_entries') IS NOT NULL THEN
+        IF to_regprocedure('public.guard_task_box_entry()') IS NOT NULL THEN
+            ALTER FUNCTION public.guard_task_box_entry() OWNER TO liyuanci_migrator;
+            REVOKE ALL ON FUNCTION public.guard_task_box_entry() FROM PUBLIC;
+        END IF;
+        ALTER TABLE public.task_box_entries OWNER TO liyuanci_migrator;
+        ALTER TABLE public.task_box_logs OWNER TO liyuanci_migrator;
+        DROP POLICY IF EXISTS application_account ON public.task_box_entries;
+        DROP POLICY IF EXISTS application_account ON public.task_box_logs;
+        DROP POLICY IF EXISTS task_box_content_scope ON public.task_box_entries;
+        DROP POLICY IF EXISTS task_box_log_scope ON public.task_box_logs;
+        CREATE POLICY task_box_content_scope ON public.task_box_entries TO liyuanci_api,liyuanci_admin_api,liyuanci_domain_worker,liyuanci_privacy_maintenance USING(true) WITH CHECK(true);
+        CREATE POLICY task_box_log_scope ON public.task_box_logs TO liyuanci_admin_api,liyuanci_privacy_maintenance USING(true) WITH CHECK(true);
+        GRANT SELECT, INSERT, UPDATE ON public.task_box_entries TO liyuanci_api,liyuanci_admin_api,liyuanci_domain_worker;
+        GRANT SELECT, UPDATE, DELETE ON public.task_box_entries TO liyuanci_privacy_maintenance;
+        GRANT SELECT, INSERT ON public.task_box_logs TO liyuanci_admin_api;
+        GRANT SELECT, DELETE ON public.task_box_logs TO liyuanci_privacy_maintenance;
+    END IF;
+END $$;
+
+-- 任务盒治理、注销和发起在同一心愿事务中维护占位。
+DO $$
+BEGIN
+    IF to_regclass('public.task_box_owner_slots') IS NOT NULL THEN
+        ALTER TABLE public.task_box_owner_slots OWNER TO liyuanci_migrator;
+        ALTER VIEW public.active_box_wishes OWNER TO liyuanci_migrator;
+        ALTER FUNCTION public.sync_box_owner_slot() OWNER TO liyuanci_migrator;
+        DROP POLICY IF EXISTS application_account ON public.task_box_owner_slots;
+        DROP POLICY IF EXISTS box_slot_scope ON public.task_box_owner_slots;
+        CREATE POLICY box_slot_scope ON public.task_box_owner_slots TO liyuanci_api,liyuanci_admin_api,liyuanci_domain_worker,liyuanci_privacy_maintenance,liyuanci_crisis_api USING(true) WITH CHECK(true);
+        GRANT SELECT,INSERT,DELETE ON public.task_box_owner_slots TO liyuanci_api,liyuanci_admin_api,liyuanci_domain_worker,liyuanci_privacy_maintenance,liyuanci_crisis_api;
+        GRANT SELECT ON public.active_box_wishes TO liyuanci_api,liyuanci_admin_api,liyuanci_domain_worker,liyuanci_privacy_maintenance,liyuanci_crisis_api;
+    END IF;
+END $$;

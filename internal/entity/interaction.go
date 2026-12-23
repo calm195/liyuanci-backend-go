@@ -7,6 +7,8 @@ import (
 
 // Wish 映射 public.wishes，字段注释描述数据库持久化语义。
 type Wish struct {
+	TaskBoxEventID         *string    `gorm:"column:task_box_event_id;type:uuid;comment:所属任务盒期次" json:"-"`
+	TaskBoxEpoch           int64      `gorm:"column:task_box_epoch;type:bigint;not null;default:0;comment:心愿送审时收集代次" json:"-"`
 	RevisionContentVersion *int64     `gorm:"column:revision_content_version;type:bigint;comment:有应愿心愿待处理的独立改稿版本" json:"-"`
 	AgreementSinceVersion  *int64     `gorm:"column:agreement_since_version;type:bigint;comment:现有约定仍接受的最早正文版本" json:"-"`
 	OperationalHidden      bool       `gorm:"column:operational_hidden;type:boolean;not null;default:false;comment:运营是否隐藏公共正文" json:"-"`
@@ -19,7 +21,7 @@ type Wish struct {
 	PeerDeleted            bool       `gorm:"column:peer_deleted;not null;default:false;comment:原应愿人注销后的通用提示，不保留原账号或身份" json:"-"`
 	CurrentStoryVersion    int64      `gorm:"column:current_story_version;not null;default:0;comment:当前故事内容版本" json:"-"`
 	DraftDeletedAt         *time.Time `gorm:"column:draft_deleted_at;type:timestamptz;comment:草稿删除生效时间，保留技术引用但不再允许读取或复活" json:"-"`
-	DurationDays           int16      `gorm:"column:duration_days;type:smallint;not null;default:7;comment:有效期整数天数，默认七天" json:"-"`
+	DurationDays           int16      `gorm:"column:duration_days;type:smallint;default:7;comment:普通心愿期限，任务盒数据库值为空，领域值为零" json:"-"`
 	ID                     string     `gorm:"column:id;type:uuid;primaryKey;autoIncrement:false;comment:随机对象标识" json:"-"`
 	OwnerID                string     `gorm:"column:owner_id;type:uuid;not null;comment:许愿人" json:"-"`
 	State                  string     `gorm:"column:state;type:text;not null;default:'draft';comment:心愿业务状态" json:"-"`
