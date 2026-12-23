@@ -10,6 +10,12 @@ type CommentTags struct {
 	Gender string `json:"gender,omitempty"`
 }
 
+// TaskBoxTagState 在内部区分隐藏与失效，不返回个人资料昵称或投递记录。
+type TaskBoxTagState struct {
+	Tags   CommentTags
+	Hidden bool
+}
+
 // CommentIdentityInput 在心愿和暖评间共享字段结构。
 type CommentIdentityInput struct {
 	Mode              string       `json:"mode"`

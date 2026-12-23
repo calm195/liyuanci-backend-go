@@ -84,6 +84,12 @@ var (
 	ErrClientUpgradeRequired = errors.New("客户端需要升级")
 	// ErrConflict 表示数据库业务约束冲突。
 	ErrConflict = errors.New("业务约束冲突")
+	// ErrTaskBoxAlreadyCreated 表示本账号在同一期已有在用任务盒。
+	ErrTaskBoxAlreadyCreated = errors.New("本期已有任务盒，请返回原稿或查看本人进度")
+	// ErrTaskBoxCardLimit 表示当前投递人在本心愿的两个位置已被占用。
+	ErrTaskBoxCardLimit = errors.New("本盒已投满两张")
+	// ErrTaskBoxAlreadyEnabled 表示已有其他任务盒活动占用启用名额。
+	ErrTaskBoxAlreadyEnabled = errors.New("已有一期任务盒启用，请先关闭该期活动")
 	// ErrCapsuleLimit 表示本人未终结胶囊达到活动额度。
 	ErrCapsuleLimit = errors.New("活动胶囊已达上限")
 	// ErrActiveWishLimit 表示保留匹配的回退将超过活跃心愿额度。

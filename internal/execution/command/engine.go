@@ -501,6 +501,9 @@ func normalizeError(err error) error {
 		ErrNotFound,
 		ErrVersionConflict,
 		ErrIdempotencyConflict,
+		ErrTaskBoxAlreadyCreated,
+		ErrTaskBoxCardLimit,
+		ErrTaskBoxAlreadyEnabled,
 		ErrConflict,
 		ErrAssetNotReady,
 		ErrCapsuleLimit,
@@ -579,6 +582,12 @@ func resultCode(err error) string {
 		return "content_review_required"
 	case errors.Is(err, ErrReviewPending):
 		return "review_pending"
+	case errors.Is(err, ErrTaskBoxAlreadyCreated):
+		return "task_box_already_created"
+	case errors.Is(err, ErrTaskBoxCardLimit):
+		return "task_box_card_limit"
+	case errors.Is(err, ErrTaskBoxAlreadyEnabled):
+		return "task_box_already_enabled"
 	case errors.Is(err, ErrConflict):
 		return "conflict"
 	case errors.Is(err, ErrRetry):
