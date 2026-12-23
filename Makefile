@@ -3,9 +3,13 @@ KIND ?= content
 ENVIRONMENT ?= development
 PACKAGES ?= ./...
 INTEGRATION_SUITE ?= all
-.PHONY: run build test fmt fmt-check vet check check-fast lint vuln tidy configure check-config doctor migrate init worker wordlists integration
+.PHONY: dev dev-status run build test fmt fmt-check vet check check-fast lint vuln tidy configure check-config doctor migrate init worker wordlists integration
 run:
 	python3 scripts/manage.py run --config $(CONFIG)
+dev: build
+	python3 scripts/development.py start --config "$(CONFIG)"
+dev-status:
+	python3 scripts/development.py status --config "$(CONFIG)"
 configure:
 	python3 scripts/manage.py configure --config $(CONFIG) --environment $(ENVIRONMENT)
 check-config:
