@@ -18,7 +18,7 @@ import (
 
 // RunMigration 仅由显式迁移命令调用，拥有本次数据库连接并在返回前关闭。
 // 普通API和worker不调用此入口；数据库账号、SQL校验和及权限限制保持原有规则。
-func RunMigration(ctx context.Context, path, action string) error {
+func RunMigration(ctx context.Context, path, action string, expected ...int64) error {
 	log, err := zap.NewProduction()
 	if err != nil {
 		return errors.New("迁移未完成，请核对配置、操作及依赖")
@@ -77,7 +77,11 @@ func RunMigration(ctx context.Context, path, action string) error {
 	case "hashtags":
 		err = migration.BackfillHashtags(ctx, db, log)
 	default:
-		err = migration.RunApplication(ctx, db, log, action)
+		if action == "up" && len(expected) == 1 && expected[0] >= 0 {
+			err = migration.UpgradeFrom(ctx, db, log, expected[0])
+		} else {
+			err = migration.RunApplication(ctx, db, log, action)
+		}
 		if err == nil && action == "up" {
 			err = migration.BackfillHashtags(ctx, db, log)
 		}

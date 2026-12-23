@@ -19,16 +19,21 @@ var files embed.FS
 
 // Run 仅执行版本 SQL 和结构校验，供隔离结构测试使用；应用命令调用 RunApplication。
 func Run(ctx context.Context, db *gorm.DB, logger *zap.Logger, direction string) error {
-	return run(ctx, db, logger, direction, false)
+	return run(ctx, db, logger, direction, false, nil)
 }
 
 // RunApplication 在同一事务中完成版本 SQL、结构校验和当前应用权限配置。
 // 权限阶段失败时，结构及版本账本一起回滚；普通进程不能调用此显式 DDL 入口。
 func RunApplication(ctx context.Context, db *gorm.DB, logger *zap.Logger, direction string) error {
-	return run(ctx, db, logger, direction, true)
+	return run(ctx, db, logger, direction, true, nil)
 }
 
-func run(ctx context.Context, db *gorm.DB, logger *zap.Logger, direction string, application bool) (err error) {
+// UpgradeFrom 在原技术锁内确认已应用版本，避免预检后其他进程抢先改变基线。
+func UpgradeFrom(ctx context.Context, db *gorm.DB, logger *zap.Logger, expected int64) error {
+	return run(ctx, db, logger, "up", true, &expected)
+}
+
+func run(ctx context.Context, db *gorm.DB, logger *zap.Logger, direction string, application bool, expected *int64) (err error) {
 	if db == nil || logger == nil {
 		return errors.New("必须注入数据库和日志器")
 	}
@@ -76,20 +81,27 @@ func run(ctx context.Context, db *gorm.DB, logger *zap.Logger, direction string,
 		if e := tx.Exec(string(ledgerSQL)).Error; e != nil {
 			return fmt.Errorf("迁移账本初始化失败：%w", e)
 		}
-		var rows []struct {
-			Version  int64
-			Checksum string
+		rows, e := readLedger(tx)
+		if e != nil {
+			return errors.New("迁移账本读取失败")
 		}
-		if e := tx.Model(&entity.SchemaMigration{}).Select("version, checksum").Order("version").Find(&rows).Error; e != nil {
-			return fmt.Errorf("迁移账本读取失败：%w", e)
+		if reason := prefixMismatch(rows, entries); reason != "" {
+			return errors.New("迁移版本或校验和不匹配")
 		}
-		// 账本必须是制品目录的完整前缀，拒绝编号缺口及校验和不符的旧原型结构。
-		if len(rows) > len(entries) {
-			return errors.New("迁移版本超出当前制品")
+		if expected != nil && int64(len(rows)) != *expected {
+			return errors.New("预检后迁移版本变化")
 		}
-		for i, row := range rows {
-			if row.Version != entries[i].version || row.Checksum != entries[i].checksum {
-				return errors.New("迁移版本或校验和不匹配")
+		if expected != nil {
+			switch {
+			case len(rows) == 0:
+				var exists bool
+				if tx.Raw("SELECT "+businessObjects).Scan(&exists).Error != nil || exists {
+					return errors.New("空库基线存在业务对象")
+				}
+			case len(rows) == len(entries) || len(rows) == 77 && len(entries) == 78:
+				if e := validateColumnsAt(tx, businessModels(), len(rows) < len(entries)); e != nil {
+					return errors.New("预检后结构漂移")
+				}
 			}
 		}
 		if direction == "up" {

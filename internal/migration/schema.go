@@ -26,6 +26,10 @@ func modelSchemas(tx *gorm.DB, models []any) ([]*schema.Schema, error) {
 // validateModelColumns 拒绝缺表或缺字段的漂移，不以重跑 up 静默修复现场。
 // 类型、约束、默认值与索引由版本 SQL 定义，并在原生集成中验证。
 func validateModelColumns(tx *gorm.DB, models []any) error {
+	return validateColumnsAt(tx, models, false)
+}
+
+func validateColumnsAt(tx *gorm.DB, models []any, beforeRetry bool) error {
 	schemas, err := modelSchemas(tx, models)
 	if err != nil {
 		return err
@@ -47,11 +51,42 @@ func validateModelColumns(tx *gorm.DB, models []any) error {
 		actual[column.TableName][column.ColumnName] = true
 	}
 	for _, model := range schemas {
+		if model.Table == "public.task_box_entries" && !beforeRetry {
+			if err := CheckScreeningSchema(tx); err != nil {
+				return err
+			}
+		}
 		for _, field := range model.Fields {
+			if beforeRetry && model.Table == "public.task_box_entries" &&
+				(field.DBName == "screen_attempts" || field.DBName == "screen_next_at" || field.DBName == "screen_attention") {
+				if actual[model.Table][field.DBName] {
+					return fmt.Errorf("待迁移字段已存在")
+				}
+				continue
+			}
 			if field.DBName != "" && !actual[model.Table][field.DBName] {
 				return fmt.Errorf("数据库结构与版本不符，缺少字段 %s.%s；须通过版本 SQL 修复", model.Table, field.DBName)
 			}
 		}
+	}
+	return nil
+}
+
+// CheckScreeningSchema 供启动和迁移共用。默认进入人工关注或允许空值会使正常投稿永远无法领取。
+func CheckScreeningSchema(tx *gorm.DB) error {
+	var ready bool
+	err := tx.Raw(`SELECT count(*)=3 FROM pg_catalog.pg_attribute a
+ LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+ WHERE a.attrelid=to_regclass('public.task_box_entries') AND NOT a.attisdropped
+ AND a.attgenerated='' AND a.attidentity='' AND (
+ (a.attname='screen_attempts' AND a.atttypid='integer'::regtype AND a.attnotnull AND pg_get_expr(d.adbin,d.adrelid)='0')
+ OR (a.attname='screen_attention' AND a.atttypid='boolean'::regtype AND a.attnotnull AND pg_get_expr(d.adbin,d.adrelid)='false')
+ OR (a.attname='screen_next_at' AND a.atttypid='timestamptz'::regtype AND NOT a.attnotnull AND d.oid IS NULL))`).Scan(&ready).Error
+	if err != nil {
+		return fmt.Errorf("筛查字段读取失败：%w", err)
+	}
+	if !ready {
+		return fmt.Errorf("筛查重试字段与版本不符")
 	}
 	return nil
 }

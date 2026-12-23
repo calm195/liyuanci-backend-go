@@ -7,6 +7,9 @@ import (
 
 // TaskBoxEntry 保存任务盒封存投递、反馈、讨论及治理记录。
 type TaskBoxEntry struct {
+	ScreenAttempts       int             `gorm:"column:screen_attempts;not null;default:0;comment:当前版本载荷无效次数" json:"-"`
+	ScreenNextAt         *time.Time      `gorm:"column:screen_next_at;comment:最早重试筛查时间" json:"-"`
+	ScreenAttention      bool            `gorm:"column:screen_attention;not null;default:false;comment:筛查失败待人工修复" json:"-"`
 	SealedPreviewVersion *int            `gorm:"column:sealed_preview_version;type:integer;comment:本人确认的封存卡面规则版本" json:"-"`
 	ImageRefs            json.RawMessage `gorm:"column:image_refs;type:jsonb;comment:反馈引用的有序图片标识" json:"-"`
 	Screening            string          `gorm:"column:screening;type:text;not null;default:queued;comment:任务盒词库筛查状态" json:"-"`
