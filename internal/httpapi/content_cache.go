@@ -32,6 +32,12 @@ func ContentInvalidation(invalidate func(context.Context, ...string)) gin.Handle
 }
 
 func changedContent(method, path string) []string {
+	switch path {
+	case "/api/v1/admin/content/wishes/:id/visibility", "/api/v1/admin/task-box-events", "/api/v1/admin/task-box-events/:id", "/api/v1/admin/task-box-events/:id/enabled":
+		if method == http.MethodPut || method == http.MethodPost {
+			return []string{contentquery.WishListKey}
+		}
+	}
 	switch method {
 	case http.MethodPost:
 		switch path {

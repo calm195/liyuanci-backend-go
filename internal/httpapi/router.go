@@ -23,22 +23,9 @@ func New(log *zap.Logger, ready Readiness) *gin.Engine {
 	r := gin.New()
 	_ = r.SetTrustedProxies(nil)
 	r.Use(func(c *gin.Context) {
-		const header = "X-Content-Notice-Version"
-		path := c.Request.URL.Path
-		if strings.HasPrefix(path, "/api/v1/") && !strings.HasPrefix(path, "/api/v1/admin/") {
-			c.Request = c.Request.WithContext(contentquery.WithTopicsCapability(c.Request.Context(), c.GetHeader("X-Content-Topics-Version") == "2"))
-			c.Request = c.Request.WithContext(contentquery.WithNoticeVersion(c.Request.Context(), c.GetHeader(header) == "2"))
-			c.Request = c.Request.WithContext(contentquery.WithAuthorVerificationBadge(c.Request.Context(), c.GetHeader(contentquery.AuthorVerificationBadgeHeader) == "1"))
-			if c.Request.Method == http.MethodGet {
-				c.Writer.Header().Add("Vary", header)
-				c.Writer.Header().Add("Vary", "X-Content-Topics-Version")
-				c.Writer.Header().Add("Vary", contentquery.AuthorVerificationBadgeHeader)
-			}
-		}
-		c.Next()
-	})
-	r.Use(func(c *gin.Context) {
 		start := time.Now()
+		ctx, cache := contentquery.TraceCache(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			c.AbortWithStatus(http.StatusInternalServerError)
@@ -53,6 +40,7 @@ func New(log *zap.Logger, ready Readiness) *gin.Engine {
 		}
 		// 外层中间件在异常恢复和处理函数结束后记录最终状态。
 		c.Next()
+		elapsed := time.Since(start)
 		log.Info("HTTP请求处理完成",
 			// 告警按最终status而非日志级别判断HTTP失败。
 			zap.String("event", "http_request_completed"),
@@ -60,7 +48,10 @@ func New(log *zap.Logger, ready Readiness) *gin.Engine {
 			zap.String("method", c.Request.Method),
 			zap.String("path", c.FullPath()),
 			zap.Int("status", c.Writer.Status()),
-			zap.Duration("duration", time.Since(start)),
+			zap.Duration("duration", elapsed),
+			zap.Int64("duration_us", elapsed.Microseconds()),
+			zap.String("candidate_cache", cache.Outcome()), zap.String("candidate_group", cache.Group()),
+			zap.String("content_rate", c.GetString("content_rate")),
 		)
 	}, func(c *gin.Context) {
 		defer func() {
@@ -75,6 +66,23 @@ func New(log *zap.Logger, ready Readiness) *gin.Engine {
 				})
 			}
 		}()
+		c.Next()
+	})
+	// 能力解析也在计时和异常恢复范围内。
+	r.Use(func(c *gin.Context) {
+
+		const header = "X-Content-Notice-Version"
+		path := c.Request.URL.Path
+		if strings.HasPrefix(path, "/api/v1/") && !strings.HasPrefix(path, "/api/v1/admin/") {
+			c.Request = c.Request.WithContext(contentquery.WithTopicsCapability(c.Request.Context(), c.GetHeader("X-Content-Topics-Version") == "2"))
+			c.Request = c.Request.WithContext(contentquery.WithNoticeVersion(c.Request.Context(), c.GetHeader(header) == "2"))
+			c.Request = c.Request.WithContext(contentquery.WithAuthorVerificationBadge(c.Request.Context(), c.GetHeader(contentquery.AuthorVerificationBadgeHeader) == "1"))
+			if c.Request.Method == http.MethodGet {
+				c.Writer.Header().Add("Vary", header)
+				c.Writer.Header().Add("Vary", "X-Content-Topics-Version")
+				c.Writer.Header().Add("Vary", contentquery.AuthorVerificationBadgeHeader)
+			}
+		}
 		c.Next()
 	})
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })

@@ -38,13 +38,16 @@ func ContentRate(read, export ContentCounter, actor ContentActor, window time.Du
 			subject = "location:" + subject
 		}
 		allowed, err := counter.Allow(ctx, subject)
+		c.Set("content_rate", "allowed")
 		if err != nil {
+			c.Set("content_rate", "error")
 			if admin {
 				abortContentRate(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "内容导出暂不可用")
 			}
 			return
 		}
 		if !allowed {
+			c.Set("content_rate", "limited")
 			c.Header("Retry-After", strconv.Itoa(int((window+time.Second-1)/time.Second)))
 			abortContentRate(c, http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后重试")
 		}

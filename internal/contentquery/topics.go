@@ -130,11 +130,16 @@ func ReadVersionTopics(ctx context.Context, db *gorm.DB, codec *securedata.Codec
 	if err = db.WithContext(ctx).Table(table).Select("topics_cipher").Where(col+"=? AND "+ver+"=?", id, version).Take(&row).Error; err != nil {
 		return out, err
 	}
-	if len(row.TopicsCipher) == 0 {
+	return DecodeVersionTopics(ctx, codec, kind, id, version, row.TopicsCipher)
+}
+
+// DecodeVersionTopics 只在调用方验证当前私有版本授权后解密已批取的话题。
+func DecodeVersionTopics(ctx context.Context, codec *securedata.Codec, kind, id string, version int64, cipher json.RawMessage) (out VersionTopics, err error) {
+	if len(cipher) == 0 {
 		return out, nil
 	}
 	var env securedata.Envelope
-	if json.Unmarshal(row.TopicsCipher, &env) != nil {
+	if json.Unmarshal(cipher, &env) != nil {
 		return out, command.ErrUnavailable
 	}
 	b, e := codec.Decrypt(ctx, topicBinding(kind, id, version), env)

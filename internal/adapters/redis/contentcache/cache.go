@@ -17,6 +17,7 @@ const cacheBudget = 150 * time.Millisecond
 // Cache 借用宿主 Redis。缓存失效或访问异常时，查询按未命中处理。
 type Cache struct {
 	client redis.UniversalClient
+	wishes *wishState
 	ttl    time.Duration
 }
 
@@ -31,15 +32,20 @@ func (c *Cache) Get(ctx context.Context, key string) ([]contentquery.Candidate, 
 	defer cancel()
 	data, err := c.client.Get(ctx, "content-candidates:v1:"+key).Bytes()
 	if err != nil || len(data) > 32<<10 {
+		if err != redis.Nil {
+			contentquery.CacheFailure(ctx)
+		}
 		return nil, false
 	}
 	var candidates []contentquery.Candidate
 	if json.Unmarshal(data, &candidates) != nil || len(candidates) > 100 {
+		contentquery.CacheFailure(ctx)
 		return nil, false
 	}
 	for _, candidate := range candidates {
 		id, err := uuid.Parse(candidate.ID)
 		if err != nil || id.String() != candidate.ID || candidate.At.IsZero() || candidate.Score < 0 {
+			contentquery.CacheFailure(ctx)
 			return nil, false
 		}
 	}
@@ -57,7 +63,9 @@ func (c *Cache) Set(ctx context.Context, key string, candidates []contentquery.C
 	}
 	ctx, cancel := context.WithTimeout(ctx, cacheBudget)
 	defer cancel()
-	_ = c.client.Set(ctx, "content-candidates:v1:"+key, data, c.ttl).Err()
+	if err = c.client.Set(ctx, "content-candidates:v1:"+key, data, c.ttl).Err(); err != nil {
+		contentquery.CacheFailure(ctx)
+	}
 }
 
 // Invalidate 删除受业务状态变化影响的候选集合。
@@ -66,6 +74,9 @@ func (c *Cache) Invalidate(ctx context.Context, keys ...string) {
 	defer cancel()
 	names := make([]string, 0, len(keys))
 	for _, key := range keys {
+		if key == contentquery.WishListKey && c.wishes != nil {
+			c.invalidateWishes(ctx)
+		}
 		names = append(names, "content-candidates:v1:"+key)
 	}
 	_ = c.client.Del(ctx, names...).Err()

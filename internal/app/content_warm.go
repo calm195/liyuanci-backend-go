@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"math/rand/v2"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +17,12 @@ func startContentWarm(ctx context.Context, log *zap.Logger, ttl time.Duration, w
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// 错开多副本启动后的首次及后续刷新，取消不等待抖动结束。
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(rand.N(ttl / 4)):
+		}
 		ticker := time.NewTicker(ttl / 2)
 		defer ticker.Stop()
 		for ctx.Err() == nil {

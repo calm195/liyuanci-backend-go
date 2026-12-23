@@ -46,6 +46,28 @@ type CandidateCache interface {
 	Set(context.Context, string, []Candidate)
 }
 
+// WishCache 将网络读、合并等待和最终写入安排在请求数据库事务之外。
+type WishCache interface {
+	CandidateCache
+	WishCaching() bool
+	BeginWish(context.Context, string, bool) (CandidateCache, func(bool))
+}
+
+// StartWish 只为无筛选的时间序首页启用新版候选缓存。
+func StartWish(ctx context.Context, c CandidateCache, group string) (CandidateCache, func(bool)) {
+	cache, ok := c.(WishCache)
+	if !ok {
+		return nil, func(bool) {}
+	}
+	if t, ok := ctx.Value(cacheTraceKey{}).(*CacheTrace); ok {
+		switch group {
+		case "time-legacy", "time-box", "time-box-v2":
+			t.group.Store(group)
+		}
+	}
+	return cache.BeginWish(ctx, group, ctx.Value(refreshKey{}) != nil)
+}
+
 type refreshKey struct{}
 
 // Refresh 让预热跳过缓存读取并以最新数据库候选替换缓存值。
@@ -93,15 +115,22 @@ func Ordered(db, candidates *gorm.DB, after Candidate, hot bool) *gorm.DB {
 
 // Collect 按排序读取候选，再复核实际公开资格。命中已失效候选时立即回源并刷新缓存。
 func Collect[T any](ctx context.Context, cache CandidateCache, key string, after Candidate, limit int,
-	fetch func(Candidate, int) ([]Candidate, error), project func(Candidate) (T, error),
+	fetch func(Candidate, int) ([]Candidate, error), project func(Candidate) (T, error), prepare ...func([]Candidate) error,
 ) (items []T, next Candidate, err error) {
 	items = make([]T, 0, limit)
 	readCache := key != "" && cache != nil && after.ID == "" && ctx.Value(refreshKey{}) == nil
+	if !readCache {
+		trace(ctx, "bypass")
+	}
 	for {
 		var batch []Candidate
 		var cached bool
 		if readCache {
+			trace(ctx, "miss")
 			batch, cached = cache.Get(ctx, key)
+			if cached {
+				trace(ctx, "hit")
+			}
 			readCache = false
 		}
 		if !cached {
@@ -113,11 +142,20 @@ func Collect[T any](ctx context.Context, cache CandidateCache, key string, after
 				cache.Set(ctx, key, batch)
 			}
 		}
+		// 包括缓存失效后的重新取数，每次都绑定当前批次。
+		if len(batch) > 0 {
+			for _, load := range prepare {
+				if err = load(batch); err != nil {
+					return nil, Candidate{}, err
+				}
+			}
+		}
 		stale := false
 		for _, candidate := range batch {
 			item, e := project(candidate)
 			if errors.Is(e, command.ErrNotFound) || errors.Is(e, gorm.ErrRecordNotFound) {
 				if cached {
+					trace(ctx, "stale")
 					stale = true
 					break
 				}

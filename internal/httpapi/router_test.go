@@ -46,6 +46,9 @@ func TestFoundationBoundary(t *testing.T) {
 					Get("X-Request-ID") {
 				t.Fatal("missing completion correlation")
 			}
+			if got, ok := entries[0].ContextMap()["duration_us"].(int64); !ok || got < 0 {
+				t.Fatal("缺少有效的微秒计时")
+			}
 			if entries[0].ContextMap()["event"] != "http_request_completed" {
 				t.Fatal("T004/REQ-020：缺少稳定HTTP完成事件")
 			}
