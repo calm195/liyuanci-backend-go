@@ -15,6 +15,8 @@ import yaml_settings as yamlio
 ROOT = Path(__file__).resolve().parents[1]
 # 固定包与必需用例，运行后逐项核验实际结果；不接受外部数据库地址。
 SUITES = {
+    'task_box': ('./internal/app', ('TestPostgresBoxOwnerHistory', 'TestPostgresTaskBox', 'TestPostgresTaskBoxActivity', 'TestPostgresTaskBoxReviewSplit', 'TestPostgresTaskBoxPreview')),
+    'task_box_clients': ('./internal/app', ('TestPostgresTaskBoxClients',)),
     'hashtags': ('./internal/app', ('TestPostgresHashtags', 'TestPostgresStructuredTopicIndex', 'TestPostgresPublicationMaterials')),
     'adminauth': ('./internal/modules/adminauth', ('TestPostgresAdmin', 'TestPostgresDashboard')),
     'runtime': (
@@ -27,7 +29,7 @@ SUITES = {
     'dictionary': ('./internal/modules/dictionary', ('TestPostgresDictionaries',)),
     'randomprofile': ('./internal/modules/randomprofile', ('TestPostgresRandomProfiles',)),
     'moduleguide': ('./internal/modules/moduleguide', ('TestPostgresGuide',)),
-    'wish_lifecycle': ('./internal/modules/wish', ('TestPostgresLifecycle', 'TestPostgresWishImages', 'TestPostgresStructuredTopicDraft', 'TestPostgresVersionedWishIdentity', 'TestPostgresNamedWishProfileTags')),
+    'wish_lifecycle': ('./internal/modules/wish', ('TestPostgresLifecycle', 'TestPostgresTaskBoxWishLifecycle', 'TestPostgresWishImages', 'TestPostgresStructuredTopicDraft', 'TestPostgresVersionedWishIdentity', 'TestPostgresNamedWishProfileTags')),
     'wish_images_cleanup': ('./internal/modules/privacy', ('TestPostgresWishImageCleanup',)),
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
@@ -38,6 +40,8 @@ SUITES = {
     'feedback': ('./internal/app', ('TestPostgresFeedback',)),
     'publishing_policy': ('./internal/app', ('TestPostgresContentPublishingPolicy',)),
     'image_conversion': ('./internal/app', ('TestPostgresImageConversion',)),
+    'task_box_perf': ('./internal/app', ('TestPostgresTaskBoxPerformance',)),
+    'task_box_privacy': ('./internal/modules/privacy', ('TestPostgresTaskBoxDeletion',)),
     'learning_privacy': ('./internal/modules/privacy', ('TestPostgresLearningApplicationDeletion',)),
     'resourceplaza': ('./internal/modules/resourceplaza', ('TestPostgresHTTP', 'TestPostgresLearningPlatformHTTP', 'TestPostgresLearningOfferingComments')),
     'resource_import': ('./internal/app', ('TestPostgresResourceImportHTTP',)),
@@ -331,7 +335,7 @@ def run(suite='all', preview_nginx=None):
                 values['preview_nginx_binary'] = str(preview_nginx)
             yamlio.write(config, values)
             # 同一临时集群内顺序执行，避免历史权限夹具并发修改集群级角色。
-            for name in (name for name in SUITES if name != 'preview_shutdown') if suite == 'all' else (suite,):
+            for name in (name for name in SUITES if name not in ('preview_shutdown', 'task_box_clients')) if suite == 'all' else (suite,):
                 print('运行原生集成：' + name, flush=True)
                 run_suite(name, config, env)
         finally:
