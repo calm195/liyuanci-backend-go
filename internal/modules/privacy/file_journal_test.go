@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -146,5 +147,62 @@ func TestRecoveryRoundPersistence(t *testing.T) {
 	}
 	if _, e = j.AccountRecoveryRound(ctx, true); e == nil {
 		t.Fatal("覆盖损坏轮次")
+	}
+}
+
+// TestJournalSnapshotPaging 验证密文快照与历史分页等价，另一进程写入后旧代次不能放行。
+func TestJournalSnapshotPaging(t *testing.T) {
+	ctx := t.Context()
+	log := zap.NewNop()
+	codec, e := securedata.New(local.Keys{Key: bytes.Repeat([]byte{7}, 32), Logger: log}, log)
+	if e != nil {
+		t.Fatal(e)
+	}
+	dir := t.TempDir()
+	if e = os.Chmod(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(dir, "journal.json")
+	j, e := privacy.NewFileJournal(path, codec, log, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i <= 101; i++ {
+		if i == 0 || i >= 99 {
+			snap, e := j.Snapshot(ctx)
+			if e != nil {
+				t.Fatal(e)
+			}
+			cursor := ""
+			for {
+				a, e := snap.AllIntents(ctx, cursor, 100)
+				if e != nil {
+					t.Fatal(e)
+				}
+				b, e := j.AllIntents(ctx, cursor, 100)
+				if e != nil || !slices.Equal(a, b) {
+					t.Fatal(i, e)
+				}
+				if len(a) < 100 {
+					break
+				}
+				cursor = a[len(a)-1].ID
+			}
+			if i == 101 {
+				other, e := privacy.NewFileJournal(path, codec, log)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if e = other.Confirm(ctx, "000"); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if same, e := snap.Finish(ctx); e != nil || same != (i != 101) {
+				t.Fatal(i, same, e)
+			}
+		}
+		if e = j.Append(ctx, privacy.Intent{ID: fmt.Sprintf("%03d", i), Scope: []string{"account", "evidence"}[i%2], Target: "synthetic"}); e != nil {
+			t.Fatal(e)
+		}
 	}
 }

@@ -19,9 +19,10 @@ import (
 
 // FileJournal 是本机加密删除意图账本；通过进程间锁和原子替换保留重启状态，不代表独立故障域。
 type FileJournal struct {
-	path  string
-	codec *securedata.Codec
-	log   *zap.Logger
+	snapshots bool
+	path      string
+	codec     *securedata.Codec
+	log       *zap.Logger
 }
 
 type journalRecord struct {
@@ -37,7 +38,7 @@ const journalMaxBytes = 32 << 20
 var errJournalCapacity = errors.New("删除意图账本容量已满")
 
 // NewFileJournal 只装配已有私有目录中的账本，不生成密钥或连接第二个数据库。
-func NewFileJournal(path string, codec *securedata.Codec, log *zap.Logger) (*FileJournal, error) {
+func NewFileJournal(path string, codec *securedata.Codec, log *zap.Logger, snapshots ...bool) (*FileJournal, error) {
 	if !filepath.IsAbs(path) || codec == nil || log == nil {
 		return nil, command.ErrInvalid
 	}
@@ -45,11 +46,16 @@ func NewFileJournal(path string, codec *securedata.Codec, log *zap.Logger) (*Fil
 	if e != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, command.ErrInvalid
 	}
-	return &FileJournal{path, codec, log}, nil
+	return &FileJournal{path: path, codec: codec, log: log, snapshots: len(snapshots) == 1 && snapshots[0]}, nil
 }
 
 func (j *FileJournal) access(ctx context.Context, write bool, fn func(map[string]journalRecord) error) (err error) {
-	defer j.fileDone(time.Now(), &err)
+	defer j.fileDone(time.Now(), &err, write)
+	return j.locked(ctx, func() error { return j.accessLocked(ctx, write, fn) })
+}
+
+func (j *FileJournal) locked(ctx context.Context, do func() error) error {
+	start := time.Now()
 	// 锁文件独立于可原子替换的账本文件，保证不同进程始终竞争同一个锁对象。
 	lock, e := os.OpenFile(j.path+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
@@ -74,6 +80,13 @@ func (j *FileJournal) access(ctx context.Context, write bool, fn func(map[string
 	if e = ctx.Err(); e != nil {
 		return e
 	}
+	if wait := time.Since(start); wait >= 10*time.Millisecond {
+		j.log.Info("等待删除账本锁", zap.String("event", "journal_wait"), zap.Duration("duration", wait))
+	}
+	return do()
+}
+
+func (j *FileJournal) accessLocked(ctx context.Context, write bool, fn func(map[string]journalRecord) error) error {
 	rows := map[string]journalRecord{}
 	file, e := os.Open(j.path)
 	if e == nil {
@@ -192,7 +205,8 @@ func (j *FileJournal) decode(ctx context.Context, row journalRecord) (out Intent
 		return out, command.ErrUnavailable
 	}
 	defer clear(raw)
-	if json.Unmarshal(raw, &out) != nil || out.ID != row.ID {
+	if json.Unmarshal(raw, &out) != nil || out.ID == "" || out.ID != row.ID || out.Target == "" ||
+		(out.Scope != "account" && out.Scope != "evidence") || (out.OnlineCleanup && out.Scope != "account") {
 		return Intent{}, command.ErrUnavailable
 	}
 	return out, nil
@@ -258,7 +272,7 @@ func (j *FileJournal) Confirm(ctx context.Context, id string) error {
 	})
 }
 
-func (j *FileJournal) fileDone(start time.Time, err *error) {
+func (j *FileJournal) fileDone(start time.Time, err *error, write bool) {
 	result := "success"
 	capacityExceeded := errors.Is(*err, errJournalCapacity)
 	if *err != nil {
@@ -267,7 +281,7 @@ func (j *FileJournal) fileDone(start time.Time, err *error) {
 	}
 	j.log.Info("文件删除日志操作完成",
 		zap.String("result", result),
-		zap.Bool("capacity_exceeded", capacityExceeded),
+		zap.String("event", "journal_access"), zap.Bool("write", write), zap.Bool("capacity_exceeded", capacityExceeded),
 		zap.Duration("duration", time.Since(start)),
 	)
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -771,7 +772,22 @@ func (s *Service) Run(ctx context.Context, scope string, interval time.Duration)
 		if e == nil || next != "" {
 			after = next
 		}
-		_, _ = s.ProcessNext(ctx, scope)
+		start := time.Now()
+		processed, scanErr := s.ProcessNext(ctx, scope)
+		result := "empty"
+		switch {
+		case scanErr != nil:
+			result = "failure"
+		case processed:
+			result = "applied"
+		}
+		s.logger.Info("清理扫描结果",
+			zap.String("event", "scan_result"),
+			zap.String("scanner", "delete_"+scope),
+			zap.String("result", result),
+			zap.Bool("failed", scanErr != nil),
+			zap.Duration("duration", time.Since(start)),
+		)
 		if scope == "account" && s.cfg.AvatarObjects != nil {
 			_ = s.cleanNextAvatar(ctx)
 		}

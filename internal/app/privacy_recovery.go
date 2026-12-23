@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/calm195/liyuanci-backend-go/internal/entity"
@@ -85,6 +86,13 @@ func drainDeletionTasks(ctx context.Context, service *privacy.Service, db *gorm.
 
 // checkDeletionRecovery 在读取或外发开启前扫描包含已确认项的独立日志，任何恢复目标仍存在则拒绝启动。
 // 由专用隐私进程先恢复屏障并完成重删；普通删除中断后的冷启动也采用同一失败关闭边界。
+func observeRecovery(ctx context.Context, db *gorm.DB, journal recoveryJournal, scope string, log *zap.Logger) error {
+	start := time.Now()
+	err := checkDeletionRecovery(ctx, db, journal, scope)
+	log.Info("删除恢复门禁检查完成", zap.String("event", "recovery_gate"), zap.Duration("duration", time.Since(start)), zap.String("scope", scope), zap.Bool("failed", err != nil))
+	return err
+}
+
 func checkDeletionRecovery(ctx context.Context, db *gorm.DB, journal recoveryJournal, scope string) error {
 	if scope == "account" {
 		id, e := journal.AccountRecoveryRound(ctx, false)
@@ -125,12 +133,40 @@ func scanDeletionJournal(
 	ctx context.Context, db *gorm.DB, journal recoveryJournal, scope string, timeout time.Duration,
 	verify func(context.Context, privacy.Intent, entity.DeletionJob) error,
 ) error {
+	file, ok := journal.(*privacy.FileJournal)
+	if !ok || !file.SnapshotsEnabled() {
+		return scanDeletionPages(ctx, db, journal.AllIntents, scope, timeout, verify)
+	}
+	// 仅完整核验复用快照。旧轮次的核验结果不能跨越清单或意图变更。
+	for range 2 {
+		// 拿锁和最终复核各用一份预算，独立恢复命令的父上下文可能没有截止时间。
+		bounded, stop := context.WithTimeout(ctx, timeout)
+		snap, err := file.Snapshot(bounded)
+		stop()
+		if err != nil {
+			return err
+		}
+		scanErr := scanDeletionPages(ctx, db, snap.AllIntents, scope, timeout, verify)
+		bounded, stop = context.WithTimeout(ctx, timeout)
+		current, err := snap.Finish(bounded)
+		stop()
+		if err != nil {
+			return err
+		}
+		if current {
+			return scanErr
+		}
+	}
+	return command.ErrUnavailable
+}
+
+func scanDeletionPages(ctx context.Context, db *gorm.DB, read func(context.Context, string, int) ([]privacy.Intent, error), scope string, timeout time.Duration, verify func(context.Context, privacy.Intent, entity.DeletionJob) error) error {
 	const pageSize = 100
 	var matched int64
 	after := ""
 	for {
 		bounded, stop := context.WithTimeout(ctx, timeout)
-		intents, e := journal.AllIntents(bounded, after, pageSize)
+		intents, e := read(bounded, after, pageSize)
 		stop()
 		if e != nil {
 			return e
