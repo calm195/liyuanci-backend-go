@@ -49,6 +49,12 @@ func validateCare(c *CareResources) bool {
 // 未配置正式资料或创建失败保留pending和下一重试时刻，进程崩溃由到期租约恢复。
 func (w *Worker) ProcessCrisisDelivery(ctx context.Context) (processed bool, err error) {
 	start := time.Now()
+	scanner := "content_care"
+	if w.whispersOnly {
+		scanner = "whisper_care"
+	}
+	// 只有最终事务仍拥有租约且提交成功才算推进。取得租约后发送失败不计入。
+	advanced := false
 	defer func() {
 		if recover() != nil {
 			err = command.ErrInternal
@@ -59,6 +65,9 @@ func (w *Worker) ProcessCrisisDelivery(ctx context.Context) (processed bool, err
 		}
 		w.logger.Info(
 			"危机待办投递完成",
+			zap.String("event", "care_result"),
+			zap.String("scanner", scanner),
+			zap.Bool("advanced", advanced && err == nil),
 			zap.String("result", result),
 			zap.Duration("duration", time.Since(start)),
 			zap.Bool("processed", processed),
@@ -188,12 +197,14 @@ func (w *Worker) ProcessCrisisDelivery(ctx context.Context) (processed bool, err
 		if sendErr != nil && status != "cancelled" {
 			status = "pending"
 		}
-		return db.Model(&entity.CrisisDelivery{}).Where("id=? AND lease_id=?", job.ID, lease).Updates(map[string]any{
+		saved := db.Model(&entity.CrisisDelivery{}).Where("id=? AND lease_id=?", job.ID, lease).Updates(map[string]any{
 			"status":      status,
 			"next_at":     now.Add(w.cfg.Consumer.RetryDelay),
 			"lease_id":    nil,
 			"lease_until": nil,
-		}).Error
+		})
+		advanced = saved.RowsAffected == 1 && status != "pending"
+		return saved.Error
 	})
 	if err != nil {
 		return processed, safe(err)

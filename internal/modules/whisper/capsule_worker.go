@@ -181,6 +181,18 @@ func (w *CapsuleUnlockWorker) Consume(ctx context.Context, event durable.Event) 
 	return w.consumer.Consume(ctx, event)
 }
 
+// CapsuleReady 是等待中胶囊重新可执行的完整条件，供扫描与只读积压采集共用。
+const CapsuleReady = `w.status = 'waiting' AND c.lifecycle = 'active' AND c.review_state = 'approved'
+          AND c.unlock_at <= clock_timestamp()
+          AND NOT EXISTS (
+              SELECT 1 FROM public.privacy_holds h
+              WHERE h.target_kind = 'whisper_capsule' AND h.target_id = c.id AND h.status = 'active'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM public.content_restrictions x
+              WHERE x.content_id = c.content_registry_id AND x.active
+          )`
+
 // ProcessNext 有界补偿丢失唤醒和批准事件；未批准的waiting不再被轮询或消耗重试次数。
 func (w *CapsuleUnlockWorker) ProcessNext(ctx context.Context) (out durable.Consumption, err error) {
 	start := time.Now()
@@ -207,16 +219,7 @@ WHERE w.kind = 'whisper_capsule_unlock' AND w.next_at <= clock_timestamp()
       w.status IN ('pending', 'retry_wait')
       OR (w.status = 'leased' AND w.lease_until <= clock_timestamp())
       OR (
-          w.status = 'waiting' AND c.lifecycle = 'active' AND c.review_state = 'approved'
-          AND c.unlock_at <= clock_timestamp()
-          AND NOT EXISTS (
-              SELECT 1 FROM public.privacy_holds h
-              WHERE h.target_kind = 'whisper_capsule' AND h.target_id = c.id AND h.status = 'active'
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM public.content_restrictions x
-              WHERE x.content_id = c.content_registry_id AND x.active
-          )
+          ` + CapsuleReady + `
       )
   )
 ORDER BY w.next_at, w.id

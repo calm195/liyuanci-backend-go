@@ -1,6 +1,7 @@
 package moderation
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -42,5 +43,24 @@ func TestWordlistTruncationAndLegacyEntries(t *testing.T) {
 	}
 	if !out.Truncated || len(out.Matches) != wordlistMatchLimit || !out.routesTo("crisis") || out.routesTo("ordinary_violation") {
 		t.Fatalf("错误的截断或流转: %+v", out)
+	}
+}
+
+// BenchmarkBoxRuleCompile 只测合成规则的编译成本，不改变运营词库的容量限制。
+func BenchmarkBoxRuleCompile(b *testing.B) {
+	for _, n := range []int{10000, 100000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			snapshot := rules{ordinaryEntries: make([]string, n)}
+			for i := range n {
+				snapshot.ordinaryEntries[i] = "合成规则" + strconv.Itoa(100000+i)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				matcher, e := compileWordlists(snapshot)
+				if e != nil || !matcher.scan(snapshot.ordinaryEntries[n-1]).routesTo("ordinary_violation") {
+					b.Fatal("规则编译或匹配失败", e)
+				}
+			}
+		})
 	}
 }

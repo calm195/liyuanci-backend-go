@@ -56,6 +56,8 @@ type MessageAnalyzer interface {
 
 // WorkerConfig 限制外部分析和最终数据库事务；调度生命周期由宿主负责。
 type WorkerConfig struct {
+	// WishChanged 仅在公开候选可能改变且提交后发送失效通知。
+	WishChanged func(context.Context)
 	// TaskBox 在审核决定实际发布时复核。工作循环自行创建上下文，不能依靠启动上下文传递。
 	TaskBox command.TaskBoxPauses
 	// Care 是站内关怀资料；没有外部危机通知服务。
@@ -216,6 +218,9 @@ func decryptContent(ctx context.Context, codec *securedata.Codec, row current) (
 			envelope,
 		)
 		defer clear(data)
+		if errors.Is(e, securedata.ErrKeyUnavailable) {
+			return wish.Content{}, e
+		}
 		if e != nil || json.Unmarshal(data, &out.Body) != nil || !candidateBody(row, out.Body) {
 			return wish.Content{}, command.ErrUnavailable
 		}
@@ -231,6 +236,9 @@ func decryptContent(ctx context.Context, codec *securedata.Codec, row current) (
 		envelope,
 	)
 	defer clear(plain)
+	if errors.Is(e, securedata.ErrKeyUnavailable) {
+		return wish.Content{}, e
+	}
 	if e != nil || json.Unmarshal(plain, &out) != nil {
 		return wish.Content{}, command.ErrUnavailable
 	}
@@ -273,10 +281,10 @@ func (w *Worker) Consume(ctx context.Context, event durable.Event) (out durable.
 	// 第一阶段只读准备，不在供应商调用期间持有业务行锁。
 	prepared, prep := w.prepareScan(ctx, event)
 	source := prepared.source
+	if prep != nil && !prepared.recordFailure {
+		return out, durable.ErrUnavailable
+	}
 	if !prepared.valid {
-		if prep != nil {
-			return out, durable.ErrUnavailable
-		}
 		out.Missing = true
 		return out, nil
 	}
@@ -299,22 +307,30 @@ func (w *Worker) Consume(ctx context.Context, event durable.Event) (out durable.
 	if prep == nil && prepared.hasInput {
 		scan, assessment, prep = w.analyzeScan(ctx, source, prepared.snapshot, prepared.input, prepared.topics)
 	}
+	if errors.Is(prep, durable.ErrUnavailable) || ctx.Err() != nil {
+		return out, durable.ErrUnavailable
+	}
 	consumer, e := w.consumer(scan, assessment, prep)
 	if e != nil {
 		return out, e
 	}
-	return consumer.Consume(ctx, event)
+	out, err = consumer.Consume(ctx, event)
+	if err == nil && out.Applied && source.registry.Kind == "wish" && w.cfg.WishChanged != nil {
+		w.cfg.WishChanged(context.WithoutCancel(ctx))
+	}
+	return out, err
 }
 
 // scanPreparation 保存只读快照及两个独立门槛：事件匹配、内容可供分析。
 type scanPreparation struct {
-	source       current
-	snapshot     rules
-	input        wish.Content
-	topics       contentquery.VersionTopics
-	valid        bool
-	hasInput     bool
-	deferVersion int64
+	source        current
+	snapshot      rules
+	input         wish.Content
+	topics        contentquery.VersionTopics
+	valid         bool
+	hasInput      bool
+	deferVersion  int64
+	recordFailure bool
 }
 
 // deferForImageReview 延后当前版本的工单，等待图片回调期间不消耗故障重试次数。
@@ -407,6 +423,8 @@ func (w *Worker) prepareScan(ctx context.Context, event durable.Event) (out scan
 			out.topics, e = contentquery.ReadVersionTopics(db.Statement.Context, db, w.codec,
 				out.source.registry.Kind, out.source.registry.EntityID, out.source.task.ContentVersion)
 		}
+		// 仅在完成查询和整版词库读取后，才可把本条内容异常交由消费者登记。
+		out.recordFailure = e != nil && bounded.Err() == nil && !errors.Is(e, securedata.ErrKeyUnavailable) && (errors.Is(e, command.ErrUnavailable) || errors.Is(e, securedata.ErrInvalidEnvelope) || errors.Is(e, command.ErrInvalid))
 		out.hasInput = e == nil
 		return e
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -417,7 +435,7 @@ func (w *Worker) prepareScan(ctx context.Context, event durable.Event) (out scan
 func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules, input wish.Content, topics contentquery.VersionTopics) (*entity.ModerationScan, *Assessment, error) {
 	matcher, err := w.wordlists.compile(snapshot)
 	if err != nil {
-		return nil, nil, durable.ErrTemporary
+		return nil, nil, durable.ErrUnavailable
 	}
 	snapshot.matcher = matcher
 	evidence := snapshot.evidence()
@@ -514,7 +532,7 @@ func (w *Worker) analyzeScan(ctx context.Context, source current, snapshot rules
 		Version:  1,
 	}, candidate)
 	if e != nil {
-		return nil, nil, durable.ErrTemporary
+		return nil, nil, durable.ErrUnavailable
 	}
 	cipher, e := json.Marshal(envelope)
 	if e != nil {
@@ -645,6 +663,21 @@ func (w *Worker) applyScan(ctx context.Context, tx *command.Tx, work durable.Wor
 	return durable.Complete, nil
 }
 
+// ReviewCandidates 是扫描与只读积压统计共用的有效候选范围。
+const ReviewCandidates = `FROM public.work_items w
+JOIN public.outbox_events e ON e.work_id = w.id AND e.superseded_at IS NULL
+WHERE w.kind = ? AND w.target_kind = ? AND e.event_type = ?
+  AND NOT EXISTS (
+      SELECT 1 FROM public.moderation_tasks t
+      JOIN public.content_registry c ON c.id = t.content_id
+      WHERE t.id = w.target_id AND t.privacy_recheck AND c.kind = 'story'
+        AND EXISTS (
+            SELECT 1 FROM public.privacy_holds h
+            WHERE h.target_kind = 'wish' AND h.target_id = c.entity_id AND h.status = 'active'
+        )
+  )
+`
+
 // ProcessNext 从数据库扫描一条当前有效事件，恢复中断或到期的持久任务，不重建工作。
 // 等待父隐私审批的故事暂不占候选位，避免其阻塞其他内容扫描。
 func (w *Worker) ProcessNext(ctx context.Context) (out durable.Consumption, err error) {
@@ -673,21 +706,9 @@ func (w *Worker) ProcessNext(ctx context.Context) (out durable.Consumption, err 
 	var events []durable.Event
 	err = w.db.WithContext(bounded).Raw(`SELECT e.event_id, e.event_type, e.aggregate_id, e.aggregate_version,
        e.work_id AS correlation_id, e.created_at
-FROM public.work_items w
-JOIN public.outbox_events e ON e.work_id = w.id AND e.superseded_at IS NULL
-WHERE w.kind = ? AND w.target_kind = ? AND e.event_type = ?
-  AND w.status IN ('pending', 'retry_wait', 'leased')
+`+ReviewCandidates+`  AND w.status IN ('pending', 'retry_wait', 'leased')
   AND w.next_at <= clock_timestamp()
   AND (w.status <> 'leased' OR w.lease_until <= clock_timestamp())
-  AND NOT EXISTS (
-      SELECT 1 FROM public.moderation_tasks t
-      JOIN public.content_registry c ON c.id = t.content_id
-      WHERE t.id = w.target_id AND t.privacy_recheck AND c.kind = 'story'
-        AND EXISTS (
-            SELECT 1 FROM public.privacy_holds h
-            WHERE h.target_kind = 'wish' AND h.target_id = c.entity_id AND h.status = 'active'
-        )
-  )
 ORDER BY w.next_at, w.id
 LIMIT 1`, contentreview.Route().Kind, contentreview.Route().TargetKind, contentreview.Route().EventType).Scan(&events).Error
 	cancel()

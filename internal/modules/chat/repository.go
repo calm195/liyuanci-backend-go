@@ -297,6 +297,9 @@ func DecryptBody(ctx context.Context, codec *securedata.Codec, m entity.Message)
 	)
 	defer clear(plain)
 	var body string
+	if errors.Is(e, securedata.ErrKeyUnavailable) {
+		return "", e
+	}
 	if e != nil || json.Unmarshal(plain, &body) != nil {
 		return "", command.ErrUnavailable
 	}

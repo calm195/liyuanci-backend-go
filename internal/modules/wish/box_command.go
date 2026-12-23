@@ -91,7 +91,8 @@ func (s *Service) BoxWrite(ctx context.Context, r BoxRequest, in BoxInput) (resu
 	if command.TaskBoxWritesPaused(ctx, r.Op) {
 		return nil, command.ErrUnavailable
 	}
-	if r.Op == "decision" && in.ExpectedVersion < 1 {
+	review := r.Op == "decision" || r.Op == "retry_screen"
+	if review && in.ExpectedVersion < 1 {
 		return nil, command.ErrInvalid
 	}
 	if r.Op == "resolve" || r.Op == "private_resolve" {
@@ -107,7 +108,7 @@ func (s *Service) BoxWrite(ctx context.Context, r BoxRequest, in BoxInput) (resu
 		return nil, command.ErrInvalid
 	}
 	d := command.Definition{Kind: "task_box." + r.Op, Method: r.Method, ResourcePath: r.Path, RetainReceipt: true, ActorKind: "student", Access: command.Ordinary}
-	if boxEventOp(r.Op) || r.Op == "decision" {
+	if boxEventOp(r.Op) || review {
 		d.ActorKind = "admin"
 		d.Access = ""
 		d.AdminPermission = func(ctx context.Context, tx *command.Tx) error { return boxAdmin(ctx, tx.DB(), r) }
@@ -141,14 +142,14 @@ func (s *Service) BoxWrite(ctx context.Context, r BoxRequest, in BoxInput) (resu
 		if err != nil {
 			return err
 		}
-		if r.Op != "decision" && row.AuthorID != tx.Actor().ID {
+		if !review && row.AuthorID != tx.Actor().ID {
 			return command.ErrNotFound
 		}
 		if r.Op == "private_resolve" && row.Type == "seal" {
 			result = boxMap{"id": r.ID, "status": "not_accepted", "version": row.Revision}
 			return nil
 		}
-		if r.Op == "decision" {
+		if review {
 			if _, v, ok := tx.ResultVersion(); ok && v != row.Version {
 				return command.ErrVersionConflict
 			}
@@ -156,7 +157,7 @@ func (s *Service) BoxWrite(ctx context.Context, r BoxRequest, in BoxInput) (resu
 				return err
 			}
 		}
-		result = boxReceipt(row, r.Op == "decision")
+		result = boxReceipt(row, review)
 		return nil
 	}
 	_, err = s.engine.Execute(ctx, d, command.Input{RequestID: r.RID, Token: r.Token, IdempotencyKey: r.Key, Request: []string{r.ID, s.commentDigest(in), s.commentDigest(in.Data)}})
@@ -267,7 +268,8 @@ func (s *Service) applyBox(ctx context.Context, tx *command.Tx, r BoxRequest, in
 		if target.Status == "withdrawn" || target.Status == "removed" {
 			return "", command.ErrConflict
 		}
-		updates := boxMap{"status": "withdrawn", "version": target.Version + 1}
+		updates := boxMap{"status": "withdrawn", "version": target.Version + 1,
+			"screen_attempts": 0, "screen_next_at": nil, "screen_attention": false}
 		if target.Type != "task" || !boxLive(target, now) {
 			updates["visible_from"] = nil
 		}
@@ -278,6 +280,9 @@ func (s *Service) applyBox(ctx context.Context, tx *command.Tx, r BoxRequest, in
 	}
 	if r.Op == "private_edit" {
 		return s.editPrivateCard(ctx, tx, r, in, a, target, event, now)
+	}
+	if r.Op == "retry_screen" {
+		return s.retryScreen(ctx, tx, event, target, in)
 	}
 	if r.Op == "decision" {
 		return s.decideBox(ctx, tx, event, target, in, now)
@@ -421,6 +426,7 @@ func (s *Service) applyBox(ctx context.Context, tx *command.Tx, r BoxRequest, in
 	}
 	// 当前稿的微信复核结论与正文一起保存，由内容进程完成词库分流。
 	row.Screening = "queued"
+	row.ScreenAttempts, row.ScreenNextAt, row.ScreenAttention = 0, nil, false
 	row.Payload, err = s.encryptCommentField(ctx, "task_box_"+row.Type, row.ID, row.Revision, p)
 	if err != nil {
 		return "", err
@@ -685,4 +691,37 @@ func (s *Service) checkBoxText(ctx context.Context, tx *command.Tx, p *boxPayloa
 	}
 	p.WeChatManualReview = &manual
 	return nil
+}
+
+// retryScreen 只允许审核岗位在原载荷修复后通过内部命令重新排队，不对外注册路由。
+// 调用方已锁定行并复核父愿。推进操作版本阻止旧失败在尝试次数清零后再次生效。
+func (s *Service) retryScreen(ctx context.Context, tx *command.Tx, event boxEvent, row boxRow, in BoxInput) (string, error) {
+	if row.Version != in.ExpectedVersion || row.Revision != in.ExpectedRevision {
+		return "", command.ErrVersionConflict
+	}
+	if !row.ScreenAttention || row.Status != "pending" || row.Screening != "queued" {
+		return "", command.ErrConflict
+	}
+	if !boxText(in.Reason, 500) {
+		return "", command.ErrInvalid
+	}
+	payload, e := s.boxDecode(ctx, row)
+	if e != nil || payload.Body == "" {
+		return "", command.ErrUnavailable
+	}
+	id := uuid.NewString()
+	snapshot, e := s.encryptCommentField(ctx, "task_box_decision", id, 1, in.Reason)
+	if e != nil {
+		return "", e
+	}
+	row.Version++
+	if e = tx.DB().Model(&row).Updates(boxMap{
+		"screen_attempts": 0, "screen_next_at": nil, "screen_attention": false, "version": row.Version,
+	}).Error; e != nil {
+		return "", e
+	}
+	return row.ID, tx.DB().Create(&entity.TaskBoxLog{
+		ID: id, EventID: event.ID, EntryID: &row.ID, AdminID: tx.Actor().ID, Action: "retry_screen",
+		Version: row.Version, Snapshot: snapshot, CreatedAt: tx.Now(),
+	}).Error
 }

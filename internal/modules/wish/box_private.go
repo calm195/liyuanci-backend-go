@@ -184,7 +184,11 @@ func (s *Service) editPrivateCard(ctx context.Context, tx *command.Tx, r BoxRequ
 		return "", err
 	}
 	changed := db.Model(&row).Where("version=? AND revision=? AND screening=?", row.Version, row.Revision, row.Screening).
-		Updates(boxMap{"revision": row.Revision + 1, "version": row.Version + 1, "status": "pending", "screening": "queued", "visible_from": nil, "payload": payload})
+		Updates(boxMap{
+			"revision": row.Revision + 1, "version": row.Version + 1, "status": "pending",
+			"screening": "queued", "visible_from": nil, "payload": payload,
+			"screen_attempts": 0, "screen_next_at": nil, "screen_attention": false,
+		})
 	if changed.Error != nil {
 		return "", changed.Error
 	}

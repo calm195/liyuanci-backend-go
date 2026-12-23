@@ -21,6 +21,9 @@ func requiresLimitedRevision(ctx context.Context, db *gorm.DB, row entity.Wish) 
 	case Matching, Realized, Fulfilled:
 		return true, nil
 	case Published:
+		if p := pageFrom(ctx); p != nil {
+			return p.flags[row.ID].HasApplications, nil
+		}
 		var active int64
 		err := db.WithContext(ctx).Model(&entity.Application{}).Where("wish_id=? AND status IN ?", row.ID,
 			[]string{"pending_scan", "pending_review", "active", "accepted"}).Limit(1).Count(&active).Error

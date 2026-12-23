@@ -39,6 +39,12 @@ type Envelope struct {
 	Ciphertext []byte
 }
 
+// ErrKeyUnavailable 表示无法取得解密密钥，不能据此认定单条内容损坏。
+var ErrKeyUnavailable = errors.New("数据密钥解包失败")
+
+// ErrInvalidEnvelope 标识密文结构无效或在当前绑定下认证失败。
+var ErrInvalidEnvelope = errors.New("密文结构或认证无效")
+
 // Codec 通过显式依赖使用密钥服务；调用方须先完成当前业务授权。
 type Codec struct {
 	keys   KeyService
@@ -133,12 +139,12 @@ func (c *Codec) Decrypt(ctx context.Context, binding Binding, envelope Envelope)
 	}
 	if envelope.Algorithm != "AES-256-GCM/v1" || envelope.KeyRef == "" || len(envelope.WrappedKey) == 0 || len(envelope.Nonce) != 12 ||
 		len(envelope.Ciphertext) < 16 {
-		return nil, errors.New("密文格式无效")
+		return nil, ErrInvalidEnvelope
 	}
 	key, err := c.keys.Unwrap(ctx, envelope.KeyRef, envelope.WrappedKey)
 	defer wipe(key)
 	if err != nil || len(key) != 32 {
-		return nil, errors.New("数据密钥解包失败")
+		return nil, ErrKeyUnavailable
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -150,7 +156,7 @@ func (c *Codec) Decrypt(ctx context.Context, binding Binding, envelope Envelope)
 	}
 	plaintext, err = gcm.Open(nil, envelope.Nonce, envelope.Ciphertext, additional)
 	if err != nil {
-		return nil, errors.New("密文认证失败")
+		return nil, ErrInvalidEnvelope
 	}
 	if err = ctx.Err(); err != nil {
 		wipe(plaintext)

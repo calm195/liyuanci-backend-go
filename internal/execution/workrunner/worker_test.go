@@ -185,3 +185,45 @@ func TestMaintenanceLifecycle(t *testing.T) {
 		}
 	}
 }
+
+// TestBoundedScan 验证批量、迟到、取消、空转和旧策略。
+func TestBoundedScan(t *testing.T) {
+	for _, tc := range []struct {
+		batch  int
+		step   time.Duration
+		result durable.Consumption
+		calls  int
+		wait   time.Duration
+	}{
+		{8, time.Millisecond, durable.Consumption{Applied: true}, 8, 20 * time.Millisecond},
+		{8, 250 * time.Millisecond, durable.Consumption{Applied: true}, 1, 20 * time.Millisecond},
+		{1, time.Millisecond, durable.Consumption{Applied: true}, 1, time.Second},
+		{8, 0, durable.Consumption{Deferred: true}, 1, time.Second},
+		{8, 0, durable.Consumption{Replayed: true}, 1, time.Second},
+		{8, 0, durable.Consumption{Missing: true}, 1, time.Second},
+		{8, 0, durable.Consumption{Cancelled: true}, 1, time.Second},
+		{8, 0, durable.Consumption{}, 1, time.Second},
+		{8, 0, durable.Consumption{Applied: true, Missing: true}, 1, time.Second},
+	} {
+		calls := 0
+		wait := scanBatch(t.Context(), func(context.Context) (durable.Consumption, error) {
+			calls++
+			return tc.result, nil
+		},
+			Config{ScanInterval: time.Second, OperationTimeout: time.Second, Batch: tc.batch}, zap.NewNop(), func() time.Time { return time.Time{}.Add(time.Duration(calls) * tc.step) })
+		if calls != tc.calls || wait != tc.wait {
+			t.Fatal(tc, calls, wait)
+		}
+	}
+	_, err := scanOne(t.Context(), func(ctx context.Context) (durable.Consumption, error) {
+		<-ctx.Done()
+		return durable.Consumption{Applied: true}, nil
+	}, time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	_, err = scanOne(t.Context(), func(context.Context) (durable.Consumption, error) { panic("不可泄漏") }, time.Second)
+	if !errors.Is(err, durable.ErrConfiguration) {
+		t.Fatal(err)
+	}
+}
