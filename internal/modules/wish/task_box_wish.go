@@ -53,6 +53,7 @@ func TaskBoxPhase(event entity.TaskBoxEvent, now time.Time) string {
 // TaskBoxFields 只在支持任务盒的请求中投影所属期次和固定标签。
 type TaskBoxFields struct {
 	TaskBoxEventID      string     `json:"task_box_event_id,omitempty"`
+	TaskBoxEventName    string     `json:"task_box_event_name,omitempty"`
 	TaskBoxEventVersion int64      `json:"task_box_event_version,omitempty"`
 	TaskBoxCategory     string     `json:"task_box_category,omitempty"`
 	TaskBoxTag          string     `json:"task_box_tag,omitempty"`
@@ -65,7 +66,7 @@ func taskBoxFields(event *entity.TaskBoxEvent, now time.Time) TaskBoxFields {
 		return TaskBoxFields{}
 	}
 	return TaskBoxFields{
-		TaskBoxEventID: event.ID, TaskBoxCategory: event.Category,
+		TaskBoxEventID: event.ID, TaskBoxEventName: event.Name, TaskBoxCategory: event.Category,
 		TaskBoxEventVersion: event.Version, TaskBoxTag: event.Tag,
 		TaskBoxOpensAt: &event.OpensAt, TaskBoxPhase: TaskBoxPhase(*event, now),
 	}

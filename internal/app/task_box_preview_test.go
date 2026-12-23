@@ -64,6 +64,10 @@ func TestPostgresTaskBoxPreview(t *testing.T) {
 	event := write(f.admin, "POST", "admin/task-box-events", cfg, "", 200)["id"].(string)
 	toggle := "admin/task-box-events/" + event + "/enabled"
 	write(f.admin, "PUT", toggle, `{"enabled":true,"expected_version":1}`, "", 200)
+	active := read(f.owner, home, 200)["event"].(map[string]any)
+	if active["name"] != "跨年" || active["description"] != "联合验证" || active["category"] != "　运动会 " {
+		t.Fatal("首页未使用管理端配置的本期文案")
+	}
 	if read(f.owner, home, 200)["can_create"] != true {
 		t.Fatal("收集期缺少创建资格")
 	}
@@ -158,8 +162,12 @@ func TestPostgresTaskBoxPreview(t *testing.T) {
 	}
 	filter := "wishes?category=task_box&task_box_category=运动会"
 	read("", filter+"&task_box_event_id="+event, 400)
-	if items := read("", filter, 200)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["task_count"] != float64(2) {
+	items := read("", filter, 200)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["task_count"] != float64(2) {
 		t.Fatal("广场批量统计失败")
+	}
+	if items[0].(map[string]any)["task_box_event_name"] != active["name"] {
+		t.Fatal("广场未带回所属活动名称")
 	}
 	if c := read("", base+"?projection=plaza", 200)["public"].(map[string]any); len(c["card_kinds"].([]any)) != 2 || c["comment_count"] != float64(0) {
 		t.Fatal("封存摘要错误")
