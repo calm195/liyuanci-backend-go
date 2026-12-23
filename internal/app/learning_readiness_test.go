@@ -86,6 +86,13 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 		}
 	}
 	ready(http.StatusOK)
+	rollbackFrom(77)
+	ready(http.StatusServiceUnavailable)
+	if _, _, err := OpenDevelopment(ctx, "integration", settings, client, log, additionalReady); !errors.Is(err, command.ErrUnavailable) {
+		t.Fatalf("缺少分享配置表时应拒绝启动开发 API：%v", err)
+	}
+	must(migration.RunApplication(ctx, db, log, "up"))
+	ready(http.StatusOK)
 	rollbackFrom(47)
 	ready(http.StatusServiceUnavailable)
 	must(migration.RunApplication(ctx, db, log, "up"))

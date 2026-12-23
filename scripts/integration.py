@@ -33,7 +33,7 @@ SUITES = {
     'wish_images_cleanup': ('./internal/modules/privacy', ('TestPostgresWishImageCleanup',)),
     'studentcard': ('./internal/modules/studentcard', ('TestPostgresStudentCards',)),
     'verification': ('./internal/modules/verification', ('TestPostgresVerification',)),
-    'collection_events': ('./internal/app', ('TestPostgresCollectionEvents',)),
+    'collection_events': ('./internal/app', ('TestPostgresCollectionEvents', 'TestPostgresShareConfig')),
     'community_guide_drafts': ('./internal/app', ('TestPostgresCommunityGuideDrafts',)),
     'community_guides': ('./internal/app', ('TestPostgresCommunityGuideInteractions',)),
     'community_guide_privacy': ('./internal/modules/privacy', ('TestPostgresCommunityGuideErasure',)),

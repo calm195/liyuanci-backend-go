@@ -125,6 +125,29 @@ func TestPostgresLocalBusiness(t *testing.T) {
 		return []byte("synthetic-code"), nil
 	}))
 	must(app.Register(router))
+	publicContent.wishes.SetShareCodes(whisperCodeFixture(func(_ context.Context, page, scene, env string) ([]byte, error) {
+		if page != "pages/index/index" || scene != "77000000000040008000000000000002" || env != "trial" {
+			t.Fatal("品牌码未绑定首页")
+		}
+		return []byte("brand"), nil
+	}))
+	for _, tc := range []struct {
+		revision, token string
+		status          int
+	}{{"0", "", 200}, {"1", "", 409}, {"", "", 400}, {"0", "invalid", 401}} {
+		req := httptest.NewRequest("GET", "/api/v1/brand/share-code?env_version=trial", nil)
+		if tc.revision != "" {
+			req.Header.Set("X-Share-Config-Revision", tc.revision)
+		}
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, req)
+		if recorder.Code != tc.status || recorder.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("品牌取码结果异常 %d %s", recorder.Code, recorder.Body)
+		}
+	}
 	request := func(method, path, token string, in, out any, status int) {
 		t.Helper()
 		raw := []byte{}
@@ -371,7 +394,10 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	codePath := "/whispers/posts/" + post.ID + "/share-code?env_version=trial"
 	request("GET", codePath, "", nil, nil, 401)
 	var issued whisper.ShareCode
-	request("GET", codePath, otherToken, nil, &issued, 200)
+	for _, state := range []string{"unverified", "pending", "rejected", "verified"} {
+		must(root.Model(&entity.Account{}).Where("id=?", otherActor).Update("verification", state).Error)
+		request("GET", codePath, otherToken, nil, &issued, 200)
+	}
 	if len(issued.Image) == 0 || issued.ContentVersion != public.ContentVersion ||
 		codePage != "pages/whispers/detail" || codeScene != strings.ReplaceAll(post.ID, "-", "") || codeEnv != "trial" {
 		t.Fatal("小程序码未绑定实际悄悄话与当前公开版本")
@@ -525,7 +551,13 @@ func TestPostgresLocalBusiness(t *testing.T) {
 	}
 	rebuilt, e := OpenWhispers(ctx, cfg, client, log)
 	must(e)
+	t.Run("独立悄悄话服务装配公开配置与微信取码", func(t *testing.T) {
+		testWhisperShareRoutes(t, rebuilt)
+	})
 	must(rebuilt.Close())
+	t.Run("分享仅要求公开资格与有效会话", func(t *testing.T) {
+		testShareAccess(t, root, router, publicContent, otherActor, otherToken)
+	})
 	if bin := testconfig.Value("whisper_server_binary"); bin != "" {
 		yaml := filepath.Join(dir, "server.yaml")
 		must(os.WriteFile(yaml, []byte("environment: development\n"), 0600))
