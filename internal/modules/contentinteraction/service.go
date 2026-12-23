@@ -207,7 +207,11 @@ func (s *Service) Favorites(ctx context.Context, token, rid, kind, cursor string
 	if e != nil {
 		return out, e
 	}
-	after, e := s.decode(cursor, actor, kind)
+	cursorKind := kind
+	if command.TaskBoxSupported(ctx) {
+		cursorKind += "/task-box"
+	}
+	after, e := s.decode(cursor, actor, cursorKind)
 	if e != nil {
 		return out, e
 	}
@@ -217,6 +221,9 @@ func (s *Service) Favorites(ctx context.Context, token, rid, kind, cursor string
 	} else {
 		// 保留已发布客户端无种类筛选的响应枚举，攻略使用显式种类。
 		q = q.Where("target_kind<>'guide'")
+	}
+	if !command.TaskBoxSupported(ctx) && (kind == "" || kind == "wish") {
+		q = q.Where("target_kind<>'wish' OR NOT EXISTS(SELECT 1 FROM public.wishes w WHERE w.id=content_favorites.target_id AND w.task_box_event_id IS NOT NULL)")
 	}
 	if after.ID != "" {
 		q = q.Where("(created_at,target_kind,target_id)<(?,?,?::uuid)", after.At, after.TargetKind, after.ID)
@@ -229,7 +236,7 @@ func (s *Service) Favorites(ctx context.Context, token, rid, kind, cursor string
 	if len(rows) > limit {
 		rows = rows[:limit]
 		last := rows[len(rows)-1]
-		next := s.cursor(favoriteCursor{Actor: s.actorBinding(actor), Kind: kind, At: last.CreatedAt, TargetKind: last.TargetKind, ID: last.TargetID})
+		next := s.cursor(favoriteCursor{Actor: s.actorBinding(actor), Kind: cursorKind, At: last.CreatedAt, TargetKind: last.TargetKind, ID: last.TargetID})
 		out.NextCursor = &next
 	}
 	for _, row := range rows {

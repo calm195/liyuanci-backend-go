@@ -14,6 +14,7 @@ import (
 )
 
 type aggregate struct {
+	event    *entity.TaskBoxEvent
 	images   []Image
 	row      entity.Wish
 	content  entity.WishVersion
@@ -39,6 +40,13 @@ func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDe
 	} else if err != nil {
 		return out, err
 	}
+	if out.row.TaskBoxEventID != nil {
+		var event entity.TaskBoxEvent
+		if err = db.Where("id=?", *out.row.TaskBoxEventID).Take(&event).Error; err != nil {
+			return out, err
+		}
+		out.event = &event
+	}
 	if err = db.Where("id=?", out.row.OwnerID).Take(&out.account).Error; err != nil {
 		return out, err
 	}
@@ -57,6 +65,7 @@ func readAggregateVersion(ctx context.Context, db *gorm.DB, id string, includeDe
 		return out, err
 	}
 	out.snapshot = Snapshot{
+		TaskBox:          out.event != nil,
 		FirstPublishedAt: out.row.FirstPublishedAt,
 		PublishIntent:    out.row.PublishIntent,
 		State:            State(out.row.State),
@@ -188,6 +197,13 @@ func discoverWishBase(ctx context.Context, db *gorm.DB, id string) (plan command
 	return plan, nil
 }
 
+func storedDuration(state Snapshot) any {
+	if state.TaskBox {
+		return nil
+	}
+	return state.DurationDays
+}
+
 func saveState(ctx context.Context, tx *command.Tx, current aggregate, next Snapshot) error {
 	result := tx.DB().WithContext(ctx).Model(&entity.Wish{}).Where(
 		"id=? AND version=? AND draft_deleted_at IS NULL",
@@ -197,7 +213,8 @@ func saveState(ctx context.Context, tx *command.Tx, current aggregate, next Snap
 		"state":                   next.State,
 		"version":                 next.Version,
 		"current_content_version": next.ContentVersion,
-		"duration_days":           next.DurationDays,
+		"duration_days":           storedDuration(next),
+		"task_box_epoch":          current.row.TaskBoxEpoch,
 		"refresh_on_publish":      next.RefreshOnPublish,
 		"expires_at":              next.ExpiresAt,
 		"published_at":            next.PublishedAt,

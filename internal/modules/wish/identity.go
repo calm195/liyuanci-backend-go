@@ -147,7 +147,7 @@ func (s *Service) enrichResults(ctx context.Context, db *gorm.DB, results []*Res
 		if result.PrivacyReviewRequired {
 			continue
 		}
-		value := PublicContent{ID: result.ID, IsOwner: result.IsOwner}
+		value := PublicContent{ID: result.ID, IsOwner: result.IsOwner, TaskBoxFields: result.TaskBoxFields}
 		if result.Public != nil {
 			value = *result.Public
 		} else if result.Participant != nil {

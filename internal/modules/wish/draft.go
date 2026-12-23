@@ -11,8 +11,10 @@ import (
 // DraftPlan 同时携带私有内容与状态计划，必须由调用方在同一根事务加密持久化。
 // 它不分配资源标识、不授予所有权，也不代表数据库提交成功。
 type DraftPlan struct {
-	Content    Content
-	Transition Transition
+	TaskBoxEventID *string
+	TaskBoxEpoch   int64
+	Content        Content
+	Transition     Transition
 }
 
 // CreateDraft 在当前作者资格通过后校验完整输入，初始化无审核、无上架时钟的私有草稿。
@@ -39,6 +41,7 @@ func (p *Policy) CreateDraft(ctx context.Context, requestID string, owner Eligib
 	// 有效期从首次成功上架起算，创建草稿不得提前启动时钟。
 	out.Transition.Next = Snapshot{
 		State:            Draft,
+		TaskBox:          content.Category == taskBoxCategory,
 		Version:          1,
 		ContentVersion:   1,
 		DurationDays:     content.DurationDays,

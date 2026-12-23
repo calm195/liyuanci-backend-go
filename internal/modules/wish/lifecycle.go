@@ -149,6 +149,12 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 			}
 			return e
 		}
+		if row.TaskBoxEventID != nil && change.Action != Withdraw && change.Action != DeleteDraft && command.TaskBoxWritesPaused(ctx, "wish") {
+			return command.ErrUnavailable
+		}
+		if row.TaskBoxEventID != nil && !TaskBoxSupported(ctx) {
+			return command.ErrClientUpgradeRequired
+		}
 		if row.DraftDeletedAt != nil && change.Action != DeleteDraft {
 			return command.ErrNotFound
 		}
@@ -166,6 +172,22 @@ func (s *Service) mutate(ctx context.Context, token, key, rid, id string, change
 		a, e := readAggregate(ctx, tx.DB(), id, false)
 		if e != nil {
 			return "", e
+		}
+		if content != nil && (content.Category == taskBoxCategory) != (a.event != nil) {
+			return "", command.ErrInvalid
+		}
+		if a.event != nil && change.Action != Withdraw && change.Action != DeleteDraft {
+			if !taskBoxActionAllowed(a, tx.Now(), change.Action) || change.RefreshExpiry {
+				return "", command.ErrConflict
+			}
+			event, err := checkTaskBoxCollection(ctx, tx.DB(), a.event.ID, content, true)
+			if err != nil {
+				return "", err
+			}
+			if err = requireBoxSlot(ctx, tx.DB(), event.ID, a.row.OwnerID, id, a.snapshot.State == Withdrawn); err != nil {
+				return "", err
+			}
+			a.row.TaskBoxEpoch = event.Epoch
 		}
 		var waiver *int64
 		if change.Action == Edit || change.Action == SubmitReview || change.Action == Publish && !a.owner.PublicationWaived {
@@ -369,7 +391,7 @@ func (s *Service) editWishDraft(ctx context.Context, tx *command.Tx, rid, id str
 		return Transition{}, command.ErrInvalid
 	}
 	// 省略期限不表示重置默认值；旧客户端不能把超出其范围的期限静默截短。
-	if content.DurationDays == nil {
+	if content.DurationDays == nil && a.event == nil {
 		duration := int(a.row.DurationDays)
 		content.DurationDays = &duration
 	} else if !identitySupported(ctx) && a.row.DurationDays > 30 && *content.DurationDays != int(a.row.DurationDays) {

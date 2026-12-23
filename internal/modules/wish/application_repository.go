@@ -116,7 +116,7 @@ func applicationTarget(ctx context.Context, db *gorm.DB, a aggregate, applicant 
 }
 
 func existingApplicationTarget(ctx context.Context, db *gorm.DB, a aggregate, applicant string, now time.Time) error {
-	if a.row.OwnerID == applicant {
+	if a.row.TaskBoxEventID != nil || a.row.OwnerID == applicant {
 		return command.ErrForbidden
 	}
 	if !ordinary(a.owner, a.snapshot) {

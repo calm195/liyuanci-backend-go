@@ -166,6 +166,12 @@ func (s *Service) shareTarget(ctx context.Context, db *gorm.DB, kind, id, rid st
 	if e != nil {
 		return out, e
 	}
+	if a.event != nil && !TaskBoxSupported(ctx) {
+		if _, err := s.publicContent(WithTaskBoxCapability(ctx, true), rid, now, a); err != nil {
+			return out, err
+		}
+		return out, command.ErrClientUpgradeRequired
+	}
 	return s.publicContent(ctx, rid, now, a)
 }
 

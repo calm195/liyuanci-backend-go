@@ -33,6 +33,7 @@ type ServiceConfig struct {
 
 // CreatedDraft 仅返回当前可访问结果的技术元数据，不回放原文或历史权限。
 type CreatedDraft struct {
+	TaskBoxEventID *string
 	ID             string
 	Version        int64
 	ContentVersion int64
@@ -135,6 +136,12 @@ func (s *Service) Create(ctx context.Context, token, key, requestID string, inpu
 	if len(key) == 0 || len(key) > 128 || strings.ContainsAny(key, "\r\n") {
 		return out, command.ErrInvalid
 	}
+	if input.Category == taskBoxCategory && command.TaskBoxWritesPaused(ctx, "wish") {
+		return out, command.ErrUnavailable
+	}
+	if input.Category == taskBoxCategory && !TaskBoxSupported(ctx) {
+		return out, command.ErrClientUpgradeRequired
+	}
 	digest, err := s.requestDigest(input)
 	if err != nil {
 		return out, err
@@ -164,6 +171,17 @@ func (s *Service) Create(ctx context.Context, token, key, requestID string, inpu
 		}, input)
 		if failure != nil {
 			return "", failure
+		}
+		if plan.Transition.Next.TaskBox {
+			event, err := checkTaskBoxCollection(ctx, tx.DB(), input.TaskBoxEventID, &input, false)
+			if err != nil {
+				return "", err
+			}
+			if err = requireBoxSlot(ctx, tx.DB(), event.ID, tx.Actor().ID, "", true); err != nil {
+				return "", err
+			}
+			plan.TaskBoxEventID = &event.ID
+			plan.TaskBoxEpoch = event.Epoch
 		}
 		if input.IdentityTagsFromProfile {
 			var account entity.Account

@@ -23,6 +23,8 @@ import (
 
 // Result 按当前权限选择互斥的本人或公开视图；从不回退到旧版本正文。
 type Result struct {
+	ReviewStage string `json:"review_stage,omitempty"`
+	TaskBoxFields
 	PublicVisible          *bool      `json:"public_visible,omitempty"`
 	LimitedRevision        bool       `json:"limited_revision,omitempty"`
 	Hidden                 bool       `json:"hidden,omitempty"`
@@ -74,6 +76,10 @@ type PublicAuthor struct {
 
 // PublicContent 只组合当前已审投影和公开元数据，不包含作者私有身份或原始密文。
 type PublicContent struct {
+	TaskCount      *int      `json:"task_count,omitempty"`
+	CompletedCount *int      `json:"completed_count,omitempty"`
+	CardKinds      *[]string `json:"card_kinds,omitempty"`
+	TaskBoxFields
 	AuthorUnverified bool       `json:"author_unverified,omitempty"`
 	Topics           []string   `json:"topics,omitzero"`
 	TitleTopics      []string   `json:"title_topics,omitzero"`
@@ -110,14 +116,16 @@ type PublicContent struct {
 
 // Query 约束公开筛选或本人状态筛选；游标绑定路由、主体及筛选，不能跨视图复用。
 type Query struct {
-	ViewerToken string
-	Sort        string
-	Keyword     string
-	Category    string
-	Campus      string
-	State       State
-	Cursor      string
-	Limit       int
+	TaskBoxCategory string
+	TaskBoxEventID  string
+	ViewerToken     string
+	Sort            string
+	Keyword         string
+	Category        string
+	Campus          string
+	State           State
+	Cursor          string
+	Limit           int
 }
 
 // PublicPage 使用上架时间及随机ID的降序稳定游标。
@@ -133,6 +141,7 @@ type OwnPage struct {
 }
 
 type pageCursor struct {
+	Category    string    `json:"category,omitempty"`
 	Backward    bool      `json:"backward,omitempty"`
 	Score       int64     `json:"score,omitempty"`
 	Scope       string    `json:"scope"`
@@ -170,7 +179,7 @@ func (s *Service) decodeCursor(value, scope string) (out pageCursor, err error) 
 	mac := hmac.New(sha256.New, s.receiptKey)
 	mac.Write([]byte("wish.cursor\x00"))
 	mac.Write(b)
-	if !hmac.Equal(sig, mac.Sum(nil)) || json.Unmarshal(b, &out) != nil || out.Scope != scope || !validWishID(out.ID) {
+	if !hmac.Equal(sig, mac.Sum(nil)) || json.Unmarshal(b, &out) != nil || out.Scope != scope || !(validWishID(out.ID) && out.Category == "" || out.ID == "" && boxText(out.Category, 40)) {
 		return pageCursor{}, command.ErrInvalid
 	}
 	return out, nil
@@ -178,6 +187,9 @@ func (s *Service) decodeCursor(value, scope string) (out pageCursor, err error) 
 
 func queryScope(kind, owner string, q Query) string {
 	fields := []any{kind, owner, q.Category, q.Campus, q.State}
+	if q.TaskBoxEventID != "" {
+		fields = append(fields, q.TaskBoxEventID)
+	}
 	if q.Sort == contentquery.SortHot || q.Keyword != "" {
 		fields = append(fields, q.Sort == contentquery.SortHot, q.Keyword)
 	}
@@ -186,7 +198,10 @@ func queryScope(kind, owner string, q Query) string {
 }
 
 func validateQuery(q Query, own bool) error {
-	if q.Limit < 1 || q.Limit > 100 {
+	if q.TaskBoxCategory != "" && (own || q.Category != taskBoxCategory || q.TaskBoxEventID != "" || !boxText(strings.TrimSpace(q.TaskBoxCategory), 40)) {
+		return command.ErrInvalid
+	}
+	if q.Limit < 1 || q.Limit > 100 || q.TaskBoxEventID != "" && (!validWishID(q.TaskBoxEventID) || own || q.Category != "" && q.Category != taskBoxCategory) {
 		return command.ErrInvalid
 	}
 	if own {
@@ -197,7 +212,7 @@ func validateQuery(q Query, own bool) error {
 		}
 	} else {
 		if q.State != "" ||
-			q.Category != "" && !slices.Contains([]string{"help", "team", "items", "dating", "skill_exchange", "other"}, q.Category) ||
+			q.Category != "" && q.Category != taskBoxCategory && !slices.Contains([]string{"help", "team", "items", "dating", "skill_exchange", "other"}, q.Category) ||
 			q.Campus != "" && !campus(q.Campus) {
 			return command.ErrInvalid
 		}
@@ -249,6 +264,8 @@ func readError(err error) error {
 	for _, known := range []error{
 		command.ErrInvalid,
 		command.ErrUnauthenticated,
+		command.ErrClientUpgradeRequired,
+		command.ErrVersionConflict,
 		command.ErrNotFound,
 		command.ErrForbidden,
 		command.ErrInternal,
@@ -274,7 +291,7 @@ func (s *Service) publicContent(ctx context.Context, rid string, now time.Time, 
 
 // approvedPublicContent 供公共入口和已授权的运营素材读取复用已审投影。
 func (s *Service) approvedPublicContent(ctx context.Context, rid string, now time.Time, a aggregate) (out PublicContent, err error) {
-	if a.row.IdentityMode == "semi" && !identitySupported(ctx) {
+	if a.event != nil && !TaskBoxSupported(ctx) || a.row.IdentityMode == "semi" && !identitySupported(ctx) {
 		return out, command.ErrNotFound
 	}
 	p, e := s.policy.Public(rid, now, a.owner, a.snapshot)
@@ -294,6 +311,7 @@ func (s *Service) approvedPublicContent(ctx context.Context, rid string, now tim
 		return out, e
 	}
 	return PublicContent{
+		TaskBoxFields:    taskBoxFields(a.event, now),
 		AuthorUnverified: contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified),
 		Topics:           topics.Topics,
 		TitleTopics:      topics.TitleTopics,
@@ -304,7 +322,7 @@ func (s *Service) approvedPublicContent(ctx context.Context, rid string, now tim
 		NoticeCodes:      p.NoticeCodes,
 		NoticeText:       p.NoticeText,
 		Author:           s.publicAuthor(ctx, a, p.IdentityTags),
-		OwnerID:          a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen, CommentsEpoch: a.row.CommentsEpoch,
+		OwnerID:          a.row.OwnerID, IdentityMode: a.row.IdentityMode, Images: a.images, FirstPublishedAt: a.row.FirstPublishedAt, PublishedAt: a.row.PublishedAt, CommentsOpen: a.row.CommentsOpen && (a.event == nil || !now.Before(a.event.OpensAt)), CommentsEpoch: a.row.CommentsEpoch,
 		Category:     a.row.Category,
 		Campus:       a.row.Campus,
 		RewardMethod: a.content.RewardMethod,
@@ -321,6 +339,23 @@ func effectiveState(a aggregate, now time.Time) State {
 	return a.snapshot.State
 }
 
+// 不向愿主暴露危机、隐私复核或命中规则。
+func ownReviewStage(db *gorm.DB, a aggregate, now time.Time) (string, error) {
+	if a.task == nil || a.task.SubjectEpoch != a.account.AuthEpoch || a.task.HoldEpoch < a.snapshot.HoldEpoch ||
+		a.row.OperationalHidden || a.snapshot.Restricted || a.snapshot.PrivacyHeld || a.task.PrivacyRecheck || a.task.CrisisRecheck {
+		return "", nil
+	}
+	// 未到延迟阈值时，仅精确核对本轮检测是否已停止重试。
+	var attention bool
+	if a.task.Status == "pending" && now.Sub(a.task.CreatedAt) < contentreview.DelayThreshold {
+		if err := db.Raw("SELECT EXISTS(SELECT 1 FROM public.work_items WHERE status='attention' AND kind='wish_review' AND target_id=?)", a.task.ID).Scan(&attention).Error; err != nil {
+			return "", err
+		}
+	}
+	pending := slices.ContainsFunc(a.images, func(i Image) bool { return i.ScanState == "pending" })
+	return contentreview.Progress(a.task.Status, a.task.CreatedAt, now, pending, attention), nil
+}
+
 func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now time.Time, a aggregate) (out Result, err error) {
 	limited, err := requiresLimitedRevision(ctx, db, a.row)
 	if err != nil {
@@ -332,7 +367,11 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			return out, err
 		}
 	}
+	if a.event != nil && !TaskBoxSupported(ctx) {
+		return out, command.ErrClientUpgradeRequired
+	}
 	out = Result{
+		TaskBoxFields:         taskBoxFields(a.event, now),
 		LimitedRevision:       limited,
 		Hidden:                a.row.OperationalHidden,
 		PeerDeleted:           a.row.PeerDeleted,
@@ -353,6 +392,10 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 		out.PublicVisible = &visible
 	}
 	if a.task != nil {
+		out.ReviewStage, err = ownReviewStage(db, a, now)
+		if err != nil {
+			return Result{}, err
+		}
 		decision := "pending"
 		if a.task.Status == "approved" || a.task.Status == "rejected" {
 			decision = a.task.Status
@@ -452,6 +495,12 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			RewardMethod:              &c.RewardMethod,
 			DurationDays:              &c.DurationDays,
 		}
+		if a.event != nil {
+			out.OwnContent.TaskBoxEventID = a.event.ID
+			out.OwnContent.ExpectedTaskBoxEventVersion = a.event.Version
+			out.OwnContent.DurationDays = nil
+			out.OwnContent.RewardMethod = nil
+		}
 		out.AuthorUnverified = a.snapshot.State == Published && contentquery.ShowUnverifiedAuthor(ctx, a.owner.Verified)
 	}
 	if a.owner.Active && !a.owner.Restricted && !a.snapshot.Restricted {
@@ -469,6 +518,12 @@ func (s *Service) ownResult(ctx context.Context, db *gorm.DB, rid string, now ti
 			{Publish, "postWishesIdPublish"},
 			{Withdraw, "postWishesIdWithdraw"},
 		} {
+			if a.event != nil && command.TaskBoxWritesPaused(ctx, "owner") && candidate.action != Withdraw && candidate.action != DeleteDraft {
+				continue
+			}
+			if !taskBoxActionAllowed(a, now, candidate.action) {
+				continue
+			}
 			if limited && (candidate.action == Edit || candidate.action == SubmitReview) {
 				if allowed && (candidate.action == Edit || a.row.RevisionContentVersion != nil &&
 					(a.task == nil || a.task.Status == "rejected" || a.task.Status == "obsolete" || a.task.Status == "cancelled")) {
@@ -581,6 +636,24 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView, 
 		if own && actor != a.row.OwnerID || !own && a.row.OperationalHidden {
 			return command.ErrNotFound
 		}
+		if a.event != nil && command.TaskBoxReadsPaused(ctx) {
+			return command.ErrNotFound
+		}
+		if a.event != nil && !TaskBoxSupported(ctx) && actor != a.row.OwnerID {
+			if _, err := s.publicContent(WithTaskBoxCapability(ctx, true), rid, now, a); err != nil {
+				return err
+			}
+			return command.ErrClientUpgradeRequired
+		}
+		if actor != "" && actor != a.row.OwnerID && a.event != nil && TaskBoxReadV2(ctx) {
+			denied, err := blocked(ctx, db, actor, a.row.OwnerID)
+			if err != nil {
+				return err
+			}
+			if denied {
+				return command.ErrNotFound
+			}
+		}
 		if actor == a.row.OwnerID {
 			out, e = s.ownResult(ctx, db, rid, now, a)
 			if e == nil {
@@ -592,7 +665,7 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView, 
 						return readErr
 					}
 					out.Support = &state
-					out.ApplicationRequiresOwnerVerification = !a.owner.Verified
+					out.ApplicationRequiresOwnerVerification = a.event == nil && !a.owner.Verified
 					if e = appendWishCommentAction(ctx, db, &out, actor, a, now); e != nil {
 						return e
 					}
@@ -657,6 +730,7 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView, 
 			return e
 		}
 		out = Result{
+			TaskBoxFields:  p.TaskBoxFields,
 			Support:        &state,
 			PeerDeleted:    a.row.PeerDeleted,
 			ID:             id,
@@ -667,7 +741,7 @@ func (s *Service) detail(ctx context.Context, token, rid, id string, trackView, 
 			ExpiresAt:      a.row.ExpiresAt,
 			Public:         &p,
 		}
-		out.ApplicationRequiresOwnerVerification = !a.owner.Verified
+		out.ApplicationRequiresOwnerVerification = a.event == nil && !a.owner.Verified
 		if actor != "" {
 			if e = appendWishCommentAction(ctx, db, &out, actor, a, now); e != nil {
 				return e
@@ -726,16 +800,22 @@ func (s *Service) Own(ctx context.Context, token, rid string, q Query) (out OwnP
 			return e
 		}
 		scope := queryScope("own", owner, q)
+		if TaskBoxSupported(ctx) {
+			scope += "/task-box"
+		}
 		cursor, e := s.decodeCursor(q.Cursor, scope)
 		if e != nil {
 			return e
 		}
 		rows := []entity.Wish{}
 		query := db.Model(&entity.Wish{}).Where("owner_id=? AND draft_deleted_at IS NULL", owner)
+		if !TaskBoxSupported(ctx) {
+			query = query.Where("task_box_event_id IS NULL")
+		}
 		if q.State == Expired {
 			query = query.Where("state='expired' OR (state='published' AND expires_at<=?)", now)
 		} else if q.State == Published {
-			query = query.Where("state='published' AND expires_at>?", now)
+			query = query.Where("state='published' AND (task_box_event_id IS NOT NULL OR expires_at>?)", now)
 		} else if q.State != "" {
 			query = query.Where("state=?", q.State)
 		}

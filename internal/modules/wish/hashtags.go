@@ -21,6 +21,7 @@ import (
 
 // HashtagItem 只包含原业务允许公开的展示字段，永不返回账号或互动状态。
 type HashtagItem struct {
+	TaskBoxFields
 	Kind        string    `json:"kind"`
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
@@ -90,6 +91,9 @@ func (s *Service) Hashtags(ctx context.Context, token, rid, rawTag, position str
 			return e
 		}
 		scope := s.hashtagScope(key, token, identitySupported(ctx))
+		if TaskBoxSupported(ctx) {
+			scope += "/task-box"
+		}
 		after, e := s.decodeCursor(position, scope)
 		if e != nil {
 			return e
@@ -104,7 +108,7 @@ func (s *Service) Hashtags(ctx context.Context, token, rid, rawTag, position str
 			// 心愿自然到期不会触发索引更新；在分页前按本次读取的时间剔除，故事只复核父标题版本。
 			q := db.Where("tag_key=?", key).
 				Where(`(kind <> 'wish' OR EXISTS (
-					SELECT 1 FROM public.wishes w WHERE w.id=target_id AND w.expires_at>?))`, now).
+					SELECT 1 FROM public.wishes w WHERE w.id=target_id AND (w.expires_at>? OR (? AND w.task_box_event_id IS NOT NULL))))`, now, TaskBoxSupported(ctx)).
 				Where(`(kind <> 'story' OR EXISTS (
 					SELECT 1 FROM public.wishes parent WHERE parent.id=target_id AND parent.current_content_version=title_version))`)
 			if after.ID != "" {
@@ -171,6 +175,7 @@ func (s *Service) hashtagItem(ctx context.Context, db *gorm.DB, now time.Time, c
 		var row PublicContent
 		if c.Kind == "wish" {
 			row, err = s.ReadInteractionContent(ctx, db, now, c.TargetID)
+			out.TaskBoxFields = row.TaskBoxFields
 		} else {
 			if s.config.MaxStoryBytes <= 0 {
 				return out, command.ErrNotFound
@@ -206,5 +211,5 @@ func (s *Service) hashtagItem(ctx context.Context, db *gorm.DB, now time.Time, c
 		return out, command.ErrNotFound
 	}
 	runes := []rune(body)
-	return HashtagItem{Kind: c.Kind, ID: c.TargetID, Title: title, Summary: string(runes[:min(len(runes), 120)]), AuthorLabel: label, PublishedAt: c.PublishedAt}, nil
+	return HashtagItem{TaskBoxFields: out.TaskBoxFields, Kind: c.Kind, ID: c.TargetID, Title: title, Summary: string(runes[:min(len(runes), 120)]), AuthorLabel: label, PublishedAt: c.PublishedAt}, nil
 }

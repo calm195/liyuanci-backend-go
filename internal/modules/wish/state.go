@@ -51,6 +51,7 @@ type Review struct {
 
 // Snapshot 必须由调用方在持锁事务内读取，公开查询也须使用当前数据库快照。
 type Snapshot struct {
+	TaskBox          bool
 	FirstPublishedAt *time.Time
 	PublishIntent    bool
 	State            State
@@ -123,7 +124,7 @@ func validSnapshot(s Snapshot) bool {
 	if !slices.Contains([]State{Draft, PendingReview, Rejected, Ready, Published, Matching, Realized, Fulfilled, Withdrawn, Expired}, s.State) ||
 		s.Version < 1 ||
 		s.ContentVersion < 1 ||
-		s.DurationDays < 1 ||
+		!s.TaskBox && s.DurationDays < 1 ||
 		s.DurationDays > 90 ||
 		s.RestrictionEpoch < 1 ||
 		s.HoldEpoch < 0 {
@@ -131,6 +132,11 @@ func validSnapshot(s Snapshot) bool {
 	}
 	if s.ExpiresAt != nil && s.ExpiresAt.IsZero() || s.PublishedAt != nil && s.PublishedAt.IsZero() {
 		return false
+	}
+	if s.TaskBox {
+		return s.DurationDays == 0 && s.ExpiresAt == nil && !s.RefreshOnPublish &&
+			!slices.Contains([]State{Matching, Realized, Fulfilled, Expired}, s.State) &&
+			(s.State != Published || s.PublishedAt != nil)
 	}
 	return (s.State != Published && s.State != Matching && s.PublishedAt == nil) || (s.PublishedAt != nil && s.ExpiresAt != nil)
 }
@@ -147,7 +153,7 @@ func reviewReady(s Snapshot) bool {
 }
 
 func ordinary(e Eligibility, s Snapshot) bool {
-	return e.Active && e.Verified && !e.Restricted && !s.Restricted && !s.PrivacyHeld
+	return !s.TaskBox && e.Active && e.Verified && !e.Restricted && !s.Restricted && !s.PrivacyHeld
 }
 
 // publicationEligible 只判断当前内容的发布资格，应愿、匹配与还愿仍使用 ordinary。
@@ -205,6 +211,9 @@ func (p *Policy) Plan(requestID string, now time.Time, owner Eligibility, curren
 	if current.Version == math.MaxInt64 {
 		return out, command.ErrConflict
 	}
+	if current.TaskBox && (change.Action == Edit || change.Action == SubmitReview || change.Action == Publish) && (current.FirstPublishedAt != nil || current.PublishedAt != nil || change.RefreshExpiry) {
+		return out, command.ErrConflict
+	}
 	out.Next = cloneSnapshot(current)
 	switch change.Action {
 	case Edit:
@@ -212,7 +221,7 @@ func (p *Policy) Plan(requestID string, now time.Time, owner Eligibility, curren
 			!(current.PrivacyHeld && slices.Contains([]State{Matching, Realized, Fulfilled}, current.State)) {
 			return out, command.ErrConflict
 		}
-		if change.DurationDays < 1 || change.DurationDays > 90 {
+		if current.TaskBox && change.DurationDays != 0 || !current.TaskBox && (change.DurationDays < 1 || change.DurationDays > 90) {
 			return out, command.ErrInvalid
 		}
 		if current.ContentVersion == math.MaxInt64 {
@@ -258,7 +267,7 @@ func (p *Policy) Plan(requestID string, now time.Time, owner Eligibility, curren
 			out.Next.State = Expired
 		} else {
 			out.Next.State = Published
-			if current.ExpiresAt == nil || current.RefreshOnPublish {
+			if !current.TaskBox && (current.ExpiresAt == nil || current.RefreshOnPublish) {
 				deadline := now.Add(time.Duration(current.DurationDays) * 24 * time.Hour)
 				out.Next.ExpiresAt = &deadline
 			}
@@ -270,7 +279,7 @@ func (p *Policy) Plan(requestID string, now time.Time, owner Eligibility, curren
 			out.Next.RefreshOnPublish = false
 		}
 	case Withdraw:
-		if current.State != PendingReview && current.State != Ready && (current.State != Published || !now.Before(*current.ExpiresAt)) {
+		if current.State != PendingReview && current.State != Ready && (current.State != Published || !current.TaskBox && !now.Before(*current.ExpiresAt)) {
 			return out, command.ErrConflict
 		}
 		out.Next.State = Withdrawn
@@ -296,7 +305,7 @@ func (p *Policy) Public(requestID string, now time.Time, owner Eligibility, curr
 	if now.IsZero() || !validSnapshot(current) {
 		return out, command.ErrInvalid
 	}
-	if !publicationEligible(owner, current) || current.State != Published || !now.Before(*current.ExpiresAt) || !reviewReady(current) {
+	if !publicationEligible(owner, current) || current.State != Published || !current.TaskBox && !now.Before(*current.ExpiresAt) || !reviewReady(current) {
 		return out, command.ErrNotFound
 	}
 	out.Body = current.Review.PublicBody

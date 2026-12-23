@@ -95,6 +95,9 @@ func (s *Service) SaveComment(ctx context.Context, token, key, rid, wishID, id s
 		if e := db.Where("id=?", wishID).Take(&w).Error; e != nil {
 			return "", e
 		}
+		if e := taskBoxDiscussionAllowed(ctx, db, w); e != nil {
+			return "", e
+		}
 		if w.OperationalHidden {
 			return "", command.ErrNotFound
 		}
@@ -309,6 +312,13 @@ func (s *Service) SetComments(ctx context.Context, token, key, rid, id string, v
 	}
 	d.Apply = func(ctx context.Context, tx *command.Tx) (string, error) {
 		db := tx.DB().WithContext(ctx)
+		var parent entity.Wish
+		if e := db.Select("task_box_event_id").Where("id=?", id).Take(&parent).Error; e != nil {
+			return "", e
+		}
+		if e := taskBoxDiscussionAllowed(ctx, db, parent); e != nil {
+			return "", e
+		}
 		if e := db.Model(&entity.Wish{}).Where("id=? AND comments_open<>?", id, open).Updates(map[string]any{"comments_open": open, "comments_epoch": gorm.Expr("comments_epoch+1"), "version": gorm.Expr("version+1")}).Error; e != nil {
 			return "", e
 		}

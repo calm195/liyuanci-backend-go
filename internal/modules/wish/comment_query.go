@@ -35,7 +35,7 @@ func wishCommentActorAllowed(ctx context.Context, db *gorm.DB, actor, owner stri
 }
 
 func appendWishCommentAction(ctx context.Context, db *gorm.DB, out *Result, actor string, a aggregate, now time.Time) error {
-	if !a.row.CommentsOpen {
+	if !a.row.CommentsOpen || a.event != nil && (!TaskBoxSupported(ctx) || command.TaskBoxWritesPaused(ctx, "comment") || now.Before(a.event.OpensAt)) {
 		return nil
 	}
 	allowed, e := wishCommentActorAllowed(ctx, db, actor, a.row.OwnerID, now)
@@ -56,6 +56,9 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 	out = Comment{ID: id, WishID: c.WishID, Version: c.Version, ContentVersion: c.ContentVersion, ParentContentVersion: c.ParentContentVersion, Kind: c.Kind, Status: c.Status, PublishedAt: c.PublishedAt, CreatedAt: c.CreatedAt, RootCommentID: c.RootCommentID, ReplyToCommentID: c.ReplyToCommentID, ViewerIsAuthor: actor == c.AuthorID, AllowedActions: []string{}}
 	var w entity.Wish
 	if e = db.Where("id=?", c.WishID).Take(&w).Error; e != nil {
+		return Comment{}, command.ErrNotFound
+	}
+	if w.TaskBoxEventID != nil && !TaskBoxSupported(ctx) {
 		return Comment{}, command.ErrNotFound
 	}
 	if own && command.CommentExperience(ctx) {
@@ -109,7 +112,7 @@ func (s *Service) projectComment(ctx context.Context, db *gorm.DB, id, actor str
 			out.AllowedActions = []string{"wishCommentWithdraw"}
 		}
 		// 关闭评论会停止新增与编辑，仍在当前心愿版本上的已公开评论保留原可见性。
-		currentParent := !w.OperationalHidden && w.State == "published" && w.ExpiresAt != nil && w.ExpiresAt.After(now) && w.CurrentContentVersion == c.ParentContentVersion
+		currentParent := !w.OperationalHidden && w.State == "published" && (w.TaskBoxEventID != nil || w.ExpiresAt != nil && w.ExpiresAt.After(now)) && w.CurrentContentVersion == c.ParentContentVersion
 		if currentParent && w.CommentsOpen {
 			allowed, failure := wishCommentActorAllowed(ctx, db, c.AuthorID, w.OwnerID, now)
 			if failure != nil {
@@ -279,11 +282,17 @@ func (s *Service) listCommentPage(ctx context.Context, token, rid, wishID string
 			}
 		}
 		scope := s.commentListScope(actor, wishID+q.WishID, q.Kind, q.RootCommentID, own)
+		if TaskBoxSupported(ctx) {
+			scope += "/task-box"
+		}
 		var e error
 		query := db.WithContext(ctx).Model(&entity.WishComment{})
 		column, order, compare := "published_at", "ASC", ">"
 		if own {
 			query = query.Where("author_id=?", actor)
+			if !TaskBoxSupported(ctx) {
+				query = query.Where("wish_id IN (SELECT id FROM public.wishes WHERE task_box_event_id IS NULL)")
+			}
 			if q.WishID != "" {
 				query = query.Where("wish_id=?", q.WishID)
 			}
@@ -391,6 +400,37 @@ func (s *Service) EnrichInteractionStats(ctx context.Context, db *gorm.DB, items
 	for _, r := range counts {
 		countMap[r.WishID] = struct{ comments, supplements int64 }{r.CommentCount, r.SupplementCount}
 	}
+	// 任务合计须先经过心愿公开资格复核。提前可见的卡面不能进入评论统计。
+	if TaskBoxReadV2(ctx) {
+		if err := boxAddProgress(ctx, db, items, actor, now); err != nil {
+			return err
+		}
+	}
+	// 开盒后只计本版可见的楼和回复，反馈不增加评论数。
+	var opened []string
+	for _, item := range items {
+		if TaskBoxSupported(ctx) && item.TaskBoxOpensAt != nil && !now.Before(*item.TaskBoxOpensAt) {
+			opened = append(opened, item.ID)
+		}
+	}
+	if len(opened) > 0 {
+		roots := visibleTaskBoxRoots(ctx, db, actor, now).Select("id,revision").Where("wish_id IN ?", opened)
+		var extra []struct {
+			WishID string
+			Total  int64
+		}
+		if e = boxAudience(db.WithContext(ctx), actor, now).
+			Where("wish_id IN ? AND status='approved' AND visible_from<=?", opened, now).
+			Where("type IN ('task','reply') AND (COALESCE(parent_id,id),CASE WHEN type='task' THEN revision ELSE parent_version END) IN (?)", roots).
+			Select("wish_id,count(*) AS total").Group("wish_id").Scan(&extra).Error; e != nil {
+			return e
+		}
+		for _, row := range extra {
+			c := countMap[row.WishID]
+			c.comments += row.Total
+			countMap[row.WishID] = c
+		}
+	}
 	var rows []entity.Wish
 	if e = db.WithContext(ctx).Select("id,comments_open,comments_epoch").Where("id IN ?", ids).Find(&rows).Error; e != nil {
 		return e
@@ -405,7 +445,7 @@ func (s *Service) EnrichInteractionStats(ctx context.Context, db *gorm.DB, items
 		items[i].Favorited = st.Favorited
 		items[i].CommentCount = c.comments
 		items[i].SupplementCount = c.supplements
-		items[i].CommentsOpen = w.CommentsOpen
+		items[i].CommentsOpen = w.CommentsOpen && (items[i].TaskBoxOpensAt == nil || !now.Before(*items[i].TaskBoxOpensAt))
 		items[i].CommentsEpoch = w.CommentsEpoch
 	}
 	return nil
@@ -415,8 +455,10 @@ func (s *Service) EnrichInteractionStats(ctx context.Context, db *gorm.DB, items
 func (s *Service) PublicInteractionContent(ctx context.Context, token, rid, id string) (out PublicContent, err error) {
 	defer s.queryDone("wish.interaction.public", rid, time.Now(), &err)
 	err = s.readTransaction(ctx, func(db *gorm.DB, now time.Time) error {
+		actor := ""
 		if token != "" {
-			if _, e := currentReader(ctx, db, token, now); e != nil {
+			var e error
+			if actor, e = currentReader(ctx, db, token, now); e != nil {
 				return e
 			}
 		}
@@ -429,7 +471,7 @@ func (s *Service) PublicInteractionContent(ctx context.Context, token, rid, id s
 			return e
 		}
 		items := []PublicContent{out}
-		if e = s.EnrichInteractionStats(ctx, db, items, "", now); e != nil {
+		if e = s.EnrichInteractionStats(ctx, db, items, actor, now); e != nil {
 			return e
 		}
 		out = items[0]

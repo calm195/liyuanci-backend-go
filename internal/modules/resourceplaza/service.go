@@ -25,6 +25,7 @@ var (
 
 // Config 显式指定事务期限和独立游标密钥，不含默认生产凭据。
 type Config struct {
+	TaskBoxHistory      TaskBoxHistoryReader
 	Command             command.Config
 	Key                 []byte
 	Objects             FileObjects

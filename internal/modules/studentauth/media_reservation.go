@@ -23,7 +23,7 @@ func (s *Service) ReserveMediaUpload(ctx context.Context, token, rid, purpose, k
 		s.complete("media.reserve", rid, start, err)
 	}()
 	if !imageinput.IsAccountObjectKey("staging", key) || expires.After(start.Add(5*time.Minute)) ||
-		(purpose != "wish" && purpose != "whisper" && purpose != "avatar") {
+		(purpose != "task_box_feedback" && purpose != "wish" && purpose != "whisper" && purpose != "avatar") {
 		return command.ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.config.Command.Timeout)
@@ -50,6 +50,9 @@ func (s *Service) ReserveMediaUpload(ctx context.Context, token, rid, purpose, k
 		}
 		if purpose != "avatar" {
 			kind := publishingpolicy.Wish
+			if purpose == "task_box_feedback" {
+				kind = publishingpolicy.Comment
+			}
 			if purpose == "whisper" {
 				kind = publishingpolicy.Whisper
 			}

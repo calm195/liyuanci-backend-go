@@ -9,11 +9,13 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 )
 
 // HistoryTarget 仅含原对象及定位所需的公开标识。
 type HistoryTarget struct {
+	TaskBoxEntryID string  `json:"task_box_entry_id,omitempty"`
 	ID             string  `json:"id"`
 	Title          string  `json:"title"`
 	RootID         *string `json:"root_id,omitempty"`
@@ -49,6 +51,9 @@ type HistoryViewer struct {
 // HistoryProjector 由各域在同一连接内重验本人权限并投影当前版本。
 type HistoryProjector func(context.Context, *gorm.DB, HistoryViewer, string) (HistoryItem, error)
 
+// TaskBoxHistoryReader 由心愿服务提供已公开任务及其讨论的合规投影。
+type TaskBoxHistoryReader func(context.Context, *gorm.DB, contentquery.TaskBoxHistoryWindow) ([]contentquery.TaskBoxHistoryRow, error)
+
 type historyPage struct {
 	Items   []HistoryItem     `json:"items"`
 	Next    *string           `json:"next_cursor"`
@@ -74,7 +79,11 @@ func (s *Service) CommentHistory(ctx context.Context, token, rid string, q Query
 	ctx = command.WithCommentExperience(ctx)
 	err = s.authorize(ctx, token, false, false, false, false, true, func(db *gorm.DB, a actor) error {
 		q.entryVersion = a.Epoch
-		point, e := s.after(a, "comment.history", q)
+		scope := "comment.history"
+		if command.TaskBoxSupported(ctx) {
+			scope += "/task-box"
+		}
+		point, e := s.after(a, scope, q)
 		if e != nil {
 			return e
 		}
@@ -108,6 +117,11 @@ func (s *Service) CommentHistory(ctx context.Context, token, rid string, q Query
 					return e
 				}
 				items, readErr := src.read(ctx, db, a, point, i+1, q.Limit, read)
+				if readErr == nil && src.name == "wish" && command.TaskBoxSupported(ctx) && s.cfg.TaskBoxHistory != nil {
+					extra, failure := s.publishedTaskHistory(ctx, db, a, point, i+1, q.Limit)
+					readErr = failure
+					items = append(items, extra...)
+				}
 				if readErr != nil {
 					if e = db.RollbackTo("history_source").Error; e != nil {
 						return e
@@ -148,7 +162,7 @@ func (s *Service) CommentHistory(ctx context.Context, token, rid string, q Query
 		if len(page.Items) > q.Limit {
 			page.Items = page.Items[:q.Limit]
 			last := page.Items[q.Limit-1]
-			page.Next, e = s.next(a, "comment.history", q, cursor{At: last.SubmittedAt, ID: last.ID, Sort: last.rank, Cutoff: point.Cutoff, Sources: page.Sources})
+			page.Next, e = s.next(a, scope, q, cursor{At: last.SubmittedAt, ID: last.ID, Sort: last.rank, Cutoff: point.Cutoff, Sources: page.Sources})
 		}
 		out = page
 		return e
@@ -163,6 +177,10 @@ func (src historySource) read(ctx context.Context, db *gorm.DB, a actor, point c
 	}
 	query := db.Table(src.table+" AS h").Select("h.id,h."+src.stamp+" AS at").Where("h.author_id=? AND h."+src.stamp+"<=?", a.ID, *point.Cutoff)
 	switch src.name {
+	case "wish":
+		if !command.TaskBoxSupported(ctx) {
+			query = query.Where("EXISTS(SELECT 1 FROM public.wishes w WHERE w.id=h.wish_id AND w.task_box_event_id IS NULL)")
+		}
 	case "course":
 		query = query.Where("EXISTS(SELECT 1 FROM public.learning_courses c WHERE c.id=h.course_id AND c.enabled)")
 	case "offering":
@@ -233,4 +251,22 @@ func (s *Service) learningHistory(_ context.Context, db *gorm.DB, viewer History
 		}
 	}
 	return r, nil
+}
+
+// publishedTaskHistory 复用心愿来源的排序位置，只开放定位，不将任务编号交给普通评论编辑或撤回命令。
+func (s *Service) publishedTaskHistory(ctx context.Context, db *gorm.DB, a actor, point cursor, rank, limit int) ([]HistoryItem, error) {
+	window := contentquery.TaskBoxHistoryWindow{Actor: a.ID, Now: a.Now, Cutoff: *point.Cutoff, After: point.At, AfterID: point.ID, AfterRank: point.Sort, Rank: rank, Limit: limit + 1}
+	rows, err := s.cfg.TaskBoxHistory(ctx, db, window)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]HistoryItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, HistoryItem{
+			Source: "wish", Kind: "comment", Status: "published", ID: row.ID, Version: row.Version, Body: row.Body, SubmittedAt: row.CreatedAt, rank: rank,
+			AllowedActions: []string{"locate"},
+			Target:         &HistoryTarget{ID: row.WishID, Title: "任务盒", TaskBoxEntryID: row.TaskID, ContentVersion: row.Revision},
+		})
+	}
+	return items, nil
 }

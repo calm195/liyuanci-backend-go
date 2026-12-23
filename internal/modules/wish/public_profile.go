@@ -54,6 +54,9 @@ func (s *Service) PublicProfile(ctx context.Context, token, rid, target, cursor 
 			}
 		}
 		scope := queryScope("profile/"+target, actor, Query{})
+		if TaskBoxSupported(ctx) {
+			scope += "/task-box"
+		}
 		after, e := s.decodeCursor(cursor, scope)
 		if e != nil {
 			return e

@@ -87,7 +87,7 @@ func visibleWishComments(ctx context.Context, db *gorm.DB, now time.Time) *gorm.
  AND n.review_state='approved' AND n.revoked_at IS NULL AND n.public_label IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=n.content_registry_id AND x.active)
  AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.target_kind='whisper_nickname' AND h.target_id=n.content_registry_id AND h.status='active')))
- AND w.state='published' AND w.draft_deleted_at IS NULL AND w.expires_at>? AND v.moderation_status='approved' AND v.public_body IS NOT NULL
+ AND w.state='published' AND w.draft_deleted_at IS NULL AND (w.expires_at>? OR EXISTS(SELECT 1 FROM public.task_box_events be WHERE be.id=w.task_box_event_id AND be.opens_at<=?)) AND v.moderation_status='approved' AND v.public_body IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM public.penalties p WHERE p.account_id IN(ca.id,wa.id) AND p.revoked_at IS NULL AND p.action_kind IN('mute','ban') AND p.starts_at<=? AND (p.ends_at IS NULL OR p.ends_at>?))
  AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x JOIN public.content_registry cr ON cr.id=x.content_id WHERE x.active AND ((cr.kind='wish' AND cr.entity_id=w.id) OR (cr.kind='wish_comment' AND cr.entity_id IN(c.id,c.root_comment_id,c.reply_to_comment_id))))
  AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.status='active' AND ((h.target_kind='wish' AND h.target_id=w.id) OR (h.target_kind='wish_comment' AND h.target_id IN(c.id,c.root_comment_id,c.reply_to_comment_id))))
@@ -99,7 +99,7 @@ func visibleWishComments(ctx context.Context, db *gorm.DB, now time.Time) *gorm.
  AND n.review_state='approved' AND n.revoked_at IS NULL AND n.public_label IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM public.content_restrictions x WHERE x.content_id=n.content_registry_id AND x.active)
  AND NOT EXISTS(SELECT 1 FROM public.privacy_holds h WHERE h.target_kind='whisper_nickname' AND h.target_id=n.content_registry_id AND h.status='active')))))) AND NOT EXISTS(SELECT 1 FROM public.penalties rp WHERE rp.account_id=ra.id AND rp.revoked_at IS NULL AND rp.action_kind IN('mute','ban') AND rp.starts_at<=? AND (rp.ends_at IS NULL OR rp.ends_at>?))))
- `, now, now, now, now, now)
+ `, now, now, now, now, now, now)
 }
 
 // WishCommentEligible 在审核结果提交前复核当前父帖、评论上下文及互动双方。
@@ -116,8 +116,14 @@ func WishCommentEligible(ctx context.Context, db *gorm.DB, c entity.WishComment,
 	if e := db.Where("id=?", c.AuthorID).Take(&author).Error; e != nil {
 		return false, e
 	}
-	if c.Status == "withdrawn" || c.Status == "cancelled" || author.Lifecycle != "active" || author.AuthEpoch != task.SubjectEpoch || w.CurrentContentVersion != c.ParentContentVersion || !w.CommentsOpen || w.CommentsEpoch != c.CommentsEpoch || w.State != "published" || w.DraftDeletedAt != nil || w.ExpiresAt == nil || !w.ExpiresAt.After(now) || task.RestrictionEpoch == nil || *task.RestrictionEpoch != w.RestrictionEpoch {
+	if c.Status == "withdrawn" || c.Status == "cancelled" || author.Lifecycle != "active" || author.AuthEpoch != task.SubjectEpoch || w.CurrentContentVersion != c.ParentContentVersion || !w.CommentsOpen || w.CommentsEpoch != c.CommentsEpoch || w.State != "published" || w.DraftDeletedAt != nil || w.TaskBoxEventID == nil && (w.ExpiresAt == nil || !w.ExpiresAt.After(now)) || task.RestrictionEpoch == nil || *task.RestrictionEpoch != w.RestrictionEpoch {
 		return false, nil
+	}
+	if w.TaskBoxEventID != nil {
+		var opened bool
+		if e := db.Raw("SELECT EXISTS(SELECT 1 FROM public.task_box_events WHERE id=? AND opens_at<=?)", *w.TaskBoxEventID, now).Scan(&opened).Error; e != nil || !opened {
+			return false, e
+		}
 	}
 	var parentValid int64
 	if e := db.Model(&entity.WishVersion{}).Where("wish_id=? AND content_version=? AND moderation_status='approved' AND public_body IS NOT NULL", w.ID, c.ParentContentVersion).Count(&parentValid).Error; e != nil {

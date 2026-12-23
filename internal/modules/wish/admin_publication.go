@@ -56,6 +56,16 @@ func (s *Service) ReadAdminMetadata(ctx context.Context, db *gorm.DB, now time.T
 		return PublicContent{}, err
 	}
 	items := []PublicContent{{ID: row.ID, FirstPublishedAt: row.FirstPublishedAt, PublishedAt: row.PublishedAt, ExpiresAt: row.ExpiresAt}}
+	if row.TaskBoxEventID != nil {
+		if !TaskBoxSupported(ctx) {
+			return PublicContent{}, command.ErrNotFound
+		}
+		var event entity.TaskBoxEvent
+		if err := db.WithContext(ctx).Where("id=?", *row.TaskBoxEventID).Take(&event).Error; err != nil {
+			return PublicContent{}, err
+		}
+		items[0].TaskBoxFields = taskBoxFields(&event, now)
+	}
 	if err := s.enrichWishMetadata(ctx, db, items, "", now); err != nil {
 		return PublicContent{}, err
 	}

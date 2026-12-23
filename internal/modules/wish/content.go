@@ -31,20 +31,22 @@ type IdentityTags struct {
 
 // ContentInput 保留默认字段是否省略的区别，显式零天和空报答方式不能使用默认值兜底。
 type ContentInput struct {
-	Topics                    []string      `json:"topics,omitzero"`
-	TitleTopics               []string      `json:"title_topics,omitzero"`
-	ImageIDs                  []string      `json:"image_ids,omitempty"`
-	IdentityMode              string        `json:"identity_mode,omitempty"`
-	Title                     string        `json:"title,omitempty"`
-	RewardText                string        `json:"reward_text,omitempty"`
-	Category                  string        `json:"category"`
-	Body                      string        `json:"body"`
-	Campus                    string        `json:"campus"`
-	IdentityTags              *IdentityTags `json:"identity_tags,omitempty"`
-	IdentityTagsFromProfile   bool          `json:"identity_tags_from_profile,omitempty"`
-	IdentityDictionaryVersion *int64        `json:"identity_dictionary_version,omitempty"`
-	RewardMethod              *string       `json:"reward_method,omitempty"`
-	DurationDays              *int          `json:"duration_days,omitempty"`
+	TaskBoxEventID              string        `json:"task_box_event_id,omitempty"`
+	ExpectedTaskBoxEventVersion int64         `json:"expected_task_box_event_version,omitempty"`
+	Topics                      []string      `json:"topics,omitzero"`
+	TitleTopics                 []string      `json:"title_topics,omitzero"`
+	ImageIDs                    []string      `json:"image_ids,omitempty"`
+	IdentityMode                string        `json:"identity_mode,omitempty"`
+	Title                       string        `json:"title,omitempty"`
+	RewardText                  string        `json:"reward_text,omitempty"`
+	Category                    string        `json:"category"`
+	Body                        string        `json:"body"`
+	Campus                      string        `json:"campus"`
+	IdentityTags                *IdentityTags `json:"identity_tags,omitempty"`
+	IdentityTagsFromProfile     bool          `json:"identity_tags_from_profile,omitempty"`
+	IdentityDictionaryVersion   *int64        `json:"identity_dictionary_version,omitempty"`
+	RewardMethod                *string       `json:"reward_method,omitempty"`
+	DurationDays                *int          `json:"duration_days,omitempty"`
 }
 
 // Content 是已通过字段规则且补齐默认值的私有内容；不得直接当作公开投影。
@@ -93,7 +95,17 @@ func (p *Policy) ValidateContent(ctx context.Context, requestID string, input Co
 	if ctx.Err() != nil {
 		return out, command.ErrUnavailable
 	}
-	if !slices.Contains([]string{"help", "team", "items", "dating", "skill_exchange", "other"}, input.Category) || !campus(input.Campus) ||
+	if input.Category == taskBoxCategory {
+		if !TaskBoxSupported(ctx) {
+			return out, command.ErrClientUpgradeRequired
+		}
+		if !validWishID(input.TaskBoxEventID) || input.ExpectedTaskBoxEventVersion < 1 || input.DurationDays != nil || input.RewardMethod != nil || input.RewardText != "" {
+			return out, command.ErrInvalid
+		}
+	} else if input.TaskBoxEventID != "" || input.ExpectedTaskBoxEventVersion != 0 || !slices.Contains([]string{"help", "team", "items", "dating", "skill_exchange", "other"}, input.Category) {
+		return out, command.ErrInvalid
+	}
+	if !campus(input.Campus) ||
 		!utf8.ValidString(input.Body) ||
 		strings.TrimSpace(input.Body) == "" ||
 		utf8.RuneCountInString(input.Body) > 500 {
@@ -140,6 +152,9 @@ func (p *Policy) ValidateContent(ctx context.Context, requestID string, input Co
 	}
 	if out.RewardMethod == "custom" && strings.TrimSpace(out.RewardText) == "" || out.RewardMethod != "custom" && out.RewardText != "" {
 		return Content{}, command.ErrInvalid
+	}
+	if input.Category == taskBoxCategory {
+		out.DurationDays = 0
 	}
 	if input.DurationDays != nil {
 		if *input.DurationDays < 1 || *input.DurationDays > 90 {

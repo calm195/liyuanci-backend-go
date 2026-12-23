@@ -3,6 +3,7 @@ package wish
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,18 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 	if e := validateQuery(q, false); e != nil {
 		return out, e
 	}
+	if command.TaskBoxReadsPaused(ctx) && (q.TaskBoxEventID != "" || q.Category == taskBoxCategory) {
+		return out, command.ErrUnavailable
+	}
+	if q.TaskBoxCategory != "" {
+		if !TaskBoxReadV2(ctx) {
+			return out, command.ErrClientUpgradeRequired
+		}
+		q.TaskBoxCategory = strings.TrimSpace(q.TaskBoxCategory)
+	}
+	if !TaskBoxSupported(ctx) && (q.TaskBoxEventID != "" || q.Category == taskBoxCategory) {
+		return out, command.ErrClientUpgradeRequired
+	}
 	sort := q.Sort
 	if sort == SortSupport {
 		sort = contentquery.SortTime
@@ -46,13 +59,28 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 	if weekly {
 		// 支持提交后立即反映在榜单中，避免并发读将旧候选重新写入缓存。
 		scope = contentquery.WishWeeklyKey
-	} else if q.Keyword == "" && q.Category == "" && q.Campus == "" && q.Sort != contentquery.SortHot && q.Sort != SortSupport {
+	} else if q.TaskBoxEventID == "" && q.Keyword == "" && q.Category == "" && q.Campus == "" && q.Sort != contentquery.SortHot && q.Sort != SortSupport {
 		key = contentquery.WishListKey
+	}
+	if TaskBoxSupported(ctx) {
+		scope += "/task-box"
+		// 旧版候选没有任务盒，不能复用其首屏缓存。
+		key = ""
 	}
 	hot := q.Sort == contentquery.SortHot
 	return s.discover(ctx, scope, key, q, weekly, func(db *gorm.DB, now time.Time) *gorm.DB {
 		query := db.Table("public.wishes AS w").
-			Where("w.draft_deleted_at IS NULL AND NOT w.operational_hidden AND w.state='published' AND w.published_at IS NOT NULL AND w.expires_at>?", now)
+			Where("w.draft_deleted_at IS NULL AND NOT w.operational_hidden AND w.state='published' AND w.published_at IS NOT NULL AND (w.expires_at>? OR w.task_box_event_id IS NOT NULL)", now)
+		if !TaskBoxSupported(ctx) {
+			query = query.Where("w.task_box_event_id IS NULL")
+		}
+		if q.TaskBoxCategory != "" {
+			matched := db.Table("(?) e", categoryEvents(db)).Select("e.id").Where("e.name=?", q.TaskBoxCategory)
+			query = query.Where("w.task_box_event_id IN (?)", matched)
+		}
+		if q.TaskBoxEventID != "" {
+			query = query.Where("w.task_box_event_id=?", q.TaskBoxEventID)
+		}
 		if q.Category != "" {
 			query = query.Where("w.category=?", q.Category)
 		}
@@ -99,6 +127,15 @@ func (s *Service) discoverWishes(ctx context.Context, rid string, q Query, weekl
 }
 
 func (s *Service) publicCard(ctx context.Context, db *gorm.DB, rid string, now time.Time, a aggregate, actor string) (PublicContent, error) {
+	if actor != "" && a.event != nil && TaskBoxReadV2(ctx) {
+		denied, e := blocked(ctx, db, actor, a.row.OwnerID)
+		if e != nil {
+			return PublicContent{}, e
+		}
+		if denied {
+			return PublicContent{}, command.ErrNotFound
+		}
+	}
 	item, err := s.publicContent(ctx, rid, now, a)
 	if err != nil {
 		return PublicContent{}, err
@@ -113,6 +150,7 @@ func (s *Service) publicCard(ctx context.Context, db *gorm.DB, rid string, now t
 
 // PlazaCard 是已加载广场卡片的复核结果，包括当前读者的互动状态。
 type PlazaCard struct {
+	TaskBoxFields
 	Projection     string        `json:"projection"`
 	ID             string        `json:"id"`
 	State          State         `json:"current_state"`
@@ -152,7 +190,8 @@ func (s *Service) ReadPlazaCard(ctx context.Context, token, rid, id string) (out
 			return readErr
 		}
 		out = PlazaCard{
-			Projection: "plaza", ID: id, State: Published, Version: a.row.Version,
+			TaskBoxFields: items[0].TaskBoxFields,
+			Projection:    "plaza", ID: id, State: Published, Version: a.row.Version,
 			ContentVersion: a.row.CurrentContentVersion, IsOwner: items[0].IsOwner,
 			ExpiresAt: a.row.ExpiresAt, AllowedActions: []string{}, Public: items[0],
 		}
@@ -204,10 +243,7 @@ func (s *Service) discover(ctx context.Context, scope, key string, q Query, week
 	base func(*gorm.DB, time.Time) *gorm.DB,
 	project func(*gorm.DB, time.Time, string, string) (PublicContent, error),
 ) (out PublicPage, err error) {
-	after, err := s.decodeCursor(q.Cursor, scope)
-	if err != nil || after.ID != "" && after.PublishedAt.IsZero() {
-		return out, command.ErrInvalid
-	}
+
 	err = s.readTransaction(ctx, func(db *gorm.DB, now time.Time) error {
 		actor := ""
 		if q.ViewerToken != "" {
@@ -216,6 +252,13 @@ func (s *Service) discover(ctx context.Context, scope, key string, q Query, week
 			if e != nil {
 				return e
 			}
+		}
+		if TaskBoxReadV2(ctx) {
+			scope = s.commentDigest([]any{"task_box_2", scope, q.Sort, q.TaskBoxCategory, actor, identitySupported(ctx)})
+		}
+		after, e := s.decodeCursor(q.Cursor, scope)
+		if e != nil || after.Category != "" || after.ID != "" && after.PublishedAt.IsZero() {
+			return command.ErrInvalid
 		}
 		fetch := func(position contentquery.Candidate, limit int) (rows []contentquery.Candidate, e error) {
 			query := contentquery.Ordered(db, base(db, now), position, q.Sort == contentquery.SortHot || q.Sort == SortSupport)

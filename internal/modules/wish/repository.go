@@ -17,11 +17,13 @@ import (
 func createDraftRows(ctx context.Context, db *gorm.DB, now time.Time, id, registryID, owner string, plan DraftPlan, cipher, topicsCipher json.RawMessage) error {
 	db = db.WithContext(ctx)
 	next := plan.Transition.Next
-	if err := db.Create(&entity.Wish{
-		ID: id, OwnerID: owner, State: string(next.State), Version: next.Version,
-		CurrentContentVersion: next.ContentVersion, DurationDays: int16(next.DurationDays),
-		Category: plan.Content.Category, Campus: plan.Content.Campus, IdentityMode: plan.Content.IdentityMode,
-		RestrictionEpoch: next.RestrictionEpoch, CreatedAt: now,
+	// 显式写入 NULL，避免 ORM 将任务盒的无期限替换成普通心愿默认七天。
+	if err := db.Model(&entity.Wish{}).Create(map[string]any{
+		"id": id, "owner_id": owner, "state": string(next.State), "version": next.Version,
+		"current_content_version": next.ContentVersion, "duration_days": storedDuration(next),
+		"category": plan.Content.Category, "campus": plan.Content.Campus, "identity_mode": plan.Content.IdentityMode,
+		"restriction_epoch": next.RestrictionEpoch, "created_at": now,
+		"task_box_event_id": plan.TaskBoxEventID, "task_box_epoch": plan.TaskBoxEpoch,
 	}).Error; err != nil {
 		return err
 	}
@@ -42,7 +44,7 @@ func createDraftRows(ctx context.Context, db *gorm.DB, now time.Time, id, regist
 // 只读当前归属和版本，截止时直接投影过期；删除或转移后拒绝重放，不从回执重建正文或对象。
 func resolveCreated(ctx context.Context, db *gorm.DB, id, owner string) (CreatedDraft, error) {
 	var row entity.Wish
-	err := db.WithContext(ctx).Select("id,version,COALESCE(revision_content_version,current_content_version) AS current_content_version,CASE WHEN state='published' AND expires_at<=clock_timestamp() THEN 'expired' ELSE state END AS state").
+	err := db.WithContext(ctx).Select("id,version,task_box_event_id,COALESCE(revision_content_version,current_content_version) AS current_content_version,CASE WHEN state='published' AND expires_at<=clock_timestamp() THEN 'expired' ELSE state END AS state").
 		Where(
 			"id=? AND owner_id=? AND draft_deleted_at IS NULL",
 			id,
@@ -55,6 +57,7 @@ func resolveCreated(ctx context.Context, db *gorm.DB, id, owner string) (Created
 		return CreatedDraft{}, err
 	}
 	return CreatedDraft{
+		TaskBoxEventID: row.TaskBoxEventID,
 		ID:             row.ID,
 		Version:        row.Version,
 		ContentVersion: row.CurrentContentVersion,

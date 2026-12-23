@@ -32,7 +32,7 @@ func (s *Service) FavoriteReferenceTitle(ctx context.Context, token, rid, id str
 		if err != nil {
 			return err
 		}
-		if !current.row.OperationalHidden || !current.owner.Active || current.owner.Restricted ||
+		if current.event != nil || !current.row.OperationalHidden || !current.owner.Active || current.owner.Restricted ||
 			current.snapshot.Restricted || current.snapshot.PrivacyHeld || current.row.PublishedAt == nil {
 			return command.ErrNotFound
 		}

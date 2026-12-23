@@ -120,6 +120,16 @@ func (v contentVariants) clear() {
 	clear(v.preview)
 }
 
+// PrivateContentVariants 为单独加密保存的私有内容提供与公开配图一致的展示规格。
+func PrivateContentVariants(data []byte) (thumbnail, preview []byte, err error) {
+	v, err := makeContentVariants(data)
+	if err != nil {
+		v.clear()
+		return nil, nil, err
+	}
+	return v.thumbnail, v.preview, nil
+}
+
 func makeContentVariants(data []byte) (v contentVariants, err error) {
 	pixels, format, err := decodeDisplay(data)
 	if err != nil {

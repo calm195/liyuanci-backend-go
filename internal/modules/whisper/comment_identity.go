@@ -145,5 +145,29 @@ func (s *Service) WishCommentIdentity(ctx context.Context, db *gorm.DB, author s
 	return s.fixedIdentity(ctx, final, id.Mode, a)
 }
 
+// TaskBoxIdentityTags 批量复核半匿名署名可以使用的标签。隐藏或失效时不返回任何个人称呼。
+func (s *Service) TaskBoxIdentityTags(ctx context.Context, db *gorm.DB, ids []string, now time.Time) (map[string]contentquery.TaskBoxTagState, error) {
+	out := map[string]contentquery.TaskBoxTagState{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []entity.Account
+	if err := db.WithContext(ctx).Select("id,identity_tags,enrollment_year,education_level,grade_override,hide_identity_tags").
+		Where("id IN ? AND lifecycle='active'", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return out, nil
+	}
+	c, err := s.resourcesWithDB(ctx, db)
+	if err != nil || c.Grades.Version == nil {
+		return out, nil
+	}
+	for _, a := range rows {
+		out[a.ID] = contentquery.TaskBoxTagState{Tags: commentTags(a, c.Grades, now), Hidden: a.HideIdentityTags}
+	}
+	return out, nil
+}
+
 // CommentsEnabled 供组合层判定暖评写入能力，不影响心愿的身份读取。
 func (s *Service) CommentsEnabled() bool { return s.config.Enabled }

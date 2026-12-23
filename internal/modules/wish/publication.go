@@ -31,13 +31,30 @@ func ApplyApprovedPublication(ctx context.Context, db *gorm.DB, id string, conte
 	if err = db.Raw("SELECT clock_timestamp()").Scan(&now).Error; err != nil {
 		return "", err
 	}
+	if a.event != nil {
+		event, lockedAt, e := lockTaskBoxEvent(ctx, db, a.event.ID)
+		if e != nil {
+			return "", e
+		}
+		now = lockedAt
+		// 暂停后即便已重新启用，也不得沿用上一轮送审的自动发布意愿。
+		owns, slotErr := ownsBoxSlot(db, event.ID, a.row.OwnerID, id, false)
+		if slotErr != nil {
+			return "", slotErr
+		}
+		if !owns || command.TaskBoxWritesPaused(ctx, "owner") || TaskBoxPhase(event, now) != "collecting" || event.Epoch != a.row.TaskBoxEpoch || a.row.FirstPublishedAt != nil {
+			err = db.Model(&entity.Wish{}).Where("id=? AND current_content_version=? AND state='ready' AND publish_intent", id, contentVersion).
+				Updates(map[string]any{"publish_intent": false, "version": gorm.Expr("version+1")}).Error
+			return Ready, err
+		}
+	}
 	state := Published
 	expiry := a.row.ExpiresAt
 	first := a.row.FirstPublishedAt
 	if !a.row.RefreshOnPublish && expiry != nil && !now.Before(*expiry) {
 		state = Expired
 	} else {
-		if expiry == nil || a.row.RefreshOnPublish {
+		if a.event == nil && (expiry == nil || a.row.RefreshOnPublish) {
 			v := now.Add(time.Duration(a.row.DurationDays) * 24 * time.Hour)
 			expiry = &v
 		}
