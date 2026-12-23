@@ -51,7 +51,7 @@ type LibraryAsset struct {
 	Protected      bool   `json:"protected,omitempty"`
 }
 
-// AssetReference 定位仍在使用某个图片版本的轮播或固定首图。
+// AssetReference 定位仍在使用某个图片版本的轮播、固定首图或分享配置。
 type AssetReference struct {
 	Kind         string `json:"kind"`
 	ID           string `json:"id"`
@@ -69,8 +69,9 @@ type AssetVersion struct {
 // AssetDetail 返回素材全部有效引用与历史版本。
 type AssetDetail struct {
 	LibraryAsset
-	Versions   []AssetVersion   `json:"versions"`
-	References []AssetReference `json:"references"`
+	Versions        []AssetVersion   `json:"versions"`
+	References      []AssetReference `json:"references"`
+	ShareReferences []AssetReference `json:"share_references"`
 }
 
 // AssetRename 仅修改素材目录的显示名称。
@@ -145,7 +146,8 @@ func assetReferences(db *gorm.DB, id string) (out []AssetReference, err error) {
 }
 
 func assetReferenceCount(db *gorm.DB, id string) (count int, err error) {
-	err = db.Raw("SELECT count(*) FROM ("+assetReferenceSQL+") AS asset_references", id, id).Scan(&count).Error
+	query := "SELECT count(*) FROM (" + assetReferenceSQL + " UNION ALL " + shareReferenceSQL + ") AS asset_references"
+	err = db.Raw(query, id, id, id, id).Scan(&count).Error
 	return
 }
 
@@ -237,7 +239,12 @@ func (s *Service) AssetDetails(ctx context.Context, token, id string) (out Asset
 			})
 		}
 		out.References, err = assetReferences(db, id)
-		out.LibraryAsset = libraryProjection(row, len(out.References))
+		if err != nil {
+			return err
+		}
+		out.ShareReferences = []AssetReference{}
+		err = db.Raw(shareReferenceSQL+" ORDER BY kind", id, id).Scan(&out.ShareReferences).Error
+		out.LibraryAsset = libraryProjection(row, len(out.References)+len(out.ShareReferences))
 		return err
 	})
 	return
@@ -309,7 +316,7 @@ func (s *Service) modifyAsset(ctx context.Context, token, key, rid, id, method, 
 	return
 }
 
-// DeleteAsset 删除没有任何现行或下线轮播引用的素材。
+// DeleteAsset 删除不再被轮播、首图、分享草稿或线上分享配置引用的素材。
 func (s *Service) DeleteAsset(ctx context.Context, token, key, rid, id string, in DeleteInput) (Deleted, error) {
 	if !validID(id) || in.ExpectedVersion < 1 {
 		return Deleted{}, command.ErrInvalid

@@ -50,6 +50,7 @@ type Service struct {
 	objects       imageinput.PNGObjects
 	scanner       ImageScanner
 	slots         chan struct{}
+	shareWordlist func(context.Context, *gorm.DB, []string) (bool, error)
 }
 
 // New 创建活动服务及游标签名配置。

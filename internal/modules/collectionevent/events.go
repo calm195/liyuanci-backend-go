@@ -163,19 +163,24 @@ func (s *Service) AdminEvents(ctx context.Context, token, view, next string, lim
 }
 
 func configurationAudit(tx *command.Tx, kind, id string, before, after any) error {
+	_, err := appendConfigurationAudit(tx, kind, id, before, after)
+	return err
+}
+
+func appendConfigurationAudit(tx *command.Tx, kind, id string, before, after any) (string, error) {
 	oldState, err := json.Marshal(before)
 	if err != nil {
-		return err
+		return "", err
 	}
 	newState, err := json.Marshal(after)
 	if err != nil {
-		return err
+		return "", err
 	}
 	row := entity.CollectionConfigurationAction{
 		ID: uuid.NewString(), AdminID: tx.Actor().ID, TargetKind: kind, TargetID: id,
 		Before: oldState, After: newState, ChangedAt: tx.Now(),
 	}
-	return tx.DB().Create(&row).Error
+	return row.ID, tx.DB().Create(&row).Error
 }
 
 // SaveEvent 写入当前配置与审计，和收件命令串行检查同一活动状态。
