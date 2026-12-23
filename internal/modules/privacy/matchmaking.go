@@ -110,6 +110,7 @@ func AccountRemaining(ctx context.Context, db *gorm.DB, id string) (int64, error
 		{&entity.WhisperImage{}, "owner_id=?", []any{id}},
 		{&entity.Wish{}, "owner_id=?", []any{id}},
 		{&entity.Application{}, "applicant_id=?", []any{id}},
+		{&entity.TaskBoxEntry{}, "author_id=?", []any{id}},
 		{&entity.WishComment{}, "author_id=?", []any{id}},
 		{&entity.Message{}, "sender_id=?", []any{id}},
 		{&entity.WhisperPost{}, "owner_id=?", []any{id}},

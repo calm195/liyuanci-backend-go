@@ -16,7 +16,7 @@ import (
 
 // cleanGraph 只在已注销主体锁下发现普通清理边界，不把完整对端账号纳入删除集合。
 type cleanGraph struct {
-	wishComments                                               []string
+	wishComments, boxEntries                                   []string
 	matchmakingEnrollments, matchmakingPairs, matchmakingTasks []string
 	posts, comments, capsules, nicknames, relatedComments      []string
 	wishes, applications, matches, conversations, messages     []string
@@ -28,6 +28,7 @@ func collect(db *gorm.DB, id string) (g cleanGraph, err error) {
 		dst *[]string
 		sql string
 	}{
+		{&g.boxEntries, taskBoxAffected + "SELECT id FROM affected"},
 		{&g.wishes, `SELECT id FROM public.wishes WHERE owner_id=?`},
 		{&g.wishComments, `SELECT id FROM public.wish_comments WHERE author_id=? OR wish_id IN(SELECT id FROM public.wishes WHERE owner_id=?)`},
 		{
@@ -78,6 +79,7 @@ OR matchmaking_pair_id IN (SELECT pair_id FROM public.matchmaking_members WHERE 
 		return
 	}
 	g.refs = append(g.refs, id)
+	g.refs = append(g.refs, g.boxEntries...)
 	guideRefs, err := collectGuideRefs(db, id)
 	if err != nil {
 		return g, err
@@ -195,6 +197,7 @@ func cleanAccount(db *gorm.DB, id string) error {
 		{&entity.ContentViewEvent{}, "(target_kind='wish' AND target_id IN ?) OR (target_kind='whisper_post' AND target_id IN ?)", []any{g.wishes, g.posts}},
 		{&entity.ContentStatistic{}, "(target_kind='wish' AND target_id IN ?) OR (target_kind='whisper_post' AND target_id IN ?)", []any{g.wishes, g.posts}},
 		{&entity.ContentCommentNotice{}, "comment_id IN ? OR recipient_id=?", []any{g.wishComments, id}},
+		{&entity.TaskBoxEntry{}, "id IN ?", []any{g.boxEntries}},
 		{&entity.WishCommentVersion{}, "comment_id IN ?", []any{g.wishComments}},
 		{&entity.WishComment{}, "id IN ?", []any{g.wishComments}},
 		{&entity.DeliveryAttempt{}, "notification_id IN ?", []any{g.notifications}},
@@ -771,6 +774,9 @@ func (s *Service) Run(ctx context.Context, scope string, interval time.Duration)
 		_, _ = s.ProcessNext(ctx, scope)
 		if scope == "account" && s.cfg.AvatarObjects != nil {
 			_ = s.cleanNextAvatar(ctx)
+		}
+		if scope == "account" {
+			_ = s.cleanTaskBoxImages(ctx)
 		}
 		if scope == "account" && s.cfg.WishImageObjects != nil {
 			_ = s.cleanNextWishImage(ctx)

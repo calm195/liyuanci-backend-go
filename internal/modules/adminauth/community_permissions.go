@@ -32,7 +32,7 @@ type CommunityPermissionsInput struct {
 }
 
 func grantableCommunityPermission(permission string) bool {
-	return slices.Contains([]string{ManageGuideRecommendations, ManageHomeBanners, ManageCollectionEvents}, permission)
+	return slices.Contains([]string{ManageGuideRecommendations, ManageHomeBanners, ManageCollectionEvents, "task_box_configuration", "task_box_history"}, permission)
 }
 
 func readCommunityPermissions(ctx context.Context, db *gorm.DB, id string) ([]string, error) {
@@ -51,7 +51,7 @@ func readCommunityPermissions(ctx context.Context, db *gorm.DB, id string) ([]st
 }
 
 // AuthorizeCommunity 在调用者事务内复核后台会话及当前运营权限。
-// 空权限允许任一具有原岗位或显式社区权限的有效运营进行收件处理。
+// 空权限仅开放给原岗位或原收件入口授权，新增任务盒专岗不参与。
 func AuthorizeCommunity(ctx context.Context, db *gorm.DB, token, permission string) (command.Actor, error) {
 	if permission != "" && !grantableCommunityPermission(permission) {
 		return command.Actor{}, command.ErrInvalid
@@ -64,8 +64,12 @@ func AuthorizeCommunity(ctx context.Context, db *gorm.DB, token, permission stri
 	if err != nil {
 		return command.Actor{}, normalize(err)
 	}
+	// 旧版社区通用入口只认可原有岗位及三项旧授权，任务盒专岗不能自动取得征集投稿权限。
+	legacy := len(account.Roles) > 0 || slices.ContainsFunc(account.CommunityPermissions, func(p string) bool {
+		return p == ManageGuideRecommendations || p == ManageHomeBanners || p == ManageCollectionEvents
+	})
 	if !slices.Contains(account.Roles, "super_admin") &&
-		!(permission == "" && (len(account.Roles) != 0 || len(account.CommunityPermissions) != 0)) &&
+		!(permission == "" && legacy) &&
 		!slices.Contains(account.CommunityPermissions, permission) {
 		return command.Actor{}, command.ErrForbidden
 	}

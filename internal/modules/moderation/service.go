@@ -70,6 +70,7 @@ func safe(err error) error {
 		command.ErrForbidden,
 		command.ErrNotFound,
 		command.ErrVersionConflict,
+		command.ErrTaskBoxAlreadyCreated,
 		command.ErrIdempotencyConflict,
 		command.ErrModeUnavailable,
 		command.ErrConflict,

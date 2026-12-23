@@ -18,24 +18,30 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
-// Summary 只包含普通命中案件的技术元数据，无正文或作者身份。
+// Summary 只含审核进度或人工案件元数据，无正文或作者身份。
 type Summary struct {
-	ID             string `json:"id"`
-	Version        int64  `json:"version"`
-	Status         string `json:"status"`
-	Kind           string `json:"kind"`
-	ContentVersion int64  `json:"content_version"`
+	CreatedAt      time.Time `json:"created_at"`
+	EventName      string    `json:"event_name,omitempty"`
+	ReviewStage    string    `json:"review_stage,omitempty"`
+	TaskBoxEventID *string   `json:"task_box_event_id,omitempty"`
+	ID             string    `json:"id"`
+	Version        int64     `json:"version"`
+	Status         string    `json:"status"`
+	Kind           string    `json:"kind"`
+	ContentVersion int64     `json:"content_version"`
 }
 
 // Page 是经过服务端案件授权过滤的稳定游标队列。
 type Page struct {
-	Items      []Summary `json:"items"`
-	NextCursor *string   `json:"next_cursor"`
+	DelayedTotal *int64    `json:"delayed_total,omitempty"`
+	Items        []Summary `json:"items"`
+	NextCursor   *string   `json:"next_cursor"`
 	command.PageNumber
 }
 
 // Case 返回精确案件原版本正文，仅在访问审计提交后交付。
 type Case struct {
+	TaskBoxEventID *string `json:"task_box_event_id,omitempty"`
 	CommentReviewEvidence
 	Kind             string            `json:"kind,omitempty"`
 	ProfileNickname  string            `json:"profile_nickname,omitempty"`
@@ -136,6 +142,9 @@ func (s *Service) Case(ctx context.Context, token, rid, id string) (out Case, er
 		if e != nil {
 			return e
 		}
+		if row.wish.TaskBoxEventID != nil && !wish.TaskBoxSupported(ctx) {
+			return command.ErrClientUpgradeRequired
+		}
 		scan, e := ordinaryScan(db, id)
 		if e != nil {
 			return e
@@ -193,6 +202,10 @@ func (s *Service) Case(ctx context.Context, token, rid, id string) (out Case, er
 			Title:            body.Title, RewardText: body.RewardText,
 			SchoolRelated: scan.SchoolRelated,
 			Status:        row.task.Status,
+		}
+		if row.wish.TaskBoxEventID != nil {
+			out.TaskBoxEventID = row.wish.TaskBoxEventID
+			out.Kind = row.registry.Kind
 		}
 		if row.comment != nil && command.CommentExperience(ctx) {
 			out.Kind = "wish_comment"
@@ -261,6 +274,9 @@ func (s *Service) Decide(ctx context.Context, token, key, rid, id string, in Dec
 		row, e := load(tx.DB().WithContext(ctx), id)
 		if e != nil {
 			return e
+		}
+		if row.wish.TaskBoxEventID != nil && !wish.TaskBoxSupported(ctx) {
+			return command.ErrClientUpgradeRequired
 		}
 		if _, e = ordinaryScan(tx.DB().WithContext(ctx), id); e != nil {
 			return e

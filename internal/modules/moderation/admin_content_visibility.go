@@ -100,6 +100,28 @@ func (s *AdminContent) SetVisibility(ctx context.Context, token, key, rid, id st
 			if row.VisibilityRevision != *in.ExpectedRevision {
 				return "", command.ErrVersionConflict
 			}
+			// 只恢复仍为已发布的原盒。账号锁排除了同期建稿与恢复之间的竞态。
+			if kind == "wish" && !*in.Hidden && row.Hidden {
+				var w entity.Wish
+				if err = db.Where("id=?", id).Take(&w).Error; err != nil {
+					return "", err
+				}
+				if w.TaskBoxEventID != nil {
+					if command.TaskBoxWritesPaused(ctx, "owner") {
+						return "", command.ErrUnavailable
+					}
+					if w.State != "published" {
+						return "", command.ErrConflict
+					}
+					var occupied bool
+					if err = db.Raw("SELECT EXISTS(SELECT 1 FROM public.active_box_wishes WHERE event_id=? AND owner_id=? AND wish_id<>?)", *w.TaskBoxEventID, w.OwnerID, id).Scan(&occupied).Error; err != nil {
+						return "", err
+					}
+					if occupied {
+						return "", command.ErrTaskBoxAlreadyCreated
+					}
+				}
+			}
 			action := entity.ContentVisibilityAction{
 				ID: uuid.NewString(), TargetKind: kind, TargetID: id, ActorID: tx.Actor().ID,
 				PreviousHidden: row.Hidden, Hidden: *in.Hidden, Revision: row.VisibilityRevision + 1,

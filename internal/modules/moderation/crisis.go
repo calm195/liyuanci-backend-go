@@ -212,7 +212,7 @@ func captureCrisis(ctx context.Context, db *gorm.DB, codec *securedata.Codec, ro
 }
 
 func crisisRow(db *gorm.DB, id string) (c entity.EvidenceCrisisCase, err error) {
-	err = db.Where("id=? AND content_type IN ('wish','wish_comment','application','message','story')", id).Take(&c).Error
+	err = db.Where("id=? AND content_type IN ('wish','wish_comment','application','message','story','task_box_task','task_box_feedback','task_box_reply','task_box_report')", id).Take(&c).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = command.ErrNotFound
 	}

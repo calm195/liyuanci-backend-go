@@ -30,6 +30,7 @@ type AdminContentQuery struct {
 
 // AdminContentSummary 是管理列表白名单。树洞记录始终省略账号关联。
 type AdminContentSummary struct {
+	TaskBoxEventID     *string            `json:"task_box_event_id,omitempty"`
 	Hidden             bool               `json:"hidden"`
 	VisibilityRevision int64              `json:"visibility_revision"`
 	PublicVisible      bool               `json:"public_visible" gorm:"-"`

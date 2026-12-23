@@ -70,15 +70,16 @@ type Status struct {
 
 // Notification 是通用进展提示，没有私聊正文或作者身份。
 type Notification struct {
-	CreatedAt  string  `json:"created_at"`
-	TargetKind *string `json:"target_kind,omitempty"`
-	CommentID  *string `json:"comment_id,omitempty"`
-	ID         string  `json:"id"`
-	Version    int64   `json:"version"`
-	Kind       string  `json:"kind"`
-	Read       bool    `json:"read"`
-	TargetRef  *string `json:"target_ref,omitempty"`
-	Notice     string  `json:"notice,omitempty"`
+	TaskBoxEntryID *string `json:"task_box_entry_id,omitempty"`
+	CreatedAt      string  `json:"created_at"`
+	TargetKind     *string `json:"target_kind,omitempty"`
+	CommentID      *string `json:"comment_id,omitempty"`
+	ID             string  `json:"id"`
+	Version        int64   `json:"version"`
+	Kind           string  `json:"kind"`
+	Read           bool    `json:"read"`
+	TargetRef      *string `json:"target_ref,omitempty"`
+	Notice         string  `json:"notice,omitempty"`
 }
 
 // NotificationsPage 使用本人独立游标，不共享会话列表位置。
@@ -382,6 +383,8 @@ func (s *Service) notification(ctx context.Context, db *gorm.DB, row entity.Noti
 		CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	switch row.Type {
+	case "task_box_opened":
+		return out, projectTaskBoxNotice(ctx, db, row, &out)
 	case "feedback_reply":
 		kind, ref := "feedback", row.TargetRef
 		out.TargetKind, out.TargetRef = &kind, &ref
@@ -562,6 +565,9 @@ func (s *Service) Notifications(ctx context.Context, token, rid string, q Query)
 	}
 	err = s.read(ctx, token, func(db *gorm.DB, actor string, now time.Time) error {
 		scope := "notifications.timeline/" + actor
+		if command.TaskBoxSupported(ctx) {
+			scope += "/task-box"
+		}
 		after, e := s.decode(q.Cursor, scope)
 		if e != nil {
 			return e

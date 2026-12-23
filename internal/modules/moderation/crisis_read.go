@@ -86,7 +86,7 @@ func (s *Service) CrisisCasesNumbered(ctx context.Context, token, rid, cursor st
 		}
 		q := db.Model(&entity.EvidenceCrisisCase{}).Table("evidence.crisis_cases AS c").
 			Select("c.*").
-			Where("c.content_type IN ('wish','wish_comment','application','message','story')").
+			Where("c.content_type IN ('wish','wish_comment','application','message','story','task_box_task','task_box_feedback','task_box_reply','task_box_report')").
 			Joins("JOIN evidence.evidence_cases ec ON ec.id=c.evidence_case_id AND ec.status<>'deletion_pending'")
 		if after != "" {
 			q = q.Where("c.id>?", after)
@@ -199,7 +199,7 @@ func (s *Service) CrisisEvidence(ctx context.Context, token, rid, id string) (ou
 			return e
 		}
 		var c entity.EvidenceCrisisCase
-		if e = db.Where("evidence_case_id=? AND content_type IN ('wish','wish_comment','application','message','story')", item.CaseID).Take(&c).Error; e != nil {
+		if e = db.Where("evidence_case_id=? AND content_type IN ('wish','wish_comment','application','message','story','task_box_task','task_box_feedback','task_box_reply','task_box_report')", item.CaseID).Take(&c).Error; e != nil {
 			return command.ErrNotFound
 		}
 		var ec entity.EvidenceCase

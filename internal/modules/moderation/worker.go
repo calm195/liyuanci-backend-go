@@ -56,6 +56,8 @@ type MessageAnalyzer interface {
 
 // WorkerConfig 限制外部分析和最终数据库事务；调度生命周期由宿主负责。
 type WorkerConfig struct {
+	// TaskBox 在审核决定实际发布时复核。工作循环自行创建上下文，不能依靠启动上下文传递。
+	TaskBox command.TaskBoxPauses
 	// Care 是站内关怀资料；没有外部危机通知服务。
 	Care            *CareResources
 	MessageAnalyzer MessageAnalyzer
@@ -635,7 +637,8 @@ func (w *Worker) applyScan(ctx context.Context, tx *command.Tx, work durable.Wor
 		return "", e
 	}
 	if status == "approved" && row.story == nil && row.application == nil && row.message == nil && row.comment == nil {
-		if _, e = wish.ApplyApprovedPublication(ctx, db, row.wish.ID, row.task.ContentVersion); e != nil {
+		publicationContext := command.WithTaskBoxPauses(ctx, w.cfg.TaskBox)
+		if _, e = wish.ApplyApprovedPublication(publicationContext, db, row.wish.ID, row.task.ContentVersion); e != nil {
 			return "", e
 		}
 	}

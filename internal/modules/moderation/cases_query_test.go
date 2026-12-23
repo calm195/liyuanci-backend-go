@@ -38,3 +38,28 @@ func TestCaseCursorBindings(t *testing.T) {
 		t.Fatal("游标跨账号复用")
 	}
 }
+
+// TestTaskBoxCaseCursorScope 防止旧客户端或跨队列复用处理进度游标。
+func TestTaskBoxCaseCursorScope(t *testing.T) {
+	s := &Service{cfg: Config{CursorKey: []byte(strings.Repeat("k", 32))}}
+	actor := "00000000-0000-4000-8000-000000000001"
+	id := "00000000-0000-4000-8000-000000000002"
+	q := CaseQuery{taskBox: true, Kind: "task_box_comment", Status: "processing"}
+	cursor := s.cursor(actor, s.casePurpose(q)+":1", id)
+	for _, other := range []CaseQuery{
+		{Kind: q.Kind, Status: q.Status},
+		{taskBox: true, Kind: "wish_comment", Status: q.Status},
+		{taskBox: true, Kind: q.Kind, Status: "human_required"},
+		{taskBox: true, Kind: "task_box_wish", Status: q.Status},
+	} {
+		other.Cursor = cursor
+		if _, _, err := s.caseAfter(actor, other); err == nil {
+			t.Fatalf("游标跨域 %+v", other)
+		}
+	}
+	for _, kind := range []string{"", "message", "story", "application"} {
+		if _, err := normalizeCaseQuery(CaseQuery{Kind: kind, Status: "processing"}); err == nil {
+			t.Fatalf("越界进度类型 %q", kind)
+		}
+	}
+}

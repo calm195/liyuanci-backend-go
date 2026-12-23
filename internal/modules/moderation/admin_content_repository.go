@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
 )
 
 func (s *AdminContent) summaries(db *gorm.DB, now time.Time) (q *gorm.DB, table, state string) {
@@ -14,12 +15,15 @@ func (s *AdminContent) summaries(db *gorm.DB, now time.Time) (q *gorm.DB, table,
 		table = "public.wishes"
 		state = "CASE WHEN c.state='published' AND c.expires_at<=? THEN 'expired' ELSE c.state END"
 		q = db.Table(table+" AS c").Select(
-			"c.id,c.created_at,c.published_at,c.operational_hidden AS hidden,c.visibility_revision,("+state+") AS state,"+
+			"c.id,c.task_box_event_id,c.created_at,c.published_at,c.operational_hidden AS hidden,c.visibility_revision,("+state+") AS state,"+
 				"requester.nickname AS requester,COALESCE(helper.nickname,'') AS helper,m.started_at AS matched_at", now).
 			Joins("JOIN public.accounts requester ON requester.id=c.owner_id AND requester.lifecycle='active'").
 			Joins("LEFT JOIN public.matches m ON m.wish_id=c.id AND m.status='current'").
 			Joins("LEFT JOIN public.accounts helper ON helper.id=m.helper_id AND helper.lifecycle='active'").
 			Where("c.draft_deleted_at IS NULL")
+		if !wish.TaskBoxSupported(db.Statement.Context) {
+			q = q.Where("c.task_box_event_id IS NULL")
+		}
 	} else {
 		table = "public.whisper_posts"
 		state = `CASE
