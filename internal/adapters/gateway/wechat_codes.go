@@ -30,6 +30,7 @@ type wechatCodeTokens struct {
 	value      string
 	expiresAt  time.Time
 	retryAfter time.Time
+	brand      map[string][]byte
 	refreshing chan struct{}
 }
 
@@ -48,9 +49,33 @@ func (w *WeChat) MiniappCode(ctx context.Context, page, scene, env string) (out 
 	}()
 	_, sceneErr := hex.DecodeString(scene)
 	if len(scene) != 32 || sceneErr != nil ||
-		(page != "pages/wish-detail/index" && page != "pages/stories/index" && page != "pages/whispers/detail") ||
+		(page != "pages/wish-detail/index" && page != "pages/stories/index" && page != "pages/whispers/detail" &&
+			page != "pages/index/index" && page != "pages/guides/detail") ||
 		(env != "develop" && env != "trial" && env != "release") {
 		return nil, command.ErrInvalid
+	}
+	// 品牌码与当前供应商实例及环境绑定，不能缓存内容码或授权结果。
+	if page == "pages/index/index" {
+		if scene != "77000000000040008000000000000002" {
+			return nil, command.ErrInvalid
+		}
+		cache := &w.codeTokens
+		cache.mu.Lock()
+		saved := bytes.Clone(cache.brand[env])
+		cache.mu.Unlock()
+		if len(saved) > 0 {
+			return saved, nil
+		}
+		defer func() {
+			if err == nil && len(out) > 0 {
+				cache.mu.Lock()
+				defer cache.mu.Unlock()
+				if cache.brand == nil {
+					cache.brand = make(map[string][]byte)
+				}
+				cache.brand[env] = bytes.Clone(out)
+			}
+		}()
 	}
 	// 高峰时快速失败，避免为供应商调用积压过多在途请求。
 	select {
