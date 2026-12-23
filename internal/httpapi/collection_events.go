@@ -26,6 +26,7 @@ func RegisterCollectionEvents(router *gin.Engine, service *collectionevent.Servi
 		feedbackResult(c, http.StatusOK, out, err)
 	})
 	registerPublicBannerMedia(g, service)
+	registerShareConfig(g, service)
 	readPublicEvent := func(c *gin.Context) {
 		out, err := service.PublicEvent(c.Request.Context(), c.Param("id"))
 		feedbackResult(c, http.StatusOK, out, err)

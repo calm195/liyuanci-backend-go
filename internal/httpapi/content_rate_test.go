@@ -26,6 +26,7 @@ func TestContentRateSubjectsAndFailurePolicy(t *testing.T) {
 		status                             int
 	}{
 		{"anonymous", "GET", "/api/v1/wishes", "", "ip:192.0.2.1", true, false, 204},
+		{"anonymous share link", "GET", "/api/v1/share-links/ref", "", "ip:192.0.2.1", false, false, 429},
 		{"invalid token uses peer", "GET", "/api/v1/wishes", "invalid", "ip:192.0.2.1", false, false, 429},
 		{"account", "GET", "/api/v1/wishes", "valid", "account:student", false, false, 429},
 		{"read fail open", "GET", "/api/v1/wishes", "valid", "account:student", false, true, 204},
@@ -57,6 +58,7 @@ func TestContentRateSubjectsAndFailurePolicy(t *testing.T) {
 			}, time.Minute))
 			handler := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 			router.GET("/api/v1/wishes", handler)
+			router.GET("/api/v1/share-links/:ref", handler)
 			router.POST("/api/v1/admin/content/wishes/:id/export", handler)
 			router.GET("/api/v1/me/wishes", handler)
 			req := httptest.NewRequest(test.method, test.path, nil)

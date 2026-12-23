@@ -9,6 +9,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/adapters/redis/whisperrate"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/modules/collectionevent"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/publishingpolicy"
@@ -19,6 +20,7 @@ import (
 
 // whisperServices 持有树洞与配套治理服务，借用运行资源，不关闭连接或启动扫描。
 type whisperServices struct {
+	shareReader                      *collectionevent.Service
 	publishingPolicy                 *publishingpolicy.Service
 	runtime                          *apiRuntime
 	service                          *whisper.Service

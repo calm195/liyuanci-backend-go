@@ -362,6 +362,8 @@ func adminError(c *gin.Context, err error) {
 		status, code = 409, "MODE_UNAVAILABLE"
 	case errors.Is(err, command.ErrNotFound):
 		status, code = 404, "NOT_FOUND"
+	case errors.Is(err, command.ErrPosterDisabled):
+		status, code = 409, "SHARE_POSTER_DISABLED"
 	case errors.Is(err, command.ErrVersionConflict):
 		status, code = 409, "VERSION_CONFLICT"
 	case errors.Is(err, command.ErrActiveWishLimit):

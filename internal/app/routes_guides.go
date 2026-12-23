@@ -28,6 +28,9 @@ func (s *serviceSet) registerGuides(router *gin.Engine, d ServiceDependencies, c
 	if err != nil {
 		return err
 	}
+	if s.wishes != nil {
+		s.wishes.SetGuideRevision(service.ShareRevision)
+	}
 	httpapi.RegisterGuides(router, service)
 	httpapi.RegisterGuideInteractions(router, service)
 	return nil

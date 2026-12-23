@@ -143,8 +143,25 @@ func (r *runtimeResources) check(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
-// apiContentSchema 仅对提供公开素材与投稿二维码的 API 检查其数据库依赖。
+// shareSchema 在对外提供分享配置和取码前检查线上指针，未发布时允许内置版。
+func shareSchema(ctx context.Context, db *gorm.DB) error {
+	var ready bool
+	err := db.WithContext(ctx).Raw(`SELECT EXISTS (
+		SELECT 1 FROM public.share_config_state s
+		LEFT JOIN public.share_config_releases r ON r.revision = s.live_revision
+		WHERE s.live_revision IS NULL OR r.schema_version = 1
+	)`).Scan(&ready).Error
+	if err != nil || !ready {
+		return command.ErrUnavailable
+	}
+	return nil
+}
+
+// apiContentSchema 仅对提供公开素材、分享和投稿二维码的 API 检查其数据库依赖。
 func apiContentSchema(ctx context.Context, db *gorm.DB) error {
+	if err := shareSchema(ctx, db); err != nil {
+		return err
+	}
 	if err := learningSchema(ctx, db); err != nil {
 		return err
 	}

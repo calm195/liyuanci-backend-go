@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"net/url"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,14 +15,17 @@ func RegisterWhisperShareCode(router *gin.Engine, service *whisper.Service) {
 		if !ok {
 			return
 		}
-		query, err := url.ParseQuery(c.Request.URL.RawQuery)
-		if err != nil || len(query) != 1 || len(query["env_version"]) != 1 {
-			returnInvalid(c)
+		ctx, env, ok := posterRequest(c, "whisper")
+		if !ok {
 			return
 		}
-		code, err := service.ShareCode(c.Request.Context(), token, c.GetString("request_id"), c.Param("post_id"), query.Get("env_version"))
+		code, err := service.ShareCode(ctx, token, c.GetString("request_id"), c.Param("post_id"), env)
 		if err != nil {
 			whisperError(c, err)
+			return
+		}
+		if len(c.Request.Header.Values("X-Share-Config-Revision")) == 0 {
+			adminResult(c, http.StatusOK, gin.H{"image_base64": code.Image, "content_version": code.ContentVersion})
 			return
 		}
 		adminResult(c, http.StatusOK, code)

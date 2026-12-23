@@ -51,8 +51,8 @@ func checkWeChatTextChunks(ctx context.Context, client *gateway.WeChat, openID s
 	return review
 }
 
-// configurePublicText 为开发环境独立注册的悄悄话路由使用同一小程序凭据。
-func (a *WhisperAPI) configurePublicText(appID, secret string) error {
+// configureWeChat 让独立悄悄话路由的内容审核与海报取码使用同一小程序凭据。
+func (a *WhisperAPI) configureWeChat(appID, secret string, public *PublicContentOptions) error {
 	if appID == "" && secret == "" {
 		return nil
 	}
@@ -67,6 +67,9 @@ func (a *WhisperAPI) configurePublicText(appID, secret string) error {
 		return nil
 	})
 	a.services.setPublicTextCheck(wechatPublicText(r.codec, wechat))
+	if public.shareCodes == nil {
+		public.shareCodes = wechat
+	}
 	return nil
 }
 

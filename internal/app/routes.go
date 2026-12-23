@@ -95,6 +95,9 @@ func newServiceRouter(d ServiceDependencies, cfg ServiceConfig, middleware ...gi
 		}
 		httpapi.RegisterWishSupport(router, s.wishes.SetSupport)
 		httpapi.RegisterWishComments(router, s.wishes)
+		if s.collectionEvents != nil {
+			httpapi.RegisterPublicShareCodes(router, s.wishes, cfg.GuideSubmissionsPaused != nil)
+		}
 		httpapi.RegisterTaskBox(router, s.wishes)
 		httpapi.RegisterCommentIdentities(router, s.wishes)
 		if e = httpapi.RegisterWishes(router, s.wishes); e != nil {

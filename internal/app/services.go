@@ -186,6 +186,7 @@ func buildServices(d ServiceDependencies, cfg ServiceConfig) (out *serviceSet, e
 			return nil, err
 		}
 		out.collectionEvents.SetBannerMedia(d.Objects, d.Scanner)
+		out.collectionEvents.SetShareWordlistCheck(new(moderation.ActivityTextChecker).ScanReview)
 	}
 	return out, nil
 }

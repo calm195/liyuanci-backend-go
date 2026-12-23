@@ -77,6 +77,9 @@ func (a *whisperServices) register(router *gin.Engine) (err error) {
 		return data, nil
 	})
 	httpapi.RegisterWhisperShareCode(router, a.service)
+	if a.shareReader != nil && !exists("GET", "/api/v1/share-config") {
+		httpapi.RegisterPublicShareConfig(router.Group("/api/v1"), a.shareReader)
+	}
 	if !exists("GET", "/api/v1/content-publishing-policy") {
 		if err = httpapi.RegisterContentPublishingPolicy(router, a.publishingPolicy); err != nil {
 			return
