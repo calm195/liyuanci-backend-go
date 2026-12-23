@@ -71,6 +71,51 @@ Go进程通过 `config.Load` 一次读取统一配置快照，装配时只投影
 
 `content.cachettl` 默认 45 秒。API 启动后异步预热，周期补齐热点与默认公开列表的排序候选。Redis 只存定位与排序字段，正文、评论、匿名身份和可见性仍以 PostgreSQL 当前状态为准。
 
+## 列表、审核及只读观测
+
+先应用 [任务盒重试列迁移](internal/migration/sql/0078_screen_retry.up.sql)，再切换依赖这些列的 API 和内容进程。缺列时就绪或启动检查拒绝放行。普通启动不执行迁移。回切本版开关保留表结构、重试和回执，旧制品忽略退避状态，回切旧制品前必须先停相应扫描并核对异常项。
+
+按原 YAML 层级覆盖下列字段。每次只调整一个职责，重启对应进程并核对完成日志和积压。配置示例只列出字段位置，合并时保留同层原有项目。
+
+| YAML 路径 | 公共值 | 作用 |
+| --- | --- | --- |
+| `business.runtime.tasks.observequeues` | `false` | 选定一台内容进程每 15 秒按数据库时钟采样，超时 2 秒。多副本只在一台的私有 YAML 开启 |
+| `business.runtime.tasks.reviewbatch`、`boxbatch` | 各 `1` | 普通审核、任务盒筛查分别控制。`0` 或 `1` 每轮单条，`2–64` 连续串行，本机对照用 `8`。单批 250 ms 后不再启动下一条，达限让出最多 20 ms。未推进或失败仍等原扫描间隔 |
+| `content.batchwishes`、`content.batchstories` | 各 `false` | 依次控制公开心愿及故事列表 |
+| `content.batchapplications`、`content.batchown` | 各 `false` | 依次控制本人申请列表及本人心愿列表 |
+| `content.batchwhispers` | `false` | 只控制公开悄悄话列表 |
+
+**故障处置**　`queue_stats` 按 `Kind` 区分职责，`Due` 是可领取量，`Expired` 是过期租约，不能再与到期数相加。`Future`、`Leased`、`Waiting` 和 `Attention` 单列。`Oldest` 是按到期时刻及租约计算的秒数，`Age` 是到期记录中最老记录自创建以来的秒数。父屏障刚释放等时刻未持久化，结合下一次采样确认。`queue_error` 表示缺测。普通与树洞关怀分别按 `content_care`、`whisper_care` 统计，年龄起算于案件检测时刻。清理按 `delete_范围_阶段` 统计，`attention` 阶段仍按到期时间参与领取，另按账号与证据职责告警。先查 `process_stats` 的连接等待增量、内存和磁盘，再对照 `scan_result`、审核状态和消费回执。`http_request_completed` 用 `request_id` 和响应头 `X-Request-ID` 对应，`duration_us` 包含能力解析和最终写出。`candidate_cache` 报告命中、未命中、绕过、失效或异常，`content_rate` 单列限流。
+
+任务盒退避沿用 `business.runtime.tasks.consumer` 的重试延迟和次数。`screen_attention` 表示当前待审稿载荷校验未通过且达到上限。旧稿成功、改稿或撤回会清空对应重试元数据。出现多条解包失败先恢复共享密钥依赖，不要逐条重置。经授权恢复原始载荷后，审核岗位或超级管理员的内部 `BoxWrite` 命令 `retry_screen` 校验当前操作版本、正文代次、可解密性、原因及幂等键，在事务内记录加密审计并重新排队。没有新增公网接口或后台按钮。不得直接修改为通过、将隔离稿转为普通稿或通过替换正文绕过重审。
+
+**本地告警**　把同一环境的实时 Zap JSON 行输入 `python3 -B scripts/monitor.py`，保留标准输出供宿主采集。脚本只识别已接入日志流的服务，按收到事件的单调时钟工作。心跳缺失 90 秒、连续两次队列或连接池采样失败、采集流中断、处理失败、积压无推进、异常待办及门禁失败分别告警。列表按单调时钟整秒分桶，每分钟对最近 300 个秒桶复核一次。至少 100 条、连续两次超过 5% 的请求慢于 100 ms 或失败时预警，等价于最近秩 P95 超限。缺测不能解除告警。连续两次正常后输出恢复。每 30 秒按扫描职责输出结果计数、耗时合计及距上次推进时间。未接入外部通知，日志流整体断开或脚本退出需由宿主另行监测。
+
+## 候选、存储和发布前检查
+
+以下选项仅在环境覆盖 YAML 中按职责逐项试用。改动后重启对应进程，配置恢复到表中默认值即可回切。上线前仍需按原流程完成数据库、权限、备份及停机检查。
+
+| 路径 | 默认 | 影响范围及回切 |
+| --- | --- | --- |
+| `content.wishcandidates` | `false` | 完整 API、开发组合及内容 worker 配套启用。按环境和三种客户端能力隔离心愿时间序首页的候选。先启用失效通知，再切读。回切时先停新读，保留通知至少一个 TTL，禁止清库 |
+| `business.runtime.tasks.boxrulecache` | `false` | 内容 worker 复用四个生效版本的匹配器，发布或回滚后重新装载。缺少生效版本时停止该次筛查，排查共享依赖 |
+| `database.reuseapipool` | `false` | 仅完整业务 API 跳过宿主重复数据库池。保留业务就绪与 Redis 探活。关闭前重新核算额外池的连接预算 |
+| `business.runtime.tasks.journalsnapshot` | `false` | 完整核验时复用加密快照，代次变化最多重试一轮。追加、确认、重放和文件格式不变。不能证明副本最新时保持隔离 |
+| `content.batchboxreviews` | `false` | 后台任务盒复核总数及列表一起切换。题面失效时从完整资格集合重新定位页面 |
+| `content.batchadminsearch` | `false` | 只在后台心愿关键词搜索时按批次加载公开资格，不更改原搜索谓词 |
+| `content.imageworkers` | `1` | 心愿和悄悄话共用，允许 1 或 2。攻略使用单独预算。双名额需要先验证内存余量和混合流量 |
+
+心愿周榜保持实时查询且不再预热。启动预热在四分之一个 TTL 内错开，随后每半个 TTL 刷新。`candidate_group` 仅记录 `time-legacy`、`time-box`、`time-box-v2` 或空值。只对有分组的前台请求统计 `candidate_cache=hit`。缓存损坏、错误或超时按原授权回源。公开候选变化时按代次和读取时的旧值原子回填，个人屏蔽不会覆盖共享候选或延长其有效期。异步审核失效通知失败时其他进程可能持续收到旧候选，最长受原 TTL 约束。发布后必须立即可见的入口保持关闭。
+
+按同一个 PostgreSQL 实例汇总唯一连接池，包括滚动发布重叠。离线示例 `python3 -B scripts/pool_budget.py --limit 100 --reserve 12 --other 8 --pool api:2:1:10 --pool card:1:0:10 --pool content:1:0:10 --pool whispers:1:0:10 --pool account:1:0:10 --pool evidence:1:0:10`。每项依次是职责、常驻副本、额外重叠副本和每池最大连接数。示例按复用模式恰好用满，未复用时另加 `--pool host:2:1:10` 将超限。其他应用、备份和迁移一并纳入 `--other`。退出码 1 表示超预算，2 表示输入无效。结合 `process_stats` 的实际占用、等待增量和连接拒绝率判断。
+
+删除主账本硬上限仍为 32 MiB。监控读取账号进程的 `journal_bytes`，60%、80%、90% 分级告警。连续八个日样本覆盖七天，净增长为正时按 30 天、14 天提前告警。`journal_state` 区分未配置、缺失、状态异常和非空普通文件，`present` 只表示文件存在，不证明内容有效。缺测中断连续恢复计数，趋势告警需重新取得完整日样本后复核。结合 `manifest_stats`、账本目录的 `host.journal_available_bytes`、`journal_access` 和 `recovery_gate` 复核。写入或恢复失败时保留门禁，禁止截断账本或删除历史清单。
+
+- `bin/migrate -config <私有覆盖文件> preflight` 以 15 秒只读事务检查目标库名、身份、迁移技术锁、恢复库、账本及支持版本的字段。同时核对技术账本所有权与 0077 升 0078 所需的任务盒表所有权。0078 重试列的类型、可空性、默认值、生成列和标识列属性由迁移及 API、筛查进程启动共同检查。输出包含制品和目录 SHA-256。退出 0 时仍要区分 `initialize`、`upgrade`、`current`。退出 2 表示阻断，3 表示未完成。`columns_checked=false` 时另核对对应历史版本。该命令不验证真实备份、执行全部 DDL 所需权限或迁移耗时。
+- 升级须另行授权，核对同一制品与目标、备份、锁影响、权限及初始化步骤后才可操作。`up` 前可传 `-expect-version 77` 让原技术锁内再次核对起始版本，0 仅用于无业务对象的初始化。显式传入负数或在其他操作传入预期版本均拒绝执行。预检不会触发升级或降级。回切先恢复旧行为，保留 0078 的重试记录。
+- `bin/migrate -config <私有覆盖文件> inventory-storage` 在限时只读快照内输出五类图片的聚合。`total_relation_bytes` 已含表、大字段及索引。有效载荷、对象引用和回退 PNG 分开解读，不将引用当作 COS 实际字节。用同条件相隔 30 日的两次采样计算净变化。原 `inventory-images` 继续用于受控环境的逐对象核验。
+- `go test ./internal/app -run '^TestPackageBoundaries$' -count=1 -v` 按生产文件列出依赖和数据访问调用点。`access` 只表明存在同名调用，需人工核实具体接收者、事务及授权。
+
 ## 后台账号口令
 
 在私有环境 YAML 的 `business` 下配置两个至少 12 字符的独立单行口令：
@@ -163,7 +208,9 @@ make wordlists                              # API运行时显式发布词库
 
 ## 验证边界
 
-`make integration` 使用本轮临时原生PG/Redis，执行19类专项、40个必需顶层用例，覆盖单账号完整业务、岗位权限、持久任务、删除和重启恢复；微信与供应商使用合成适配。普通 `make check` 不能替代显式集成，目标机启停、真实供应商、手机、容量、灾备和正式告警须分别验收。
+`make integration` 使用本轮临时原生PG/Redis，默认执行 42 类专项、87 个必需顶层用例，覆盖单账号完整业务、岗位权限、持久任务、删除和重启恢复；微信与供应商使用合成适配。普通 `make check` 不能替代显式集成，目标机启停、真实供应商、手机、容量、灾备和正式告警须分别验收。
+
+`make integration INTEGRATION_SUITE=review_perf`、`queue_perf` 和 `list_perf` 可单独复测。另行执行 `telemetry_perf` 的三轮开销对照、`review_soak` 的 30 分钟持续送审与 5 分钟暂停恢复、`task_box_clients` 的客户端联调，以及 `python3 -B scripts/integration.py --suite preview_shutdown --preview-nginx 本机二进制绝对路径` 的代理停机演练。独立运行计时组，竞态检测结果不用于耗时判定。
 
 历史环境清理与部署记录见[后端现状](../docs/development/backend/README.md)。当前操作前核对私有配置、数据库版本、主密钥和删除账本，不把历史清空开发库或删除旧资源的授权当作本次授权；配置检查不会创建数据库、重置数据或更换密钥。
 
