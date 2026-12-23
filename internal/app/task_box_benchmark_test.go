@@ -36,11 +36,19 @@ func (f boxFixture) perfWrite(t *testing.T, token, method, path, body string, wa
 
 func preparePerfBox(t *testing.T, f *boxFixture) (string, []string) {
 	t.Helper()
+	event, ids := prepareQueuedBox(t, f, perfBoxSize, 8*time.Second)
+	f.screen(t)
+	slices.Sort(ids)
+	return event, ids
+}
+
+func prepareQueuedBox(t *testing.T, f *boxFixture, size int, wait time.Duration) (string, []string) {
+	t.Helper()
 	now := time.Now().UTC()
 	config := fmt.Sprintf(`{
 		"name":"冬日","description":"本地观测","category":"任务盒","tag":"#冬日","kinds":["运动"],
 		"starts_at":%q,"opens_at":%q
-	}`, now.Add(-time.Hour).Format(time.RFC3339), now.Add(8*time.Second).Format(time.RFC3339Nano))
+	}`, now.Add(-time.Hour).Format(time.RFC3339), now.Add(wait).Format(time.RFC3339Nano))
 	event := f.perfWrite(t, f.admin, http.MethodPost, "admin/task-box-events", config, http.StatusOK)
 	f.perfWrite(t, f.admin, http.MethodPut, "admin/task-box-events/"+event+"/enabled",
 		`{"enabled":true,"expected_version":1}`, http.StatusOK)
@@ -55,7 +63,7 @@ func preparePerfBox(t *testing.T, f *boxFixture) (string, []string) {
 	body := fmt.Sprintf(`{
 		"kind":"运动","body":"去操场","expected_post_version":%d,"expected_task_box_event_version":2
 	}`, current.Version)
-	ids := make([]string, perfBoxSize)
+	ids := make([]string, size)
 	sender := f.student
 	for i := range ids {
 		if i > 0 && i%2 == 0 {
@@ -63,9 +71,6 @@ func preparePerfBox(t *testing.T, f *boxFixture) (string, []string) {
 		}
 		ids[i] = f.perfWrite(t, sender, http.MethodPost, "wishes/"+f.wish+"/task-box-tasks", confirmedBoxTask(body), http.StatusAccepted)
 	}
-	f.screen(t)
-	// 提前通过的任务具有同一个公开时间，次序必须由 ID 稳定决定。
-	slices.Sort(ids)
 	return event, ids
 }
 

@@ -86,6 +86,13 @@ func TestPostgresLearningSchemaReadiness(t *testing.T) {
 		}
 	}
 	ready(http.StatusOK)
+	rollbackFrom(78)
+	ready(http.StatusServiceUnavailable)
+	if err := RunContentWorker(ctx, "integration", settings, ContentWorkerConfig{Check: true}, log); !errors.Is(err, command.ErrUnavailable) {
+		t.Fatal("缺少任务盒重试列时内容进程应拒绝启动", err)
+	}
+	must(migration.RunApplication(ctx, db, log, "up"))
+	ready(http.StatusOK)
 	rollbackFrom(77)
 	ready(http.StatusServiceUnavailable)
 	if _, _, err := OpenDevelopment(ctx, "integration", settings, client, log, additionalReady); !errors.Is(err, command.ErrUnavailable) {

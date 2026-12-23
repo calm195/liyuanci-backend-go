@@ -187,6 +187,10 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 		c.WeChatMedia = fixtureMediaConfig()
 	}
 	appDoc := businessDocument(c)
+	appDoc.Database.ReuseAPIPool = true
+	appDoc.Business.Runtime.Tasks.JournalSnapshot = true
+	appDoc.Business.Runtime.Tasks.BoxRuleCache = true
+	appDoc.Content.WishCandidates = true
 	appDoc.Server.Address = address
 	appDoc.Redis.Address, appDoc.Redis.Password = redisAddress, redisPassword
 	appDoc.Bootstrap.Login, appDoc.Bootstrap.WordlistsFile = "release-admin", words
@@ -195,6 +199,27 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 	resolved, e := config.Load(appPath)
 	must(e)
 	c = resolved.Business
+	// 同一制品在隔离库所有者、撤回账本权限与缺少配置时应返回不同退出码。
+	migrate := filepath.Join(filepath.Dir(serverBin), "migrate")
+	verifyPreflight := func(path string, code int, state, reason string) {
+		t.Helper()
+		call := exec.CommandContext(ctx, migrate, "-config", path, "preflight")
+		data, err := call.Output()
+		var report struct {
+			State, Reason string
+			Artifact      string `json:"artifact_sha256"`
+			Catalog       string `json:"catalog_sha256"`
+		}
+		if call.ProcessState == nil || call.ProcessState.ExitCode() != code || json.Unmarshal(data, &report) != nil ||
+			report.State != state || report.Reason != reason || code != 3 && (len(report.Artifact) != 64 || len(report.Catalog) != 64) || bytes.Contains(data, []byte(resolved.Database.Password)) {
+			t.Fatal("预检结果与目标状态不符", err, report.State, report.Reason)
+		}
+	}
+	verifyPreflight(appPath, 0, "current", "")
+	must(root.Exec("REVOKE INSERT ON public.schema_migrations FROM CURRENT_USER").Error)
+	verifyPreflight(appPath, 2, "blocked", "ledger_permissions")
+	must(root.Exec("GRANT INSERT ON public.schema_migrations TO CURRENT_USER").Error)
+	verifyPreflight(filepath.Join(dir, "missing.yaml"), 3, "incomplete", "configuration")
 	workerApp := func(kind string) string {
 		return write(kind+".yaml", map[string]any{"worker": map[string]any{"kind": kind}})
 	}
@@ -248,6 +273,7 @@ func testPostgresBusinessRuntime(t *testing.T, databaseTasks bool) {
 		}
 		t.Fatal("等待超时", name)
 	}
+	oneShot(migrate, true, "-config", appPath, "inventory-storage")
 	oneShot(workerBin, false, "-config", appPath, "-kind", "card", "-recover")
 	oneShot(workerBin, false, "-config", appPath, "-kind", "account", "-check", "-recover")
 	oneShot(workerBin, false, "-config", appPath, "-kind", "content", "-check", "-check-config")

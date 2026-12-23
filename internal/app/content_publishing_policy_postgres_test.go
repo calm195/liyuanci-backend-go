@@ -342,6 +342,16 @@ func TestPostgresContentPublishingPolicy(t *testing.T) {
 			})
 		})
 	})
+	summary, err := imageStorage(ctx, db)
+	must(err)
+	if len(summary) != 5 {
+		t.Fatal("存储盘点未覆盖五类图片")
+	}
+	for _, item := range summary {
+		if item.TotalBytes < item.IndexBytes || ((item.Kind == "wish" || item.Kind == "whisper") && (item.ObjectRefs == 0 || item.VariantRefs == 0)) {
+			t.Fatal("聚合数量或体积错误", item)
+		}
+	}
 	inventory, err := loadImageInventory(ctx, db)
 	must(err)
 	for _, id := range []string{wishImage.ID, postImage.ID} {

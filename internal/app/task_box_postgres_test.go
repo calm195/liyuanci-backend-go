@@ -412,6 +412,19 @@ func TestPostgresTaskBox(t *testing.T) {
 	if err := f.db.Take(&crisis, "source_entity_id=? AND content_type='task_box_task'", second).Error; err != nil {
 		t.Fatal(err)
 	}
+	queues, queueErr := readQueues(t.Context(), f.db)
+	if queueErr != nil {
+		t.Fatal(queueErr)
+	}
+	var careDue int64
+	for _, q := range queues {
+		if q.Kind == "content_care" {
+			careDue += q.Due
+		}
+	}
+	if careDue != 1 {
+		t.Fatalf("关怀待办数不符 %d", careDue)
+	}
 	if _, err := f.moderation.ActOnCrisis(context.Background(), f.super, uuid.NewString(), "", crisis.ID, moderation.CrisisCommand{ExpectedVersion: crisis.Version, Reason: "合成样例误报"}, true); err != nil {
 		t.Fatal(err)
 	}

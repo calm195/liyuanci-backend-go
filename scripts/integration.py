@@ -15,6 +15,14 @@ import yaml_settings as yamlio
 ROOT = Path(__file__).resolve().parents[1]
 # 固定包与必需用例，运行后逐项核验实际结果；不接受外部数据库地址。
 SUITES = {
+    'telemetry_perf': ('./internal/app', ('TestPostgresTelemetryPerformance',)),
+    'review_soak': ('./internal/app', ('TestPostgresReviewSoak',)),
+    'review_perf': ('./internal/app', ('TestPostgresReviewPerformance', 'TestPostgresReviewRecovery', 'TestPostgresReviewNeighbors')),
+    'candidate_cache': ('./internal/app', ('TestPostgresWishCandidates',)),
+    'admin_perf': ('./internal/app', ('TestPostgresAdminPerformance', 'TestPostgresAdminSearch')),
+    'index_plans': ('./internal/app', ('TestPostgresIndexPlans',)),
+    'queue_perf': ('./internal/app', ('TestPostgresQueuePerformance', 'TestPostgresBoxRules')),
+    'list_perf': ('./internal/app', ('TestPostgresListPerformance', 'TestPostgresListBoundaries', 'TestPostgresOwnerPageVisibility')),
     'task_box': ('./internal/app', ('TestPostgresBoxOwnerHistory', 'TestPostgresTaskBox', 'TestPostgresTaskBoxActivity', 'TestPostgresTaskBoxReviewSplit', 'TestPostgresTaskBoxPreview')),
     'task_box_clients': ('./internal/app', ('TestPostgresTaskBoxClients',)),
     'hashtags': ('./internal/app', ('TestPostgresHashtags', 'TestPostgresStructuredTopicIndex', 'TestPostgresPublicationMaterials')),
@@ -72,6 +80,7 @@ SUITES = {
         (
             'TestPostgresMigrations',
             'TestPostgresApplicationMigrations',
+            'TestPostgresPreflight',
             'TestPostgresSequentialVersions',
             'TestBusinessSchema',
             'TestRecoverySchema',
@@ -152,7 +161,7 @@ def run_suite(name, config, env):
     package, tests = SUITES[name]
     pattern = '^(' + '|'.join(tests) + ')$'
     result = subprocess.run(
-        ['go', 'test', package, '-count=1', '-timeout=8m', '-json', '-run', pattern,
+        ['go', 'test', package, '-count=1', '-timeout=40m' if name == 'review_soak' else '-timeout=8m', '-json', '-run', pattern,
         '-args', '-integration-config', str(config)],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
     )
@@ -335,7 +344,7 @@ def run(suite='all', preview_nginx=None):
                 values['preview_nginx_binary'] = str(preview_nginx)
             yamlio.write(config, values)
             # 同一临时集群内顺序执行，避免历史权限夹具并发修改集群级角色。
-            for name in (name for name in SUITES if name not in ('preview_shutdown', 'task_box_clients')) if suite == 'all' else (suite,):
+            for name in (name for name in SUITES if name not in ('preview_shutdown', 'task_box_clients', 'review_soak', 'telemetry_perf')) if suite == 'all' else (suite,):
                 print('运行原生集成：' + name, flush=True)
                 run_suite(name, config, env)
         finally:
@@ -354,7 +363,7 @@ def run(suite='all', preview_nginx=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', choices=('all', *SUITES), default='all', help='默认执行全部专项；实例和数据均为本轮临时创建')
+    parser.add_argument('--suite', choices=('all', *SUITES), default='all', help='默认跳过需独立环境的停机、客户端及长时负载专项；实例和数据均为本轮临时创建')
     parser.add_argument('--preview-nginx', type=Path, help='停机演练使用的本机 Nginx 二进制')
     args = parser.parse_args()
     try:

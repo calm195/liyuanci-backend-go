@@ -195,7 +195,15 @@ func TestPostgresTaskBoxPreview(t *testing.T) {
 	}
 	write(f.student, "PUT", private, edit, key, 409)
 	key = uuid.NewString()
+	// 已修复但仍在退避中的旧稿不应阻止新稿重新筛查。
+	if e := f.db.Exec("UPDATE public.task_box_entries SET screen_attempts=1,screen_next_at=clock_timestamp()+interval '1 hour' WHERE id=?", ids[0]).Error; e != nil {
+		t.Fatal(e)
+	}
 	write(f.student, "PUT", private, edit, key, 200)
+	var cleared bool
+	if e := f.db.Raw("SELECT screen_attempts=0 AND screen_next_at IS NULL AND NOT screen_attention FROM public.task_box_entries WHERE id=?", ids[0]).Scan(&cleared).Error; e != nil || !cleared {
+		t.Fatal("改稿未解除退避", e)
+	}
 	write(f.student, "PUT", private, edit, key, 200)
 	write(f.student, "PUT", private, edit, uuid.NewString(), 409)
 	if resolve(key)["version"] != float64(2) || read(f.student, private, 200)["body"] != "新稿" {

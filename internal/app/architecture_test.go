@@ -1,6 +1,7 @@
 package app
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -208,9 +209,13 @@ func TestPackageBoundaries(t *testing.T) {
 		if _, ok := allowedInternalImports[owner]; !ok {
 			t.Errorf("%s 的生产包未登记职责与依赖", relative)
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		positions := token.NewFileSet()
+		file, err := parser.ParseFile(positions, path, nil, 0)
 		if err != nil {
 			return err
+		}
+		if testing.Verbose() {
+			logDataAccess(t, relative, positions, file)
 		}
 		for _, spec := range file.Imports {
 			dependency, err := strconv.Unquote(spec.Path.Value)
@@ -224,6 +229,9 @@ func TestPackageBoundaries(t *testing.T) {
 				continue
 			}
 			target := strings.TrimPrefix(dependency, prefix)
+			if testing.Verbose() {
+				t.Logf("import %s -> %s", relative, target)
+			}
 			if !allowedInternalImport(owner, target) {
 				t.Errorf("%s 越过包边界导入 %s", relative, dependency)
 			}
@@ -250,6 +258,9 @@ func TestDependencyPolicy(t *testing.T) {
 		{"migration", "entity", true},
 		{"modules/wish", "migration", false},
 		{"modules/wish", "app", false},
+		{"modules/wish", "config", false},
+		{"modules/moderation", "app", false},
+		{"modules/moderation", "migration", false},
 		{"modules/wish", "httpapi", false},
 		{"modules/wish", "adapters/gateway", false},
 		{"modules/wish", "modules/chat", false},
@@ -343,6 +354,31 @@ func TestModuleClientBoundary(t *testing.T) {
 			if got := allowedFrameworkImport(tc.owner, tc.dependency); got != tc.allowed {
 				t.Fatalf("允许=%v，期望%v", got, tc.allowed)
 			}
+		})
+	}
+}
+
+// 只输出静态源码位置与操作名，不输出 SQL 文本和参数。清单用于人工审查事务和授权归属。
+func logDataAccess(t *testing.T, path string, positions *token.FileSet, file *ast.File) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch selector.Sel.Name {
+			case "Raw", "Exec", "Query", "QueryRow", "ExecContext", "QueryContext", "QueryRowContext", "Transaction", "Begin", "Commit", "Rollback":
+				t.Logf("access %s:%d %s %s", path, positions.Position(call.Pos()).Line, fn.Name.Name, selector.Sel.Name)
+			}
+			return true
 		})
 	}
 }
