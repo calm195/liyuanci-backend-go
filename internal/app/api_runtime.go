@@ -47,10 +47,10 @@ func openAPIRuntime(ctx context.Context, cfg RuntimeSettings, client redis.Unive
 			return nil, err
 		}
 	}
-	if err = checkDeletionRecovery(ctx, db, r.journal, "account"); err != nil {
+	if err = observeRecovery(ctx, db, r.journal, "account", log); err != nil {
 		return nil, err
 	}
-	if err = checkDeletionRecovery(ctx, db, r.journal, "evidence"); err != nil {
+	if err = observeRecovery(ctx, db, r.journal, "evidence", log); err != nil {
 		return nil, err
 	}
 	if err = client.Ping(ctx).Err(); err != nil {

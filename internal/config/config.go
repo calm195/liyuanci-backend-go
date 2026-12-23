@@ -59,6 +59,9 @@ func Load(path string) (Config, error) {
 	if c.Environment == "production" && c.Mode != "business" {
 		return c, fmt.Errorf("生产环境必须使用完整业务适配器")
 	}
+	if !c.Business.Runtime.Tasks.validBatch() {
+		return c, fmt.Errorf("审核扫描批次超出范围")
+	}
 	if err := c.Content.validate(); err != nil {
 		return c, err
 	}

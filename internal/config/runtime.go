@@ -38,6 +38,9 @@ func ValidateWhispers(cfg Runtime, environment string) (Runtime, error) {
 
 // validateRuntime 校验共享运行预算；只有完整业务宿主可申请生产启用树洞。
 func validateRuntime(cfg Runtime, environment string, business bool) (Runtime, error) {
+	if !cfg.Tasks.validBatch() {
+		return cfg, ErrInvalid
+	}
 	if cfg.DatabaseMaxOpen == 0 && cfg.DatabaseMaxIdle != 0 || cfg.DatabaseMaxOpen < 0 || cfg.DatabaseMaxOpen > 100 ||
 		cfg.DatabaseMaxIdle < 0 ||
 		cfg.DatabaseMaxIdle > cfg.DatabaseMaxOpen {
@@ -106,8 +109,14 @@ func validateRuntime(cfg Runtime, environment string, business bool) (Runtime, e
 // Tasks 保存持久任务的扫描、事务、分析和整次处理预算。
 // Consumer仅约束短事务，OperationTimeout还必须覆盖分析与结果提交阶段。
 type Tasks struct {
-	Consumer         Consumer
-	AnalysisTimeout  time.Duration
-	ScanInterval     time.Duration
-	OperationTimeout time.Duration
+	ObserveQueues, BoxRuleCache, JournalSnapshot bool
+	ReviewBatch, BoxBatch                        int
+	Consumer                                     Consumer
+	AnalysisTimeout                              time.Duration
+	ScanInterval                                 time.Duration
+	OperationTimeout                             time.Duration
+}
+
+func (t Tasks) validBatch() bool {
+	return t.ReviewBatch >= 0 && t.ReviewBatch <= 64 && t.BoxBatch >= 0 && t.BoxBatch <= 64
 }

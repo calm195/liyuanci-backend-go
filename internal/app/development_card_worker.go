@@ -10,6 +10,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentcard"
+	"github.com/calm195/liyuanci-backend-go/internal/platform"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -90,6 +91,8 @@ func runCardWorker(ctx context.Context, environment string, cfg DevelopmentSetti
 	if check {
 		return nil
 	}
+	defer platform.StartHeartbeat(ctx, logger, "business-card")()
+	defer startTelemetry(ctx, db, logger, "card", cfg.JournalFile, false)()
 	logger.Info("开发学生卡工作进程启动完成", zap.Bool("simulated", environment == "integration" && !cfg.Tencent.Enabled), zap.String("result", "success"))
 	// 每轮结束后等待，空队列和失败都不能形成热循环；工作失败由服务边界持久化和记录。
 	for ctx.Err() == nil {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/adapters/local"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
+	"github.com/calm195/liyuanci-backend-go/internal/migration"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/blockpolicy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
@@ -116,7 +117,7 @@ func openRuntimeResources(ctx context.Context, cfg RuntimeSettings, log *zap.Log
 	if e != nil {
 		return nil, e
 	}
-	r.journal, err = privacy.NewFileJournal(cfg.JournalFile, recovery, log)
+	r.journal, err = privacy.NewFileJournal(cfg.JournalFile, recovery, log, cfg.Tasks.JournalSnapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -157,8 +158,19 @@ func shareSchema(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+// screeningSchema 在处理任务盒写入或领取之前确认重试列存在，启动过程不执行迁移。
+func screeningSchema(ctx context.Context, db *gorm.DB) error {
+	if migration.CheckScreeningSchema(db.WithContext(ctx)) != nil {
+		return command.ErrUnavailable
+	}
+	return nil
+}
+
 // apiContentSchema 仅对提供公开素材、分享和投稿二维码的 API 检查其数据库依赖。
 func apiContentSchema(ctx context.Context, db *gorm.DB) error {
+	if err := screeningSchema(ctx, db); err != nil {
+		return err
+	}
 	if err := shareSchema(ctx, db); err != nil {
 		return err
 	}

@@ -4,9 +4,12 @@ import (
 	"context"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/calm195/liyuanci-backend-go/internal/adapters/redis/contentcache"
 	"github.com/calm195/liyuanci-backend-go/internal/config"
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/platform"
 )
@@ -60,7 +63,9 @@ func RunWorker(ctx context.Context, options WorkerOptions) (err error) {
 		if options.CheckConfig {
 			return nil
 		}
-		return RunBusinessWorker(ctx, settings, cfg.Environment, kind, options.Check, options.Recover, log)
+		notify, closeCache := wishNotifier(cfg, kind, options.Check, log)
+		defer closeCache()
+		return RunBusinessWorker(ctx, settings, cfg.Environment, kind, options.Check, options.Recover, log, notify)
 	}
 	// 树洞与删除职责复用相同装配，诊断必须在消费或恢复之前返回。
 	if (cfg.Mode == "whispers" || cfg.Mode == "development" && cfg.Whispers.Enabled) && (kind == "whispers" || kind == "account" || kind == "evidence") {
@@ -96,10 +101,30 @@ func RunWorker(ctx context.Context, options WorkerOptions) (err error) {
 	case "card":
 		return runCardWorker(ctx, cfg.Environment, development, log, options.Check)
 	case "content":
+		notify, closeCache := wishNotifier(cfg, kind, options.Check, log)
+		defer closeCache()
+		content.wishChanged = notify
 		return RunContentWorker(ctx, cfg.Environment, development, content, log)
 	default:
 		return RunPrivacyWorker(ctx, cfg.Environment, development, kind, log, options.Check, options.Recover)
 	}
+}
+
+// 失效通知只在内容进程启用。Redis 不可用不能阻塞已提交的审核决定。
+func wishNotifier(c config.Config, kind string, check bool, log *zap.Logger) (func(context.Context), func()) {
+	if check || kind != "content" || !c.Content.WishCandidates {
+		return nil, func() {}
+	}
+	client := redis.NewClient(&redis.Options{
+		Addr: c.Redis.Address, Username: c.Redis.Username, Password: c.Redis.Password, DB: c.Redis.DB,
+		ContextTimeoutEnabled: true, MaxRetries: -1, DialTimeout: 50 * time.Millisecond, ReadTimeout: 50 * time.Millisecond, WriteTimeout: 50 * time.Millisecond,
+	})
+	cache := contentcache.NewPublic(client, c.Content.CacheTTL, c.Environment, true, log)
+	return func(ctx context.Context) {
+		bounded, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer stop()
+		cache.Invalidate(bounded, contentquery.WishListKey)
+	}, func() { _ = client.Close() }
 }
 
 // validateWorkerOptions 先拒绝歧义组合，防止检查请求意外触发恢复或消费。

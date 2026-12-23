@@ -15,7 +15,15 @@ type ContentImageBudget struct {
 
 // NewContentImageBudget 建立一个供心愿和悄悄话共用的处理名额。
 func NewContentImageBudget() *ContentImageBudget {
-	return &ContentImageBudget{slot: make(chan struct{}, 1)}
+	return NewSharedBudget(1)
+}
+
+// NewSharedBudget 仅允许显式选择双名额，未装配的服务继续使用单名额。
+func NewSharedBudget(slots int) *ContentImageBudget {
+	if slots != 2 {
+		slots = 1
+	}
+	return &ContentImageBudget{slot: make(chan struct{}, slots)}
 }
 
 // ContentImageTimings 记录一次上传的处理段耗时，无关阶段为零。

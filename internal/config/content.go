@@ -8,21 +8,26 @@ import (
 
 // Content 配置公开内容访问、后台导出和共享候选缓存的资源预算。
 type Content struct {
-	ReadLimit, ExportLimit int
-	Window, CacheTTL       time.Duration
-	TrustedProxies         []string
+	ImageWorkers                                                          int
+	BatchBoxReviews, BatchAdminSearch                                     bool
+	WishCandidates                                                        bool
+	BatchWishes, BatchStories, BatchOwn, BatchApplications, BatchWhispers bool
+	ReadLimit, ExportLimit                                                int
+	Window, CacheTTL                                                      time.Duration
+	TrustedProxies                                                        []string
 }
 
 // DefaultContent 返回已有环境可直接使用的保守默认值。
 func DefaultContent() Content {
 	return Content{
-		ReadLimit: 120, ExportLimit: 12,
+		ImageWorkers: 1,
+		ReadLimit:    120, ExportLimit: 12,
 		Window: time.Minute, CacheTTL: 45 * time.Second,
 	}
 }
 
 func (c Content) validate() error {
-	if c.ReadLimit < 1 || c.ExportLimit < 1 ||
+	if c.ImageWorkers < 1 || c.ImageWorkers > 2 || c.ReadLimit < 1 || c.ExportLimit < 1 ||
 		c.Window < time.Second || c.Window > time.Hour ||
 		c.CacheTTL < 5*time.Second || c.CacheTTL > 5*time.Minute {
 		return errors.New("内容接口限流或缓存预算无效")

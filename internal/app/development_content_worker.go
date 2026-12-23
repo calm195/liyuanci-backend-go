@@ -13,12 +13,14 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/chat"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/matchmaking"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/moderation"
+	"github.com/calm195/liyuanci-backend-go/internal/platform"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
 // ContentWorkerConfig 控制开发内容进程的检查行为；原文复核策略固定由词库与人工审核决定。
 // 工作持久化在数据库，数据库和供应商不归调度器所有。
 type ContentWorkerConfig struct {
+	wishChanged func(context.Context)
 	// Check 只装配依赖，不启动任务消费者。
 	Check bool
 }
@@ -33,7 +35,7 @@ func ValidateContentWorker(environment string, cfg DevelopmentSettings) error {
 }
 
 // RunContentWorker 装配内容常驻进程；按词库筛选，命中/重审保留原文并强制人工复核。
-// 不发布规则、不迁移；词库缺失与分析故障由领域持久任务重试或转异常待办。
+// 不发布规则、不迁移。词库不可用时暂停推进，单条分析故障按持久任务重试。
 // 取消后先关闭调度并等待处理结束，再关闭池，保证在途事务不会使用已释放依赖。
 func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSettings, options ContentWorkerConfig, logger *zap.Logger) (err error) {
 	if logger == nil {
@@ -57,6 +59,9 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 			err = command.ErrUnavailable
 		}
 	}()
+	if err = screeningSchema(ctx, db); err != nil {
+		return err
+	}
 	codec, err := securedata.New(&local.IdentityKeys{WrapKey: cfg.WrapKey, LookupKey: cfg.LookupKey, Logger: logger}, logger)
 	if err != nil {
 		return err
@@ -67,16 +72,27 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		return err
 	}
 	analyzer := local.Analyzer{Logger: logger}
+	// 旧开发配置允许缺省，显式填写时与正式进程使用相同的单条操作和重试预算。
+	tasks := cfg.Tasks
+	if tasks.ScanInterval == 0 {
+		tasks.ScanInterval = time.Second
+	}
+	if tasks.OperationTimeout == 0 {
+		tasks.OperationTimeout = 20 * time.Second
+	}
+	if tasks.AnalysisTimeout == 0 {
+		tasks.AnalysisTimeout = 5 * time.Second
+	}
+	retry := durable.ConsumerConfig(tasks.Consumer)
+	if retry.Timeout == 0 {
+		retry = durable.ConsumerConfig{Timeout: 5 * time.Second, LockTimeout: time.Second, RetryDelay: time.Minute, MaxAttempts: 3}
+	}
 	scanner, err := moderation.NewWorker(db, logger, codec, analyzer, moderation.WorkerConfig{
-		TaskBox: command.TaskBoxPauses(cfg.TaskBox),
-		Care:    resources.Care,
-		Consumer: durable.ConsumerConfig{
-			Timeout:     5 * time.Second,
-			LockTimeout: time.Second,
-			RetryDelay:  time.Minute,
-			MaxAttempts: 3,
-		},
-		AnalysisTimeout: 5 * time.Second,
+		WishChanged:     options.wishChanged,
+		TaskBox:         command.TaskBoxPauses(cfg.TaskBox),
+		Care:            resources.Care,
+		Consumer:        retry,
+		AnalysisTimeout: tasks.AnalysisTimeout,
 		MessageAnalyzer: analyzer,
 	})
 	if err != nil {
@@ -85,7 +101,8 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	if options.Check {
 		return nil
 	}
-	runner, err := workrunner.OpenDatabase(ctx, scanner, logger, time.Second, 20*time.Second)
+	defer platform.StartHeartbeat(ctx, logger, "business-content")()
+	runner, err := workrunner.OpenBatch(ctx, scanner, logger.With(zap.String("scanner", "review")), tasks.ScanInterval, tasks.OperationTimeout, tasks.ReviewBatch)
 	if err != nil {
 		return err
 	}
@@ -98,22 +115,26 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 	if e != nil {
 		return e
 	}
-	autoRunner, e := workrunner.OpenDatabase(ctx, auto, logger, time.Second, 30*time.Second)
+	autoRunner, e := workrunner.OpenDatabase(ctx, auto, logger.With(zap.String("scanner", "pair")), time.Second, 30*time.Second)
 	if e != nil {
 		return e
 	}
 	defer autoRunner.Close()
-	boxRunner, e := workrunner.OpenDatabase(ctx, chat.TaskBoxNoticeWorker{DB: db, Paused: cfg.TaskBox.PauseNotices}, logger, time.Second, 20*time.Second)
+	boxRunner, e := workrunner.OpenDatabase(ctx, chat.TaskBoxNoticeWorker{DB: db, Paused: cfg.TaskBox.PauseNotices}, logger.With(zap.String("scanner", "notice")), time.Second, 20*time.Second)
 	if e != nil {
 		return e
 	}
 	defer boxRunner.Close()
 	screening := moderation.TaskBoxScreening{
+		Retry:  retry,
 		Pauses: command.TaskBoxPauses(cfg.TaskBox),
 		DB:     db,
 		Codec:  codec,
 	}
-	screenRunner, e := workrunner.OpenDatabase(ctx, screening, logger, time.Second, 20*time.Second)
+	if tasks.BoxRuleCache {
+		screening = screening.WithRuleCache(logger)
+	}
+	screenRunner, e := workrunner.OpenBatch(ctx, screening, logger.With(zap.String("scanner", "box")), tasks.ScanInterval, tasks.OperationTimeout, tasks.BoxBatch)
 	if e != nil {
 		return e
 	}
@@ -123,6 +144,7 @@ func RunContentWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		zap.Bool("manual_review", true),
 		zap.String("result", "success"),
 	)
+	defer startTelemetry(ctx, db, logger, "content", cfg.JournalFile, cfg.Tasks.ObserveQueues)()
 	<-ctx.Done()
 	return nil
 }

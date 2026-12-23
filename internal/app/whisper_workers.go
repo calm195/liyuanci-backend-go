@@ -13,6 +13,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/whisper"
+	"github.com/calm195/liyuanci-backend-go/internal/platform"
 )
 
 func runContentSettings(ctx context.Context, cfg RuntimeSettings, environment string, log *zap.Logger, check bool) (err error) {
@@ -38,7 +39,7 @@ func runContentSettings(ctx context.Context, cfg RuntimeSettings, environment st
 		return e
 	}
 	for _, scope := range []string{"account", "evidence"} {
-		if e = checkDeletionRecovery(startup, db, r.journal, scope); e != nil {
+		if e = observeRecovery(startup, db, r.journal, scope, log); e != nil {
 			return e
 		}
 	}
@@ -79,14 +80,16 @@ func runContentSettings(ctx context.Context, cfg RuntimeSettings, environment st
 			}
 		}
 	}()
-	for _, scanner := range []workrunner.Scanner{scanner, unlock} {
-		runner, e := workrunner.OpenDatabase(startup, scanner, log, cfg.Tasks.ScanInterval, cfg.Tasks.OperationTimeout)
+	for i, scanner := range []workrunner.Scanner{scanner, unlock} {
+		runner, e := workrunner.OpenDatabase(startup, scanner, log.With(zap.String("scanner", []string{"whispers", "capsule"}[i])), cfg.Tasks.ScanInterval, cfg.Tasks.OperationTimeout)
 		if e != nil {
 			return e
 		}
 		runners = append(runners, runner)
 	}
 	log.Info("树洞内容进程启动完成", zap.String("result", "success"), zap.String("resource_version", resources.Version))
+	defer platform.StartHeartbeat(ctx, log, "business-whispers")()
+	defer startTelemetry(ctx, db, log, "whispers", cfg.JournalFile, false)()
 	<-ctx.Done()
 	return nil
 }
@@ -151,6 +154,8 @@ func runPrivacySettings(ctx context.Context, cfg RuntimeSettings, scope string, 
 		zap.String("result", "success"),
 	)
 	if !recoverOnly {
+		defer platform.StartHeartbeat(ctx, log, "business-"+scope)()
+		defer startTelemetry(ctx, db, log, scope, cfg.JournalFile, false)()
 		return service.Run(ctx, scope, cfg.Tasks.ScanInterval)
 	}
 	return recoverDeletion(ctx, service, db, r.journal, scope, cfg.Tasks.OperationTimeout)

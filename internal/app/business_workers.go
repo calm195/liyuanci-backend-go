@@ -35,7 +35,7 @@ func (s cardScan) ProcessNext(ctx context.Context) (durable.Consumption, error) 
 }
 
 // RunBusinessWorker 按进程独立装配正式扫描、审核/解锁或隐私任务，配置诊断不启动消费者。
-func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind string, check, recoverOnly bool, log *zap.Logger) (err error) {
+func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind string, check, recoverOnly bool, log *zap.Logger, notify func(context.Context)) (err error) {
 	if log == nil {
 		return command.ErrInvalid
 	}
@@ -79,6 +79,11 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 	if e != nil {
 		return e
 	}
+	if kind == "content" {
+		if e = screeningSchema(startup, db); e != nil {
+			return e
+		}
+	}
 	if e = businessSchema(startup, db); e != nil {
 		return e
 	}
@@ -86,7 +91,7 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 		return e
 	}
 	for _, scope := range []string{"account", "evidence"} {
-		if e = checkDeletionRecovery(startup, db, r.journal, scope); e != nil {
+		if e = observeRecovery(startup, db, r.journal, scope, log); e != nil {
 			return e
 		}
 	}
@@ -111,6 +116,7 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 			r.codec,
 			local.Analyzer{Logger: log},
 			moderation.WorkerConfig{
+				WishChanged:     notify,
 				TaskBox:         command.TaskBoxPauses(c.TaskBox),
 				Consumer:        durable.ConsumerConfig(c.Runtime.Tasks.Consumer),
 				AnalysisTimeout: c.Runtime.Tasks.AnalysisTimeout,
@@ -125,7 +131,11 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 	if check {
 		return nil
 	}
-	runner, e := workrunner.OpenDatabase(startup, scanner, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
+	batch := 1
+	if kind == "content" {
+		batch = c.Runtime.Tasks.ReviewBatch
+	}
+	runner, e := workrunner.OpenBatch(startup, scanner, log.With(zap.String("scanner", kind)), c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout, batch)
 	if e != nil {
 		return e
 	}
@@ -139,27 +149,32 @@ func RunBusinessWorker(ctx context.Context, c config.Business, environment, kind
 		if e != nil {
 			return e
 		}
-		autoRunner, e := workrunner.OpenDatabase(startup, auto, log, c.Runtime.Tasks.ScanInterval, max(c.Runtime.Tasks.OperationTimeout, 30*time.Second))
+		autoRunner, e := workrunner.OpenDatabase(startup, auto, log.With(zap.String("scanner", "pair")), c.Runtime.Tasks.ScanInterval, max(c.Runtime.Tasks.OperationTimeout, 30*time.Second))
 		if e != nil {
 			return e
 		}
 		defer autoRunner.Close()
-		boxRunner, e := workrunner.OpenDatabase(startup, chat.TaskBoxNoticeWorker{DB: db, Paused: c.TaskBox.PauseNotices}, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
+		boxRunner, e := workrunner.OpenDatabase(startup, chat.TaskBoxNoticeWorker{DB: db, Paused: c.TaskBox.PauseNotices}, log.With(zap.String("scanner", "notice")), c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
 		if e != nil {
 			return e
 		}
 		defer boxRunner.Close()
 		screening := moderation.TaskBoxScreening{
+			Retry:  durable.ConsumerConfig(c.Runtime.Tasks.Consumer),
 			Pauses: command.TaskBoxPauses(c.TaskBox),
 			DB:     db,
 			Codec:  r.codec,
 		}
-		screenRunner, e := workrunner.OpenDatabase(startup, screening, log, c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout)
+		if c.Runtime.Tasks.BoxRuleCache {
+			screening = screening.WithRuleCache(log)
+		}
+		screenRunner, e := workrunner.OpenBatch(startup, screening, log.With(zap.String("scanner", "box")), c.Runtime.Tasks.ScanInterval, c.Runtime.Tasks.OperationTimeout, c.Runtime.Tasks.BoxBatch)
 		if e != nil {
 			return e
 		}
 		defer screenRunner.Close()
 	}
+	defer startTelemetry(ctx, db, log, kind, c.Runtime.JournalFile, kind == "content" && c.Runtime.Tasks.ObserveQueues)()
 	stopHeartbeat := platform.StartHeartbeat(ctx, log, "business-"+kind)
 	defer stopHeartbeat()
 	log.Info("业务工作进程启动完成", zap.String("kind", kind), zap.String("result", "success"))

@@ -9,6 +9,7 @@ import (
 
 // Database 保存唯一数据库的分项配置；DSN 仅在加载后生成，不能从 YAML 设置。
 type Database struct {
+	ReuseAPIPool                       bool
 	Driver, Host, Name, User, Password string
 	Port                               int
 	SSLMode, TimeZone                  string

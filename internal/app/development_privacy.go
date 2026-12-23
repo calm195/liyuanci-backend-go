@@ -11,6 +11,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/privacy"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentauth"
+	"github.com/calm195/liyuanci-backend-go/internal/platform"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -28,7 +29,7 @@ func openDevelopmentJournal(ctx context.Context, cfg DevelopmentSettings, logger
 	if e != nil {
 		return nil, nil, e
 	}
-	journal, e := privacy.NewFileJournal(cfg.JournalFile, codec, logger)
+	journal, e := privacy.NewFileJournal(cfg.JournalFile, codec, logger, cfg.Tasks.JournalSnapshot)
 	return journal, func() {}, e
 }
 
@@ -112,5 +113,7 @@ func RunPrivacyWorker(ctx context.Context, environment string, cfg DevelopmentSe
 		zap.Bool("external_cleanup_configured", pcfg.AccountObjects != nil),
 		zap.String("result", "success"),
 	)
+	defer platform.StartHeartbeat(ctx, logger, "business-"+scope)()
+	defer startTelemetry(ctx, db, logger, scope, cfg.JournalFile, false)()
 	return s.Run(ctx, scope, time.Second)
 }

@@ -41,6 +41,8 @@ database:
   connecttimeout: 5s
   # 该连接池最大连接数；原生小规格实例建议2。
   maxopen: 10
+  # 完整业务模式只使用业务池，由业务就绪检查覆盖数据库与 Redis。
+  reuseapipool: false
   # 最大空闲连接数，不能大于maxopen。
   maxidle: 2
   # 连接复用寿命，默认30m。
@@ -65,6 +67,19 @@ bootstrap:
   wordlistsfile: wordlists.yaml
 # 内容读接口共享额度，后台导出独立计数；时间参数必须带单位。
 content:
+  # 列表批量读取按入口独立回切，关闭后使用逐条复核。
+  # 新版心愿时间序候选缓存。API 和内容进程同步使用该开关。
+  wishcandidates: false
+  batchwishes: false
+  batchstories: false
+  batchown: false
+  batchapplications: false
+  batchwhispers: false
+  # 心愿与悄悄话共享的图片处理名额，仅允许 1 或 2。
+  imageworkers: 1
+  # 后台任务盒审核计数和分页、心愿内容搜索分别启用。
+  batchboxreviews: false
+  batchadminsearch: false
   readlimit: 120
   exportlimit: 12
   window: 1m
@@ -129,6 +144,15 @@ business:
     tasks:
       # 任务扫描/调度间隔；带单位，例如1s。
       scaninterval: 1s
+      # 内容进程独立采集队列，可在小规格主机按需开启。
+      observequeues: false
+      # 按生效版本复用任务盒筛查词库。首次编译在领取事务外完成。
+      boxrulecache: false
+      # 完整恢复核验每轮使用一个加密快照，最终复核文件代次。
+      journalsnapshot: false
+      # 普通审核与任务盒每批上限分别配置。0 或 1 保留单次轮询，最大 64。
+      reviewbatch: 1
+      boxbatch: 1
       # 整次工作处理上限；给学生卡扫描租约之外的领取和调度留出时间。
       operationtimeout: 100s
       # 消费者事务和重试边界；失败任务仍受持久状态约束。

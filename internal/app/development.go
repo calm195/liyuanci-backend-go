@@ -29,6 +29,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentcard"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/verification"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 	"github.com/calm195/liyuanci-backend-go/internal/platform/securedata"
 )
 
@@ -39,6 +40,7 @@ const (
 
 // DevelopmentSettings 是统一业务配置向本地适配器投影的运行参数，不提供独立YAML入口。
 type DevelopmentSettings struct {
+	Tasks                                                                       config.Tasks
 	TaskBox                                                                     config.TaskBoxPauses
 	CollectionEvents                                                            collectionevent.Config
 	PauseGuideSubmissions, PauseCommunityVisibility                             bool
@@ -61,6 +63,7 @@ type DevelopmentSettings struct {
 func developmentSettings(app config.Config) (DevelopmentSettings, error) {
 	b, r := app.Business, app.Business.Runtime
 	cfg := DevelopmentSettings{
+		Tasks:                    r.Tasks,
 		TaskBox:                  b.TaskBox,
 		CollectionEvents:         collectionevent.Config{ExternalDomains: b.EventExternalDomains, PauseSubmissions: b.PauseEventSubmissions},
 		PauseGuideSubmissions:    b.PauseGuideSubmissions,
@@ -181,6 +184,9 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 		return nil, closeAll, e
 	}
 	closes = append(closes, closePool)
+	// 启动上下文有独立期限，运行期由 closeAll 在业务池之前停止采样。
+	stopStats := startTelemetry(context.WithoutCancel(ctx), database, logger, "development", cfg.JournalFile, false)
+	closes = append(closes, func() error { stopStats(); return nil })
 	if e = apiContentSchema(ctx, database); e != nil {
 		return nil, closeAll, e
 	}
@@ -264,7 +270,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 	})
 	// 恢复快照可能重新带回已确认删除的目标；两域重删完成前不能开放读取。
 	for _, scope := range []string{"account", "evidence"} {
-		if e = checkDeletionRecovery(ctx, database, deletionJournal, scope); e != nil {
+		if e = observeRecovery(ctx, database, deletionJournal, scope, logger); e != nil {
 			return nil, closeAll, e
 		}
 	}
@@ -280,7 +286,7 @@ func OpenDevelopment(ctx context.Context, environment string, cfg DevelopmentSet
 	if e != nil {
 		return nil, closeAll, e
 	}
-	publicContent := &PublicContentOptions{}
+	publicContent := &PublicContentOptions{imageBudget: imageinput.NewSharedBudget(contentCfg.ImageWorkers)}
 	if len(publicOptions) != 0 {
 		publicContent = publicOptions[0]
 		if publicContent != nil {

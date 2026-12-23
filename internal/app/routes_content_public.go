@@ -52,7 +52,9 @@ func (o *PublicContentOptions) attachWhisper(service *whisper.Service) {
 
 func (o *PublicContentOptions) register(router *gin.Engine, wishes *wish.Service, stories bool) error {
 	o.wishes = wishes
-	o.imageBudget = imageinput.NewContentImageBudget()
+	if o.imageBudget == nil {
+		o.imageBudget = imageinput.NewContentImageBudget()
+	}
 	wishes.SetImageBudget(o.imageBudget)
 	if o.whispers != nil {
 		o.whispers.SetPublicBlockSource(wishes.ResolveBlockSource)
@@ -111,12 +113,20 @@ func (o *PublicContentOptions) Warm(ctx context.Context) error {
 	ctx = contentquery.Refresh(ctx)
 	var failures []error
 	if o.wishes != nil {
-		_, err := o.wishes.List(ctx, "", wish.Query{Limit: 20})
-		failures = append(failures, err)
-		_, err = o.wishes.Weekly(ctx, "")
-		failures = append(failures, err)
+		if !command.TaskBoxReadsPaused(ctx) {
+			_, err := o.wishes.List(ctx, "", wish.Query{Limit: 20})
+			failures = append(failures, err)
+		}
+		// 心愿周榜必须实时反映支持数，没有候选写入，不参与预热。
+		if cache, ok := o.Cache.(contentquery.WishCache); ok && cache.WishCaching() && !command.TaskBoxReadsPaused(ctx) {
+			box := command.WithTaskBoxCapability(ctx, true)
+			for _, mode := range []context.Context{box, command.WithTaskBoxReadV2(box)} {
+				_, e := o.wishes.List(mode, "", wish.Query{Limit: 20})
+				failures = append(failures, e)
+			}
+		}
 		if o.stories {
-			_, err = o.wishes.Stories(ctx, "", "", 20)
+			_, err := o.wishes.Stories(ctx, "", "", 20)
 			failures = append(failures, err)
 		}
 	}

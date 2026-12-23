@@ -11,8 +11,11 @@ import (
 
 	"github.com/calm195/liyuanci-backend-go/internal/adapters/redis/contentcache"
 	"github.com/calm195/liyuanci-backend-go/internal/config"
+	"github.com/calm195/liyuanci-backend-go/internal/contentquery"
+	"github.com/calm195/liyuanci-backend-go/internal/execution/command"
 	"github.com/calm195/liyuanci-backend-go/internal/httpapi"
 	"github.com/calm195/liyuanci-backend-go/internal/platform"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // ServerOptions 由命令行入口传入，只描述宿主行为；配置仍只从显式YAML读取。
@@ -89,7 +92,12 @@ func RunServer(ctx context.Context, options ServerOptions) (err error) {
 	}
 	// 从这里开始获取运行资源；后注册的业务依赖先关闭，共享资源最后释放。
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	resources, err := platform.Open(startup, cfg)
+	host := cfg
+	if businessSettings != nil && cfg.Database.ReuseAPIPool {
+		// 完整业务模式使用 BusinessAPI.Ready 与业务池。其他模式保留独立探活。
+		host.Database.Driver = ""
+	}
+	resources, err := platform.Open(startup, host)
 	cancel()
 	if err != nil {
 		// 客户端错误可能包含凭据，因此这里只记录操作结果。
@@ -105,7 +113,7 @@ func RunServer(ctx context.Context, options ServerOptions) (err error) {
 	var businessAPI *BusinessAPI
 	var publicContent *PublicContentOptions
 	if development != nil || whisperSettings != nil {
-		publicContent = &PublicContentOptions{Cache: contentcache.New(resources.Redis, cfg.Content.CacheTTL)}
+		publicContent = &PublicContentOptions{imageBudget: imageinput.NewSharedBudget(cfg.Content.ImageWorkers), Cache: contentcache.NewPublic(resources.Redis, cfg.Content.CacheTTL, cfg.Environment, cfg.Content.WishCandidates, log)}
 	}
 	router := httpapi.New(log, func(ctx context.Context) error {
 		if whisperAPI != nil {
@@ -205,18 +213,47 @@ func RunServer(ctx context.Context, options ServerOptions) (err error) {
 		log.Info("业务依赖诊断完成", zap.String("result", "success"))
 		return nil
 	}
+	if resources.DB != nil {
+		defer startTelemetry(ctx, resources.DB, log, "host", "", false)()
+	}
+	if businessAPI != nil {
+		defer startTelemetry(ctx, businessAPI.runtime.database, log, "api", businessSettings.Runtime.JournalFile, false)()
+	}
+	if whisperAPI != nil {
+		defer startTelemetry(ctx, whisperAPI.runtime.database, log, "whisper_api", whisperSettings.JournalFile, false)()
+	}
 	if publicContent != nil {
-		stopWarm := startContentWarm(ctx, log, cfg.Content.CacheTTL, publicContent.Warm)
+		warmCtx := command.WithTaskBoxPauses(ctx, command.TaskBoxPauses(cfg.Business.TaskBox))
+		stopWarm := startContentWarm(warmCtx, log, cfg.Content.CacheTTL, publicContent.Warm)
 		defer stopWarm()
 	}
 	server := &http.Server{
 		Addr: cfg.Server.Address,
 		// 后台独立入口可用不等于学生认证/密钥已就绪，readyz仍按整体业务依赖失败关闭。
-		Handler:           router,
+		Handler:           listHandler(router, cfg.Content),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       cfg.Server.ReadTimeout,
 		WriteTimeout:      cfg.Server.WriteTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 	return serveHTTP(ctx, server, cfg.Server.ShutdownTimeout, log)
+}
+
+// 列表策略仅作用于约定的 GET 入口，详情、命令和未单独开启的后台调用沿用旧路径。
+func listHandler(next http.Handler, c config.Content) http.Handler {
+	enabled := map[string]bool{
+		"/api/v1/admin/task-box-reviews": c.BatchBoxReviews,
+		"/api/v1/admin/content/wishes":   c.BatchAdminSearch,
+		"/api/v1/wishes":                 c.BatchWishes,
+		"/api/v1/stories":                c.BatchStories,
+		"/api/v1/me/wishes":              c.BatchOwn,
+		"/api/v1/me/applications":        c.BatchApplications,
+		"/api/v1/whispers/posts":         c.BatchWhispers,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && enabled[r.URL.Path] {
+			r = r.WithContext(contentquery.WithBatch(r.Context()))
+		}
+		next.ServeHTTP(w, r)
+	})
 }

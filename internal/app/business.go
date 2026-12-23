@@ -29,6 +29,7 @@ import (
 	"github.com/calm195/liyuanci-backend-go/internal/modules/studentcard"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/verification"
 	"github.com/calm195/liyuanci-backend-go/internal/modules/wish"
+	"github.com/calm195/liyuanci-backend-go/internal/platform/imageinput"
 )
 
 // BusinessAPI 组合共享运行资源、树洞与完整业务服务；各岗位仍由领域授权隔离。
@@ -134,7 +135,7 @@ func OpenBusiness(ctx context.Context, cfg config.Business, environment string, 
 	econf := pconf
 	econf.Key = cfg.Runtime.EvidenceKey
 	contentCfg := contentSettings(contentOptions)
-	b.publicContent = &PublicContentOptions{Cache: contentcache.New(client, contentCfg.CacheTTL), shareCodes: exchange}
+	b.publicContent = &PublicContentOptions{imageBudget: imageinput.NewSharedBudget(contentCfg.ImageWorkers), Cache: contentcache.NewPublic(client, contentCfg.CacheTTL, environment, contentCfg.WishCandidates, log), shareCodes: exchange}
 	rate, e := contentRate(client, a.database, cfg.SessionKey, contentCfg)
 	if e != nil {
 		return nil, e
