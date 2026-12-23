@@ -22,6 +22,10 @@ const (
 	ManageHomeBanners = "banner_configuration"
 	// ManageCollectionEvents 授权编辑和发布征集活动。
 	ManageCollectionEvents = "activity_configuration"
+	// ManageShareConfiguration 授权查看发布历史、编辑和保存分享草稿。
+	ManageShareConfiguration = "share_configuration"
+	// ReadShareHistory 仅授权查阅已发布分享配置和发布历史。
+	ReadShareHistory = "share_history"
 )
 
 // CommunityPermissionsInput 携带完整权限集合和本轮账号版本。
@@ -32,7 +36,10 @@ type CommunityPermissionsInput struct {
 }
 
 func grantableCommunityPermission(permission string) bool {
-	return slices.Contains([]string{ManageGuideRecommendations, ManageHomeBanners, ManageCollectionEvents, "task_box_configuration", "task_box_history"}, permission)
+	return slices.Contains([]string{
+		ManageGuideRecommendations, ManageHomeBanners, ManageCollectionEvents,
+		"task_box_configuration", "task_box_history", ManageShareConfiguration, ReadShareHistory,
+	}, permission)
 }
 
 func readCommunityPermissions(ctx context.Context, db *gorm.DB, id string) ([]string, error) {

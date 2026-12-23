@@ -173,6 +173,7 @@ func businessModels() []any {
 		&entity.CommunityBannerAssetImage{},
 		&entity.CommunityHomeBanner{},
 		&entity.CommunityHomeHero{},
+		&entity.ShareConfigState{}, &entity.ShareConfigRelease{},
 		&entity.CollectionSubmission{},
 		&entity.CollectionSubmissionAction{},
 		&entity.CollectionConfigurationAction{},

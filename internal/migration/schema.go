@@ -92,6 +92,12 @@ func guardRollback(tx *gorm.DB) error {
 	for i, table := range tables {
 		quoted[i] = tx.Statement.Quote(clause.Table{Name: table})
 	}
+	// 发布表未授予整表更新权限。仅整体回退事务在排他锁前临时授权，成功即删表，失败随事务回滚。
+	if known["public.share_config_releases"] {
+		if err := tx.Exec("GRANT UPDATE ON public.share_config_releases TO CURRENT_USER").Error; err != nil {
+			return fmt.Errorf("回退分享发布表锁授权失败：%w", err)
+		}
+	}
 	if err := tx.Exec("LOCK TABLE " + strings.Join(quoted, ", ") + " IN ACCESS EXCLUSIVE MODE").Error; err != nil {
 		return fmt.Errorf("回退保护锁定失败：%w", err)
 	}
@@ -127,6 +133,8 @@ func guardRollback(tx *gorm.DB) error {
 			predicate = "version<>1 OR deleted OR id NOT IN ('59a00000-0000-4000-8000-000000000001','59a00000-0000-4000-8000-000000000002','59a00000-0000-4000-8000-000000000003')"
 		case "public.community_banner_asset_images":
 			predicate = "object_key IS NOT NULL OR id NOT IN ('pavilion','koi','home-hero-original')"
+		case "public.share_config_state":
+			predicate = "draft_version<>1 OR live_revision IS NOT NULL"
 		case "public.community_home_heroes":
 			predicate = "version<>1 OR image_asset_id IS NOT NULL"
 		case "public.anonymous_code_watermark":

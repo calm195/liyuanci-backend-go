@@ -831,6 +831,7 @@ BEGIN
         'collection_events', 'community_home_banners', 'collection_submissions',
         'community_banner_assets', 'community_banner_asset_images', 'community_home_heroes',
         'collection_submission_actions', 'collection_configuration_actions',
+        'share_config_state', 'share_config_releases',
         'community_guides', 'community_guide_attempts', 'community_guide_images',
         'community_guide_likes', 'community_guide_comments',
         'community_guide_recommendation_settings', 'community_guide_actions',
@@ -840,6 +841,14 @@ BEGIN
             EXECUTE format('ALTER TABLE public.%I OWNER TO liyuanci_migrator', relation);
         END IF;
     END LOOP;
+END $$;
+
+-- 取码只需要读取已发布配置，隔离账号不应取得草稿和发布权限。
+DO $$ BEGIN
+    IF to_regclass('public.share_config_state') IS NOT NULL THEN
+        GRANT SELECT (id,live_revision) ON public.share_config_state TO liyuanci_api;
+        GRANT SELECT (revision,config) ON public.share_config_releases TO liyuanci_api;
+    END IF;
 END $$;
 
 -- 隔离权限测试使用最小权限账号清理新增攻略和活动收件关系。
