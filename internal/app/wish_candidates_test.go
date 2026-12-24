@@ -109,18 +109,22 @@ func TestPostgresWishCandidates(t *testing.T) {
 		}
 		cache.Invalidate(base, contentquery.WishListKey)
 	}
+	const concurrency = 100
+	warmWishRedisPool(t, client, concurrency)
 	for round := range 3 {
 		for _, key := range []string{"time-legacy", "time-box", "time-box-v2"} {
-			cache.Invalidate(base, contentquery.WishListKey)
+			// 每轮复用真实 Redis，但隔离上一轮超时触发的进程内短暂绕过。
+			burst := contentcache.NewPublic(client, time.Minute, "integration", true, zap.NewNop())
+			burst.Invalidate(base, contentquery.WishListKey)
 			var wg sync.WaitGroup
 			start := make(chan struct{})
 			var cold, skipped atomic.Int64
-			for range 100 {
+			for range concurrency {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
 					<-start
-					local, done := cache.BeginWish(base, key, false)
+					local, done := burst.BeginWish(base, key, false)
 					defer done(true)
 					if local == nil {
 						skipped.Add(1)
@@ -134,9 +138,19 @@ func TestPostgresWishCandidates(t *testing.T) {
 			}
 			close(start)
 			wg.Wait()
-			t.Logf("第 %d 轮 %s 同键并发 100 次，刷新 %d，超时绕过 %d", round+1, key, cold.Load(), skipped.Load())
+			t.Logf("第 %d 轮 %s 同键并发 %d 次，刷新 %d，绕过 %d", round+1, key, concurrency, cold.Load(), skipped.Load())
 			if cold.Load() != 1 {
 				t.Fatal("并发刷新未合并")
+			}
+			// 计数发生在提交之前，另从独立实例回读，确认唯一刷新确实写入。
+			probe, finishProbe := other.BeginWish(base, key, false)
+			if probe == nil {
+				t.Fatal("并发刷新后无法读取候选")
+			}
+			rows, hit := probe.Get(base, key)
+			finishProbe(true)
+			if !hit || len(rows) != 1 || rows[0].ID != sample[0].ID {
+				t.Fatal("并发刷新后未命中写入的候选")
 			}
 		}
 	}
@@ -179,4 +193,17 @@ func TestPostgresWishCandidates(t *testing.T) {
 	}
 	read(newer, q, "error", 1)
 	read(newer, q, "error", 1)
+}
+
+// warmWishRedisPool 持有不同连接直到全部完成握手，再归还连接池。
+// 只预热连接，不预填候选，避免把并发建连耗时计入冷读的 10ms 预算。
+func warmWishRedisPool(t *testing.T, client *redis.Client, count int) {
+	t.Helper()
+	for range count {
+		conn := client.Conn()
+		defer conn.Close()
+		if err := conn.Ping(t.Context()).Err(); err != nil {
+			t.Fatalf("预热候选缓存连接失败：%v", err)
+		}
+	}
 }
